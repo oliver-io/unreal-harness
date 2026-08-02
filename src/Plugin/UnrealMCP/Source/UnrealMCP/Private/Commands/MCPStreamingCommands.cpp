@@ -537,6 +537,11 @@ namespace
      *  game viewport's player input), never an editor hit-proxy selection. GAME THREAD
      *  ONLY. Maps normalized 0..1 video coords through the streamed level-viewport
      *  widget's cached geometry into absolute desktop coords. */
+    // Defined further down (next to the drag helpers) — declared here because the tap
+    // path above them now injects TOUCH rather than warping the real cursor.
+    void MCPSyntheticTouchDown(const FVector2D& Pos);
+    void MCPSyntheticTouchUp(const FVector2D& Pos);
+
     void MCPApplyPieClickGameThread(double NX, double NY)
     {
         FLevelEditorModule* LevelEditorModule =
@@ -648,34 +653,13 @@ namespace
                 *Breadcrumb);
         }
 
-        FSlateApplication& Slate = FSlateApplication::Get();
-        const FVector2D PrevPos = Slate.GetCursorPos();
-
-        // A prior click typically made the game viewport CAPTURE the mouse (default
-        // "capture permanently on click"); captured pointers route every subsequent
-        // event to the captor, bypassing UMG hit-testing entirely. A phone tap has no
-        // notion of an ongoing capture — release it so each tap routes to what the
-        // viewer actually sees.
-        Slate.ReleaseAllPointerCapture();
-
-        // Move → press → release, exactly like a hardware click at that point.
-        Slate.SetCursorPos(Abs);
-        FPointerEvent MoveEvent(
-            FSlateApplication::CursorPointerIndex, Abs, PrevPos,
-            TSet<FKey>(), EKeys::Invalid, 0, FModifierKeysState());
-        Slate.ProcessMouseMoveEvent(MoveEvent);
-
-        FPointerEvent DownEvent(
-            FSlateApplication::CursorPointerIndex, Abs, Abs,
-            TSet<FKey>({ EKeys::LeftMouseButton }), EKeys::LeftMouseButton, 0, FModifierKeysState());
-        const bool bDownHandled = Slate.ProcessMouseButtonDownEvent(nullptr, DownEvent);
-
-        FPointerEvent UpEvent(
-            FSlateApplication::CursorPointerIndex, Abs, Abs,
-            TSet<FKey>(), EKeys::LeftMouseButton, 0, FModifierKeysState());
-        const bool bUpHandled = Slate.ProcessMouseButtonUpEvent(UpEvent);
-        UE_LOG(LogTemp, Verbose, TEXT("MCP PIE tap: down_handled=%d up_handled=%d"),
-            bDownHandled ? 1 : 0, bUpHandled ? 1 : 0);
+        // TOUCH, not mouse: a synthetic tap must never move the operator's real cursor
+        // (see the note by MCPSyntheticTouchDown). Down → up at the same point, which is
+        // exactly what a phone tap is — and what the shipped game actually receives.
+        MCPSyntheticTouchDown(Abs);
+        MCPSyntheticTouchUp(Abs);
+        UE_LOG(LogTemp, Verbose, TEXT("MCP PIE tap: synthetic TOUCH at (%.0f,%.0f)"),
+            Abs.X, Abs.Y);
     }
 
     void MCPApplyPointCommandGameThread(const FString& Type, double NX, double NY)
@@ -1075,38 +1059,83 @@ namespace
         return true;
     }
 
-    void MCPSyntheticPointerMove(const FVector2D& Pos, bool bLeftHeld)
+    // SYNTHETIC INPUT NEVER TOUCHES THE OPERATOR'S CURSOR (2026-08-01, operator ruling:
+    // "both synthetic tap and drag and etc. are all supported but never use the real
+    // cursor").
+    //
+    // These commands used to synthesize MOUSE events, which meant SetCursorPos: the
+    // operator's physical pointer was yanked to the tap point and left there. During a
+    // Stream.Drag it was held hostage for the whole sweep. Unusable while an agent drives
+    // a session.
+    //
+    // Now they inject TOUCH events instead. Touch has no cursor by construction — there is
+    // nothing to move and nothing to restore — and it is also the HONEST simulation for a
+    // mobile-first game: a real phone tap arrives as touch, and game code already
+    // branches on FPointerEvent::IsTouchEvent(). Slate routes touch through the same
+    // hit-testing as mouse, so UMG buttons/drag-detection behave the same.
+    //
+    // Pointer index 0 = the primary finger. One synthetic finger at a time.
+    constexpr uint32 MCPTouchUserIndex = 0;
+    constexpr uint32 MCPTouchPointerIndex = 0;
+
+    TSharedPtr<FGenericWindow> MCPGetTouchPlatformWindow()
+    {
+        // ProcessTouchStartedEvent wants the platform window the touch landed in; the
+        // active top-level window is the PIE/editor window the viewport lives in.
+        if (TSharedPtr<SWindow> Active = FSlateApplication::Get().GetActiveTopLevelWindow())
+        {
+            return Active->GetNativeWindow();
+        }
+        return nullptr;
+    }
+
+    void MCPSyntheticTouchDown(const FVector2D& Pos)
     {
         FSlateApplication& Slate = FSlateApplication::Get();
-        const FVector2D Prev = Slate.GetCursorPos();
-        Slate.SetCursorPos(Pos);
-        FPointerEvent MoveEvent(
-            FSlateApplication::CursorPointerIndex, Pos, Prev,
-            bLeftHeld ? TSet<FKey>({ EKeys::LeftMouseButton }) : TSet<FKey>(),
-            EKeys::Invalid, 0, FModifierKeysState());
-        Slate.ProcessMouseMoveEvent(MoveEvent);
+        // A previous interaction may have left something holding pointer capture; a fresh
+        // finger-down has no notion of an ongoing capture (kept from the mouse path).
+        Slate.ReleaseAllPointerCapture();
+        const FPointerEvent DownEvent(
+            MCPTouchUserIndex, MCPTouchPointerIndex, Pos, Pos,
+            /*Force*/ 1.f, /*bPressLeftMouseButton*/ true);
+        Slate.ProcessTouchStartedEvent(MCPGetTouchPlatformWindow(), DownEvent);
+    }
+
+    void MCPSyntheticTouchMove(const FVector2D& Pos, const FVector2D& Prev)
+    {
+        const FPointerEvent MoveEvent(
+            MCPTouchUserIndex, MCPTouchPointerIndex, Pos, Prev,
+            /*Force*/ 1.f, /*bPressLeftMouseButton*/ true);
+        FSlateApplication::Get().ProcessTouchMovedEvent(MoveEvent);
+    }
+
+    void MCPSyntheticTouchUp(const FVector2D& Pos)
+    {
+        const FPointerEvent UpEvent(
+            MCPTouchUserIndex, MCPTouchPointerIndex, Pos, Pos,
+            /*Force*/ 0.f, /*bPressLeftMouseButton*/ false);
+        FSlateApplication::Get().ProcessTouchEndedEvent(UpEvent);
+    }
+
+    // Kept as the drag's vocabulary; all three are TOUCH now (see the note above).
+    FVector2D GMCPLastTouchPos = FVector2D::ZeroVector;
+
+    void MCPSyntheticPointerMove(const FVector2D& Pos, bool /*bLeftHeld*/)
+    {
+        MCPSyntheticTouchMove(Pos, GMCPLastTouchPos);
+        GMCPLastTouchPos = Pos;
     }
 
     void MCPSyntheticPointerDown(const FVector2D& Pos)
     {
-        FSlateApplication& Slate = FSlateApplication::Get();
-        // A prior click may have left the game viewport holding pointer capture —
-        // release so the press routes to what the viewer actually sees (as the tap does).
-        Slate.ReleaseAllPointerCapture();
-        Slate.SetCursorPos(Pos);
-        FPointerEvent DownEvent(
-            FSlateApplication::CursorPointerIndex, Pos, Pos,
-            TSet<FKey>({ EKeys::LeftMouseButton }), EKeys::LeftMouseButton, 0, FModifierKeysState());
-        Slate.ProcessMouseButtonDownEvent(nullptr, DownEvent);
+        GMCPLastTouchPos = Pos;
+        MCPSyntheticTouchDown(Pos);
     }
 
     void MCPSyntheticPointerUp(const FVector2D& Pos)
     {
-        FSlateApplication& Slate = FSlateApplication::Get();
-        FPointerEvent UpEvent(
-            FSlateApplication::CursorPointerIndex, Pos, Pos,
-            TSet<FKey>(), EKeys::LeftMouseButton, 0, FModifierKeysState());
-        Slate.ProcessMouseButtonUpEvent(UpEvent);
+        MCPSyntheticTouchUp(Pos);
+        GMCPLastTouchPos = Pos;
     }
 
     // Scripted-drag state. GAME THREAD ONLY; one drag at a time.
