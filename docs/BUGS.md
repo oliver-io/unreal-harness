@@ -1846,6 +1846,8 @@ done by hand against a different project's editor.
   arrives intact.
 
 ## GAP-100 — `pie_capture_from_pose` with the PIE window minimized reported success and wrote a 1 x 1 PNG — FIXED 2026-11-29 (plugin rebuild; uncompiled)
+- **Superseded in part by GAP-105:** `render:"auto"` (the default) now renders a minimized
+  window OFFSCREEN; the refusal below still holds for `render:"window"`.
 - **Symptom (live, protocol 4):** PIE window minimized (`IsIconic` true) → the call
   answered in 0.4 s with `status captured, pose_verified true, verified_frames 3` and
   wrote a **1 x 1 pixel** image. GAP-097's "Verify live" check 6 expected `engine_busy`
@@ -2079,3 +2081,104 @@ done by hand against a different project's editor.
 - **Verify live after the rebuild:** save a Blueprint clean, call
   `bp_set_component_property` with a property that does not exist → `invalid_argument`;
   `asset_save {all_dirty:true, dry_run:true}` does not list the Blueprint.
+
+## GAP-105 — a capture could not be taken with the PIE window minimized or on another desktop — FIXED 2026-11-29 (plugin rebuild + server restart; uncompiled)
+- **Owner ruling 2026-11-29:** "Yes, make it unattended" — verification passes must run with
+  the editor minimized or on another virtual desktop.
+- **Before:** GAP-100 made `pie_capture_from_pose` honest about a minimized window by
+  REFUSING it (`engine_busy`, `window_minimized:true`): the PIE viewport of a minimized
+  window draws into ~1 x 1 pixels, and the window grab (PrintWindow) has nothing to read.
+  A cloaked window (another virtual desktop) was not detected at all.
+- **Fix — an offscreen render path** (`Private/Commands/MCPPoseCapture_Offscreen.cpp`): the
+  engine's high-resolution-screenshot technique (`FViewport::HighResScreenshot`,
+  UnrealClient.cpp:1503) — a `FDummyViewport` of the chosen size handed to
+  `UGameViewportClient::Draw` — run once per engine frame from the capture's deferred tick.
+  Same player view, view target, post-processing, scene view extensions, HUD canvas and
+  debug canvas; read back with `ReadPixels`. `pose_verified` stays honest: only the view
+  records the offscreen draw itself appended (`CachedViewInfoRenderedLastFrame` from the
+  index before it drew) are checked, three consecutive matches, and at least 8 offscreen
+  draws before the read-back (temporal history). While it runs, the real viewport's
+  `bDisableWorldRendering` is set (reference-counted; the game's own value is used for the
+  offscreen draw itself and restored at the end) so the minimized ~1-pixel draw does not
+  reset the shared view state's TAA/TSR history every frame.
+- **New parameters** (protocol 6): `render` `auto` (default) | `window` | `offscreen`,
+  `width`/`height` (64-8192), `require_ui`. `auto` = window when usable and not cloaked
+  (`DwmGetWindowAttribute(DWMWA_CLOAKED)`), else offscreen; a window minimized mid-capture
+  switches to offscreen. New result fields: `render_requested`, `render_path`,
+  `switched_to_offscreen`, `ui_layer_included`, `window_cloaked`, `offscreen_size`,
+  `offscreen_size_source`, `offscreen_draws`.
+- **Still refused, by design:** the Slate/UMG layer offscreen. UMG is composited inside the
+  window and laid out / DPI-scaled from the live scene viewport's size
+  (`SGameLayerManager::GetGameViewportDPIScale`, SGameLayerManager.cpp:459-481) — ~1 px when
+  minimized. An offscreen image says `ui_layer_included:false`; `require_ui:true` refuses
+  instead (`engine_busy`). `render:"window"` keeps the GAP-100 refusal.
+- **Pixel Streaming ensure** (`OverrideDesc.Extent.Y >= 1`, RenderGraphBuilder.inl:50) is
+  raised by the MINIMIZE itself (the streamer's back-buffer hook); the offscreen path does
+  not resize or present the real viewport and adds nothing to it.
+- **Code split** (600-line rule): the deferred half moved from
+  `MCPAutomationCommands_PoseCapture.cpp` to `MCPPoseCapture_Deferred.cpp`.
+- **Tests:** `src/server/test/unattended.test.ts` (wire: render/width/height/require_ui
+  forwarded only when given, width-without-height and window+size refused before sending,
+  protocol gate; source contract: the offscreen draw path, its own view records, the
+  silence switch, require_ui refusal before the view is touched);
+  `src/server/test/pose-capture.test.ts` updated for the split. Live:
+  `tests/integration/test_unattended.py` (not run — needs the rebuilt plugin).
+- **Verify live after the rebuild:** (1) PIE running, `pie_capture_from_pose` with a pose,
+  window visible → `render_path:"window"`, `ui_layer_included:true`, as before.
+  (2) Minimize the PIE window (or the editor) → same call → `captured`,
+  `render_path:"offscreen"`, `pose_verified:true`, `image_size` = the window's last visible
+  viewport size (`offscreen_size_source:"last_visible_viewport"`), the picture shows the
+  scene from the pose (no UMG). (3) `width:640,height:360` → a 640 x 360 image. (4)
+  `require_ui:true` while minimized → `engine_busy`, no file. (5) `render:"window"` while
+  minimized → `engine_busy` as GAP-100. (6) Restore the window: it renders the world again
+  (`bDisableWorldRendering` restored).
+
+## GAP-106 — an unattended PIE session ran at 3 fps: the background throttle, and its minimized-window case — FIXED 2026-11-29 (plugin rebuild; uncompiled)
+- **Symptom (a consuming project, 2026-06-12):** with the editor in the background, PIE ran
+  at `dt = 0.333 s` and every per-frame system distorted (an AI aim error that was only the
+  frame time). The project fixed it in its own `DefaultEditorSettings.ini`
+  (`bThrottleCPUWhenNotForeground=False`) — per project, and incomplete.
+- **Root cause (engine source, UE 5.7):** `UEditorEngine::ShouldThrottleCPUUsage`
+  (EditorEngine.cpp:5014-5074) throttles when the application is not foreground and has
+  no focus if the setting is on **or `AreAllWindowsHidden()`** — every editor window
+  minimized throttles even with the setting off; `GetMaxTickRate` then returns 3.0 (:2560).
+- **Fix:** `Private/MCPUnattended.cpp` registers one
+  `UEditorEngine::ShouldDisableCPUThrottlingDelegates` entry (the engine's own opt-out,
+  consulted first) returning true while unattended mode is on or a `pie_start` session is
+  running. No setting is written. `mcp_status` / `pie_get_state` report a per-frame
+  snapshot: `unattended.throttle` {throttled, harness_override_active, override_reason,
+  engine_would_throttle, setting…, app_foreground, app_has_focus, all_windows_minimized}
+  and `unattended.frame_rate` {fps, avg_frame_ms, max_frame_ms, …} over 2 s.
+- **Verify live after the rebuild:** (1) `pie_start`, put another application in front,
+  minimize the editor → `mcp_status` → `throttle.throttled:false`,
+  `harness_override_active:true`, `override_reason:"pie_started_by_harness"`,
+  `engine_would_throttle:true` (when minimized), `frame_rate.fps` near the foreground rate
+  (not ~3). (2) `pie_stop`, unattended off, editor minimized → `throttled:true`, fps ~3 — the
+  engine's own behaviour without the harness. (3) `editor_set_unattended {enabled:true}` →
+  next `mcp_status` `throttled:false`, `override_reason:"unattended_mode"`.
+
+## GAP-107 — the PIE window took the foreground; no unattended option existed — FIXED 2026-11-29 (plugin rebuild + server restart; uncompiled)
+- **Audit** (every place that can bring the editor or PIE forward): the engine's PIE window
+  is added with activation and `BringToFront` (PlayLevel.cpp:3349-3404);
+  `RegisterGameViewport` focuses the native window only while the application is active
+  (SlateApplication.cpp:2640); `SetAllUserFocusToGameViewport` and the plugin's
+  `SetUserFocus` calls move Slate focus only; the Pixel Streaming tap path called
+  `BringToFront` (MCPStreamingCommands.cpp); `launch-editor.ps1 -Focus` calls
+  `SetForegroundWindow` (opt-in); the server and `editor_modal_dismiss` activate nothing; the
+  editor's main window activates on its first show at launch (engine, unchanged).
+- **Fix — unattended mode** (USAGE §1.15): `UNREAL_MCP_UNATTENDED=1`, `-MCPUnattended`,
+  `launch-editor.ps1 -Unattended` or `editor_set_unattended`. With it on, `pie_start` passes
+  its own window as `FRequestPlaySessionParams::CustomPIEWindow` — `ActivationPolicy Never`
+  (SW_SHOWNOACTIVATE), `FocusWhenFirstShown(false)`, `HWND_BOTTOM` — for single-client
+  sessions (several clients keep the engine's windows: `pie_window:
+  "engine_default_multi_client"`); a window whose session never starts is destroyed. The
+  streaming tap skips `BringToFront`; `-Unattended` refuses `-Focus`. `pie_send_mouse` in
+  viewport/window space refuses a minimized PIE window (`requires_visible_window:true`)
+  instead of clicking whatever editor window is under the point; keys and input actions are
+  unaffected.
+- **Verify live after the rebuild:** (1) `editor_set_unattended {enabled:true}`, focus another
+  application, `pie_start` → `pie_window:"harness_non_activating"`; the other application
+  keeps the foreground; `pie_get_state.pie_window` → `created_by_harness:true`,
+  `foreground:false`. (2) Close the PIE window with its X → PIE ends (engine-owned close
+  path). (3) Minimize the PIE window → `pie_send_mouse {x:10,y:10}` → `engine_busy`,
+  `requires_visible_window:true`; `pie_send_keystrokes` still works.

@@ -135,7 +135,7 @@ The plugin's TCP listener binds during editor subsystem init — long before the
 
 Net effect: after an editor relaunch, just issue your command — no manual delay or log-scrape needed. Call `mcp_status` directly to check boot state on demand; it and `ping` are the only calls safe to issue during init.
 
-`mcp_status` is the one call that is answered whatever the game thread is doing. Its result: `ready`, `phase`, `pie_active`, `live_coding_in_progress`, `stream`, and — plugin protocol 2+ — `protocol` (plugin feature level, §1.11), `pid`, `editor_map` (package path of the map loaded in the editor, §2.18) and `modal_dialog` (§1.10); plugin protocol 4+ — `game_thread_command` and `python_in_flight` (§1.13).
+`mcp_status` is the one call that is answered whatever the game thread is doing. Its result: `ready`, `phase`, `pie_active`, `live_coding_in_progress`, `stream`, and — plugin protocol 2+ — `protocol` (plugin feature level, §1.11), `pid`, `editor_map` (package path of the map loaded in the editor, §2.18) and `modal_dialog` (§1.10); plugin protocol 4+ — `game_thread_command` and `python_in_flight` (§1.13). Plugin protocol 6+ — `unattended` {enabled, source, throttle, frame_rate} (§1.15).
 
 ### 1.9. Parameters are validated strictly — an unknown parameter is an error
 
@@ -186,7 +186,7 @@ How it works, for maintainers: `FSlateApplication::AddModalWindow` broadcasts `G
 
 ### 1.11. Server and plugin are deployed separately — plugin protocol level
 
-The MCP server restarts in a second; the plugin changes only when the consuming project rebuilds it. A new server therefore routinely talks to an older plugin binary, and a parameter the old binary has never heard of would simply be ignored by it. So the plugin reports a feature level — `mcp_status.result.protocol` (absent = 1) — and **a parameter that changes what happens is refused with `feature_disabled` when the loaded plugin is too old**, before anything is sent: `actor_spawn world:"pie"`, `pie_send_keystrokes game_only`, `pie_start fail_on_blueprint_errors`, `editor_python_run session`, `bp_inspect graph_guid` / `node_guid`, `asset_save dry_run` / `include_maps:false`, `editor_modal_dismiss` (all level 2); `statetree_transition_add index` (level 3); `pie_capture_from_pose` as a whole (level 4 — every earlier binary read the pose as the world origin and reported success, §2.18); the `navigation_*` tools (level 5 — an older binary does not know the commands, §2.24). Level 5 is also the **wire framing** level (§1.14): below it the server refuses any command that could crash the old plugin's read loop. `bp_set_component_property dry_run` needs level 5 too but is not checked by the server — an older binary refuses it itself (`dry_run_unsupported`). `pie_stop restore_editor_map` degrades instead of refusing: PIE is still stopped, and the restore is skipped with the reason when the plugin is below level 3 (§2.18). Parameters that only add reporting need no check. Authors: bump `MCPEditorState::PluginProtocol` and add a `PLUGIN_PROTOCOL` entry (`src/server/src/domains/_shared.ts`) when a command gains such a parameter, and guard the tool with `pluginTooOld`.
+The MCP server restarts in a second; the plugin changes only when the consuming project rebuilds it. A new server therefore routinely talks to an older plugin binary, and a parameter the old binary has never heard of would simply be ignored by it. So the plugin reports a feature level — `mcp_status.result.protocol` (absent = 1) — and **a parameter that changes what happens is refused with `feature_disabled` when the loaded plugin is too old**, before anything is sent: `actor_spawn world:"pie"`, `pie_send_keystrokes game_only`, `pie_start fail_on_blueprint_errors`, `editor_python_run session`, `bp_inspect graph_guid` / `node_guid`, `asset_save dry_run` / `include_maps:false`, `editor_modal_dismiss` (all level 2); `statetree_transition_add index` (level 3); `pie_capture_from_pose` as a whole (level 4 — every earlier binary read the pose as the world origin and reported success, §2.18); the `navigation_*` tools (level 5 — an older binary does not know the commands, §2.24); `editor_set_unattended` and `pie_capture_from_pose render:"offscreen"|"window"` / `width` / `height` / `require_ui` (level 6 — unattended mode, §1.15). Level 5 is also the **wire framing** level (§1.14): below it the server refuses any command that could crash the old plugin's read loop. `bp_set_component_property dry_run` needs level 5 too but is not checked by the server — an older binary refuses it itself (`dry_run_unsupported`). `pie_stop restore_editor_map` degrades instead of refusing: PIE is still stopped, and the restore is skipped with the reason when the plugin is below level 3 (§2.18). Parameters that only add reporting need no check. Authors: bump `MCPEditorState::PluginProtocol` and add a `PLUGIN_PROTOCOL` entry (`src/server/src/domains/_shared.ts`) when a command gains such a parameter, and guard the tool with `pluginTooOld`.
 
 ### 1.12. Driving the harness from a shell (Git Bash, scripts, curl)
 
@@ -261,6 +261,53 @@ The MCP server and the editor plugin talk over TCP on `127.0.0.1:55557`, one con
 **Anything that talks to `:55557` directly must append `"\n"` to the JSON it sends.** This repo's own raw clients do (`src/server/scripts/bridge-call.ts`, `bridge-batch.ts`, the test harnesses' bridge clients, the server's readiness probe); a script of your own that writes `JSON.stringify({type, params})` with no terminator gets the "Unterminated command" error from a protocol-5 plugin. The line feed is harmless to an older plugin, so adding it is always safe. Replies can be read as before ("read until it parses") or, better, up to the line feed.
 
 Code: `src/server/src/bridge/framing.ts` (encode, reply decoder, the old-plugin risk check), `Private/MCPWireFraming.h` (accumulator, guarded parse, reply encoder), `Private/MCPServerRunnable.cpp` (the socket loop). Tests: `src/server/test/framing.test.ts`.
+
+### 1.15. Unattended mode — a verification pass while the owner keeps working
+
+An editor verification pass can run with the editor **minimized or on another virtual desktop** while the owner uses the machine. Three things used to make that impossible: the editor throttles itself to 3 frames per second in the background, the PIE window comes up in front and takes the focus, and a capture needs a visible window. Unattended mode (plugin protocol 6) addresses each; nothing about it is written to the user's editor settings.
+
+**Turning it on.** Any of:
+
+- `UNREAL_MCP_UNATTENDED=1` (also `true` / `yes` / `on`) in the environment of whatever launches the editor — the plugin reads it at startup;
+- the editor command-line switch `-MCPUnattended`;
+- `scripts/launch-editor.ps1 -Unattended` / `launch-editor.sh -Unattended` (sets both; refuses `-Focus`);
+- at run time, `editor_set_unattended {enabled: true}` (and `false` to turn it off) — no relaunch.
+
+`mcp_status` and `pie_get_state` report `unattended.enabled` and `unattended.source` (`env` / `command_line` / `tool` / `off`).
+
+**1. No background throttle.** The engine drops the editor to 3 frames per second when it is not the foreground application and "Use Less CPU when in Background" is on — **and, whatever that setting says, when every editor window is minimized** (`UEditorEngine::ShouldThrottleCPUUsage`; a per-project `bThrottleCPUWhenNotForeground=False` does not cover the minimized case). At 3 fps every per-frame system distorts (a 0.333 s frame: AI aim one giant step stale, physics, timers). The plugin registers the engine's own opt-out (`UEditorEngine::ShouldDisableCPUThrottlingDelegates`) that returns true **while unattended mode is on, or while a PIE session started by `pie_start` is running** — the second case holds whether or not the mode is on, so a harness-started session is never throttled. No setting is changed, so nothing needs restoring.
+
+Verify it, don't assume it — `mcp_status` / `pie_get_state` carry a per-frame snapshot:
+
+| Field | Meaning |
+|---|---|
+| `unattended.throttle.throttled` | the editor is at its 3 fps background rate right now (`ShouldThrottleCPUUsage()`, harness opt-out included) |
+| `…harness_override_active`, `…override_reason` | the opt-out is returning true; `unattended_mode` or `pie_started_by_harness` |
+| `…engine_would_throttle` | what the engine would do without the harness (not foreground, no focus, and the setting on or every window minimized) |
+| `…setting_throttle_cpu_when_not_foreground`, `…app_foreground`, `…app_has_focus`, `…all_windows_minimized` | the inputs |
+| `unattended.frame_rate` | `{fps, avg_frame_ms, max_frame_ms, frames, window_seconds, pie_active, sampled_ms_ago}` measured over the last 2 s of engine frames |
+
+The snapshot is taken once per engine frame on the game thread and read by the network thread, so it describes the last frame (`sampled_ms_ago`); before the first frame both blocks are `null`.
+
+**2. A PIE window that never takes the foreground.** With unattended mode on, `pie_start` creates the PIE window itself and hands it to the engine (`FRequestPlaySessionParams::CustomPIEWindow`): shown **without activation**, not focused, and placed **at the bottom of the z-order**, at the Play settings' new-window size. The engine's own PIE window is added with activation and brought to the front. `pie_start` reports `pie_window`: `harness_non_activating`, `engine_default` (mode off), `engine_default_multi_client` (mode on but several PIE clients are configured — every instance would share the one custom window, so the engine's windows are used) or `level_viewport` (`in_viewport`). `pie_get_state.pie_window` reports the window as the OS sees it: `{exists, created_by_harness, minimized, cloaked, foreground, client_size}` (`cloaked` = on another virtual desktop). The window can be minimized or moved to another desktop afterwards; the session keeps running at full rate. When the editor *is* the active application at `pie_start`, the engine still moves keyboard focus into the new game viewport (`FSlateApplication::RegisterGameViewport` does that only while the application is active) — within the editor, never across applications.
+
+**3. Captures without a visible window.** `pie_capture_from_pose` `render: "auto"` (the default) renders **offscreen** when the PIE window is minimized, cloaked or too small (§2.18 *Render paths*): the same player view, post-processing and HUD canvas, but **not the Slate/UMG layer** (`ui_layer_included: false`). Pass `require_ui: true` when the UI matters — the call is then refused instead.
+
+**Focus audit (what can still bring a window forward).**
+
+| Place | Unattended mode |
+|---|---|
+| `scripts/launch-editor.ps1 -Focus` (`SetForegroundWindow`) | refused together with `-Unattended`; off by default anyway |
+| The engine's PIE window (`AddWindow` with activation + `BringToFront`) | replaced by the harness's non-activating window (single client) |
+| `FSlateApplication::RegisterGameViewport` → native `SetWindowFocus` | engine behaviour, only while the editor is the active application |
+| PIE start `SetAllUserFocusToGameViewport`, `pie_send_keystrokes focus_viewport` | Slate keyboard focus between widgets — never activates an OS window |
+| The Pixel Streaming tap path (`BringToFront` of the streamed viewport window) | skipped |
+| `editor_modal_dismiss`, the MCP server, `start-server.ps1` (hidden window) | do not activate windows |
+| The editor's main window at launch | **engine behaviour, not changed**: shown with activation on first show |
+
+**Input that needs a visible window.** `pie_send_mouse` in `viewport` / `window` space is hit-tested against on-screen Slate window geometry, which skips a minimized window — so with the PIE window minimized it is refused (`engine_busy`, `requires_visible_window: true`, nothing sent) instead of clicking whatever editor window lies under the point. The window need not be focused, in front or on the current desktop. `pie_send_keystrokes` and `pie_inject_input_action` work with the window minimized.
+
+Code: `Private/MCPUnattended.{h,cpp}` (switch, throttle opt-out, snapshot, PIE window), `Private/Commands/MCPPoseCapture_Offscreen.cpp` (offscreen render). Bugs: [`BUGS.md`](BUGS.md) GAP-105 … GAP-107.
 
 ---
 
@@ -813,6 +860,7 @@ Primitive asset creators. All auto-save; all enforce path uniqueness; all use cl
 | `editor_console_exec(command)` | Run a console command in the PIE world (if playing) or the editor world; returns `{command, output, pie_active}`. `exit`/`quit` are refused. The `py` verb follows the engine's own rule — `py "<path>.py" [args]` runs that **file**, anything else after `py` is literal code — but prefer `editor_python_run` for Python. |
 | `editor_python_run(file \| source, args?, session?, reset_session?, timeout_ms?)` | Run editor Python and get its output back; `unreal` is pre-imported, globals are fresh per call unless `session` names a persistent namespace. `timeout_ms` (default 60000) bounds the wait, not the script. See **Running Python** below. |
 | `editor_modal_dismiss(button \| button_index \| close)` | Close an engine modal dialog that is blocking the editor (§1.10). Works while every other tool returns `engine_modal_dialog`. |
+| `editor_set_unattended(enabled)` | Unattended mode on/off for this editor session (§1.15): no background CPU throttle, non-activating PIE window. Protocol 6. No dry_run. |
 | `editor_read_logs(category?, sources?, since_seq?, limit?)` | Server-side filters; `category` is comma-separated case-insensitive substring on the **inner** category portion of `[SOURCE:Category]` tags; `sources` filters the **outer** SOURCE half (`LOG`, `PIE`, `LIVECODING`, …). Both compose. `since_seq` is an opaque tail-token cursor. |
 | `editor_perf_snapshot` | Frame timing (`GAverageFPS`, `GAverageMS`, `GFrameCounter`, `FApp::GetDeltaTime`), memory (`FPlatformMemory::GetStats` in MB), GPU descriptor (`GDynamicRHI->GetName`, `GRHIAdapterName`, `GRHIVendorId`, `GMaxRHIShaderPlatform`). **No GPU per-frame timings** yet. |
 | `editor_screenshot` | Viewport screenshot |
@@ -888,12 +936,12 @@ on the MCP server serializes builds:
 |---|---|
 | `pie_start(map_path?, requester?, fail_on_blueprint_errors?, in_viewport?)` / `pie_stop(session_id?, restore_editor_map?)` | Lifecycle (lease-serialized — see below). `map_path` replaces the editor's loaded map and it **stays** loaded — see **The map `pie_start` loads stays loaded** |
 | `pie_lease_release(force?, stop_pie?)` | Release the PIE lease and report who held it; `force: true` takes it from a dead/stuck holder |
-| `pie_get_state` | Current PIE state (running, world info), the editor's loaded map (`editor_map`, `editor_map_dirty`, `editor_map_before_pie_start`) + the full lease/queue readout |
+| `pie_get_state` | Current PIE state (running, world info), the editor's loaded map (`editor_map`, `editor_map_dirty`, `editor_map_before_pie_start`) + the full lease/queue readout; protocol 6+: `unattended` {throttle, frame_rate} and `pie_window` {minimized, cloaked, foreground, …} (§1.15) |
 | `pie_query(query?, filter?, limit?)` | Read the **live PIE world** — the editor-world actor tools never see PIE-spawned actors. `query`: `summary` (default), `players`/`player`/`pawn` (piloted pawn + camera POV), `actors` (substring-filtered, capped by `limit`), `all` |
 | `pie_send_keystrokes(actions, injection?, focus_viewport?, game_only?)` | Synthetic keyboard events in order (per-event `delay_ms`/modifiers). `injection`: `slate` (default) or `player_controller` — see **Synthetic input** below. **`Escape` ends PIE unless `game_only: true`** |
 | `pie_send_mouse(x, y, event_type?, button?, coordinate_space?, modifiers?)` | Synthetic mouse event (`move`/`pressed`/`released`/`click`). `x`/`y` are **PIE-viewport pixels** by default — see **Synthetic input** below |
 | `pie_inject_input_action(action_path, value?)` | Fire an **Enhanced Input** action (one-shot press) on the PIE player — the typed way to trigger event-driven actions (jump, vault, dash) that synthetic keystrokes can't fire; only continuous/axis input survives key simulation |
-| `pie_capture_from_pose(location, rotation, fov?, aspect?, restore?, filename?, directory?)` | Screenshot from an **exact camera pose** through the real game render path — the sanctioned capture rig (below) |
+| `pie_capture_from_pose(location, rotation, fov?, aspect?, restore?, filename?, directory?, render?, width?, height?, require_ui?)` | Screenshot from an **exact camera pose** through the real game render path — the sanctioned capture rig (below); `render: auto` also works with the PIE window minimized (offscreen, §1.15) |
 
 For AI-agent runtime introspection during PIE, see §2.19. For console commands during PIE, use `editor_console_exec`.
 
@@ -911,7 +959,7 @@ For AI-agent runtime introspection during PIE, see §2.19. For console commands 
 - **No text entry.** Only key down/up events are generated, not character events — this does not type into a text box.
 - A key sent as `pressed` stays down until you send `released`.
 
-`pie_send_mouse` always enters at the Slate application (preprocessors → the mouse captor, else the widget under the point → game viewport → PlayerController), built like a hardware event (the mouse user, the cursor pointer, the live pressed-button set). The real OS cursor is not moved.
+`pie_send_mouse` always enters at the Slate application (preprocessors → the mouse captor, else the widget under the point → game viewport → PlayerController), built like a hardware event (the mouse user, the cursor pointer, the live pressed-button set). The real OS cursor is not moved. With the PIE window **minimized**, a `viewport` / `window`-space event is refused (`engine_busy`, `requires_visible_window: true`, nothing sent; protocol 6): Slate hit-tests on-screen window geometry and skips a minimized window, so the click would land on the editor. The window need not be focused, in front or on the current virtual desktop (§1.15).
 
 - **`coordinate_space`** — `viewport` (**default**): pixels from the top-left of the PIE game viewport, i.e. the pixels of a game-viewport screenshot; a point outside the viewport is `out_of_range`. `window`: pixels from the top-left of the window hosting the PIE viewport (title bar, tabs and toolbars included — the two differ by exactly that chrome). `screen`: absolute desktop pixels; the only space available outside PIE. The result echoes `screen_x`/`screen_y` and the viewport's on-screen rectangle. *Before GAP-076 the tool took desktop pixels only and called them "screen (x,y)".*
 - **`event_type: "click"`** delivers move + press + release in one editor tick. Use it to actuate a UI button: a button fires on release only while it is still hovered, and hover is re-evaluated from the *real* cursor position on the next tick, so a separate `pressed` then `released` can lose the click. Use separate `pressed` / `released` events when gameplay needs the button **held** across frames.
@@ -938,8 +986,8 @@ letterboxing. It is deliberately not a scene capture to a render target (that wo
 drop the UI and use different post-processing, and could not park the live view for a
 recording). Differences from an ordinary frame of play: camera modifiers and shakes
 are bypassed; "owner no see" / "only owner see" visibility follows the view target,
-which is the rig camera; the image is read from the OS window, so the window must be
-able to composite.
+which is the rig camera. With `render: "window"` the image is read from the OS window;
+with `render: "offscreen"` it is drawn into a render target instead (see *Render paths*).
 
 *The pose is parsed strictly.* `location` is `{x,y,z}` and `rotation`
 `{pitch,yaw,roll}` in degrees — the objects `editor_viewport_get_camera` returns.
@@ -966,6 +1014,10 @@ drawn frames** within 1 unit and 0.1° of the request (and `fov` within 0.05°, 
 | `pose_verified`, `verified_frames` | `true` / 3 on success |
 | `viewport_size`, `window_minimized`, `viewport_usable` | `{x,y}` of the game viewport in pixels; whether the PIE window is minimized; whether a frame drawn now would count (not minimized, at least 64 x 64) |
 | `image_size` | `{x,y}` of the image that was grabbed (success), or of what the grab found when it refused |
+| `render_requested`, `render_path`, `switched_to_offscreen` | `auto` / `window` / `offscreen` as asked; the path that produced the image (`window` or `offscreen`); `true` when `auto` moved to offscreen because the window was minimized mid-capture |
+| `ui_layer_included` | `false` for an offscreen image: no Slate/UMG layer |
+| `window_cloaked` | the PIE window is on another virtual desktop |
+| `offscreen_size`, `offscreen_size_source`, `offscreen_draws` | offscreen only: the render size; where it came from (`request`, `viewport`, `last_visible_viewport`, `play_settings`, `default`); how many offscreen draws were made |
 | `view_target_before`, `view_target_was_own_pawn` | the **game's** view target (never a rig camera); `false` = the player was viewing something other than its own pawn, e.g. spectating |
 | `view_was_parked` | the view was already on the rig camera when the call arrived |
 | `view_target_reasserted_frames` | world ticks in which the game had moved the view away and the rig took it back |
@@ -983,14 +1035,26 @@ carries the same fields as above. It never returns a picture of some other view.
 ticking and the engine keeps recording the view as drawn at the requested pose — but
 into a viewport of about one pixel. So a drawn frame counts toward the three only
 when the PIE window is not minimized and the game viewport is at least 64 x 64
-pixels (`viewport_size`, `window_minimized`, `viewport_usable` in the result). A
-window that is already minimized or degenerate when the call arrives is refused at
-once (`engine_busy`, the view is not touched); one minimized mid-capture fails after
-the 8 s. The image itself is grabbed into a temporary file and moved to the output
-path only if it is at least 64 x 64 (`image_size`); a failed capture leaves nothing
-at the output path. Do not minimize the PIE window to "get it out of the way" — move
-it or leave it behind other windows (and with Pixel Streaming loaded, minimizing it
-also raises an engine ensure in the streaming plugin's back-buffer hook).
+pixels (`viewport_size`, `window_minimized`, `viewport_usable` in the result). With
+`render: "window"` a window that is already minimized or degenerate when the call
+arrives is refused at once (`engine_busy`, the view is not touched) and one minimized
+mid-capture fails after the 8 s; with `render: "auto"` (default) both cases render
+offscreen instead. The image itself is written to a temporary file and moved to the
+output path only if it is at least 64 x 64 (`image_size`); a failed capture leaves
+nothing at the output path. (With Pixel Streaming loaded, minimizing the PIE window
+raises an engine ensure in the streaming plugin's back-buffer hook,
+`OverrideDesc.Extent.Y >= 1` — an ensure, not a crash, raised by the minimize itself;
+the offscreen path does not resize or touch the real viewport and does not add to it.)
+
+*Render paths (`render`, plugin protocol 6).*
+
+| `render` | Image | Needs |
+|---|---|---|
+| `"window"` | the PIE window read back (PrintWindow): scene, post-processing, HUD **and Slate/UMG** | the window un-minimized, viewport ≥ 64 x 64 (it may be behind other windows) |
+| `"offscreen"` | the game viewport client's frame drawn into a render target of `width` x `height`: the same player view, view target, post-processing and scene view extensions, the HUD canvas (`AHUD`) and the debug canvas — **no Slate/UMG layer** | nothing visible: works minimized, cloaked, unfocused |
+| `"auto"` (default) | `window` when the window is usable and not cloaked, otherwise `offscreen`; a window minimized mid-capture switches the capture to `offscreen` | — |
+
+The offscreen path is the engine's high-resolution-screenshot technique (a dummy viewport handed to `UGameViewportClient::Draw`), run once per engine frame. Its pose check uses only the view records **that offscreen draw** appended, the same three-consecutive-frames rule applies, and it reads back only after at least **8** offscreen draws (a view state drawn at a new size has no temporal history yet). While it runs the real PIE viewport stops rendering the world (it would otherwise reset the player's temporal AA/TSR history at its ~1-pixel minimized size every frame) and resumes when the capture ends. Size: `width`/`height` (64-8192, both or neither; they select offscreen under `auto` and are refused with `window`), else the viewport's own size while usable, else its last usable size this session, else the Play settings' new-window size, else 1280 x 720. **Why no UI:** UMG widgets are Slate widgets composited inside the window, laid out and DPI-scaled from the live scene viewport's size — about one pixel while minimized — so an offscreen copy would be laid out for a one-pixel screen. `require_ui: true` refuses (`engine_busy`, the view untouched) whenever the capture would be offscreen. A protocol-5 plugin ignores these parameters, so the server refuses `render: offscreen|window`, `width`/`height` and `require_ui` below protocol 6 (`feature_disabled`); plain `auto` needs no gate (an old plugin refuses a minimized window, as before).
 
 *Restore and park.* The tool keeps one rig per PIE session. It records the game's
 view target only when the view is not already on its own camera, and keeps that
