@@ -50,9 +50,12 @@
 #include "Windows/HideWindowsPlatformTypes.h"
 #endif
 
-// A NAMED namespace, not an anonymous one: in a unity build several .cpp files share one
-// translation unit, and other files have anonymous-namespace helpers with the same names.
-namespace MCPUnattendedPrivate
+// A NAMED namespace NESTED in MCPUnattended, not an anonymous one: in a unity build several
+// .cpp files share one translation unit and other files have anonymous-namespace helpers with
+// the same names (Shared, EndPieHandle, ...). The using-directive inside MCPUnattended below
+// makes these names members of MCPUnattended for lookup, so they are found before the global
+// (anonymous-namespace) ones and never ambiguous with them.
+namespace MCPUnattended::Private
 {
 	/** Frame-rate window the snapshot averages over. */
 	constexpr double FrameWindowSeconds = 2.0;
@@ -234,7 +237,7 @@ namespace MCPUnattendedPrivate
 
 namespace MCPUnattended
 {
-	using namespace MCPUnattendedPrivate;
+	using namespace Private;
 
 	void Startup(bool bEditorInteractive)
 	{

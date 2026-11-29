@@ -542,9 +542,6 @@ namespace MCPPieInput
             return Err;
         }
 
-        FPieViewport Pie;
-        const bool bPIEActive = FindPieViewport(Pie);
-
         // ── Resolve the absolute desktop position ───────────────────────────────
         FVector2D ScreenPos(X, Y);
         TSharedPtr<FJsonObject> ViewportRect;
