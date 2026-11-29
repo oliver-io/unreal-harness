@@ -118,8 +118,17 @@ uint32 FMCPServerRunnable::Run()
                             {
                                 UE_LOG(LogUnrealMCP, Verbose, TEXT("MCPServerRunnable: Executing command: %s"), *CommandType);
 
+                                // How long the client will wait for this command (top-level
+                                // `wait_budget_ms`, next to `type` / `params`). The bridge stops
+                                // waiting for the game thread at that point instead of holding this
+                                // thread — its only one — behind a reply nobody will read. Absent
+                                // (an older MCP server) = no bound, as before.
+                                double WaitBudgetMs = 0.0;
+                                JsonObject->TryGetNumberField(TEXT("wait_budget_ms"), WaitBudgetMs);
+                                const double WaitBudgetSeconds = WaitBudgetMs > 0.0 ? FMath::Max(WaitBudgetMs / 1000.0, 1.0) : 0.0;
+
                                 // Execute command
-                                FString Response = Bridge->ExecuteCommand(CommandType, JsonObject->GetObjectField(TEXT("params")));
+                                FString Response = Bridge->ExecuteCommand(CommandType, JsonObject->GetObjectField(TEXT("params")), WaitBudgetSeconds);
 
                                 UE_LOG(LogUnrealMCP, Verbose, TEXT("MCPServerRunnable: Command executed, response length: %d"), Response.Len());
 

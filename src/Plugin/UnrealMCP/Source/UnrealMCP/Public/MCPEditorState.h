@@ -45,8 +45,12 @@ namespace MCPEditorState
 	 *       relies on it), statetree_transition_add index / statetree_transition_move,
 	 *       editor_modal_dismiss settled state, pie_capture_from_pose pose check,
 	 *       editor_python_run mcp_pie_world().
+	 *   4 — per-command wait budget (top-level `wait_budget_ms` on the wire) with
+	 *       mcp_status.game_thread_command / python_in_flight; pie_capture_from_pose
+	 *       verifies the pose against the frame that was actually rendered and
+	 *       reports it (rendered_pose).
 	 */
-	constexpr int32 PluginProtocol = 3;
+	constexpr int32 PluginProtocol = 4;
 
 	/**
 	 * Bind whatever can be bound right now. Idempotent — call it at subsystem
@@ -56,8 +60,39 @@ namespace MCPEditorState
 	void Startup(bool bEditorInteractive);
 	void Shutdown();
 
-	/** Any thread. Adds `protocol`, `pid`, `editor_map` and `modal_dialog` to an mcp_status result. */
+	/**
+	 * Any thread. Adds `protocol`, `pid`, `editor_map`, `modal_dialog`,
+	 * `game_thread_command` and `python_in_flight` to an mcp_status result.
+	 */
 	void AppendStatus(const TSharedRef<FJsonObject>& Result);
+
+	// ── Game-thread command in flight ───────────────────────────────────────
+	//
+	// The bridge runs one command at a time on the game thread and its single server
+	// thread waits for it. When that wait runs out of budget the caller is answered
+	// (`timeout`) but the command itself cannot be stopped — it keeps running on the
+	// game thread. This record is how the server thread knows that, so it can refuse
+	// later commands at once (instead of queueing each one behind a dead wait) and
+	// report the situation through mcp_status.
+
+	/** Game thread. The bridge calls this as a command's handler starts. */
+	void BeginGameThreadCommand(const FString& Command, bool bIsPython);
+	/** Game thread. The bridge calls this when that handler returns. */
+	void EndGameThreadCommand();
+	/** Any thread. The caller of the running command was answered without it; no-op when none runs. */
+	void MarkGameThreadCommandAbandoned();
+	struct FGameThreadCommand
+	{
+		FString Command;
+		double RunningSeconds = 0.0;
+		/** Its caller was already answered with `timeout`; the result will be discarded. */
+		bool bAbandoned = false;
+		bool bIsPython = false;
+	};
+	/** Any thread. False (Out untouched) when no command handler is running. */
+	bool GetGameThreadCommand(FGameThreadCommand& Out);
+	/** Any thread. {command, running_for_ms, abandoned, python}; used in status and error results. */
+	TSharedRef<FJsonObject> DescribeGameThreadCommand(const FGameThreadCommand& Command);
 
 	// ── Modal dialogs ───────────────────────────────────────────────────────
 
@@ -114,6 +149,16 @@ namespace MCPEditorState
 	void ReportCaptureFailure(const FString& FilePath, const FString& Message, const FString& Hint);
 	/** Any thread. True (once) when a failure was reported for FilePath. */
 	bool ConsumeCaptureFailure(const FString& FilePath, FString& OutMessage, FString& OutHint);
+	/**
+	 * Any thread. Facts a deferred capture established after its handler returned (the
+	 * pose that was actually rendered, what the view was handed back to). Report them
+	 * BEFORE writing the file or reporting a failure: the bridge merges them into the
+	 * result — or into the error — the moment it sees either. The object must not be
+	 * touched by the reporter afterwards.
+	 */
+	void ReportCaptureDetails(const FString& FilePath, const TSharedPtr<FJsonObject>& Details);
+	/** Any thread. The details reported for FilePath (once), or null. */
+	TSharedPtr<FJsonObject> ConsumeCaptureDetails(const FString& FilePath);
 
 	// ── PIE start ───────────────────────────────────────────────────────────
 

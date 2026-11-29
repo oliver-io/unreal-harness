@@ -195,8 +195,17 @@ namespace
             FString FailHint;
             if (MCPEditorState::ConsumeCaptureFailure(Path, FailMessage, FailHint))
             {
-                return MCPWrapErrorEnvelope(FMCPCommonUtils::CreateErrorResponse(
-                    FailMessage, EMCPErrorCode::EngineBusy, FailHint));
+                TSharedPtr<FJsonObject> InnerErr = FMCPCommonUtils::CreateErrorResponse(
+                    FailMessage, EMCPErrorCode::EngineBusy, FailHint);
+                // What the capture measured before refusing (requested vs rendered pose…).
+                if (const TSharedPtr<FJsonObject> Details = MCPEditorState::ConsumeCaptureDetails(Path))
+                {
+                    for (const TPair<FString, TSharedPtr<FJsonValue>>& Field : Details->Values)
+                    {
+                        InnerErr->SetField(Field.Key, Field.Value);
+                    }
+                }
+                return MCPWrapErrorEnvelope(InnerErr);
             }
             if (IFileManager::Get().FileExists(*Path))
             {
@@ -216,6 +225,16 @@ namespace
             (*ResultObj)->SetStringField(TEXT("message"),
                 TEXT("Screenshot rendered and written (editor viewport forced to render; ")
                 TEXT("file confirmed on the server thread)."));
+            // A deferred capture reports what it established after its handler returned
+            // (pie_capture_from_pose: the pose that was rendered, where the view went
+            // afterwards, its own message) — those facts belong to this result.
+            if (const TSharedPtr<FJsonObject> Details = MCPEditorState::ConsumeCaptureDetails(Path))
+            {
+                for (const TPair<FString, TSharedPtr<FJsonValue>>& Field : Details->Values)
+                {
+                    (*ResultObj)->SetField(Field.Key, Field.Value);
+                }
+            }
             return MCPSerializeJson(Root.ToSharedRef());
         }
 
@@ -506,7 +525,7 @@ void UMCPBridge::StopServer()
 }
 
 // Execute a command received from a client
-FString UMCPBridge::ExecuteCommand(const FString& InCommandType, const TSharedPtr<FJsonObject>& Params)
+FString UMCPBridge::ExecuteCommand(const FString& InCommandType, const TSharedPtr<FJsonObject>& Params, double WaitBudgetSeconds)
 {
     // Domain-first naming alias (todo/14_naming_migration.md): callers may pass
     // canonical names (`asset_rename`, `bp_compile`, etc.); the resolver maps them
@@ -766,6 +785,36 @@ FString UMCPBridge::ExecuteCommand(const FString& InCommandType, const TSharedPt
         });
 
         return MCPLiveCodingTicket();
+    }
+
+    // -----------------------------------------------------------------------
+    // Busy gate — runs on the SERVER thread, before any game-thread dispatch.
+    //
+    // A command whose wait budget ran out (below) was answered with `timeout`, but
+    // its handler is STILL running on the game thread: nothing can stop it. A new
+    // command queued now could not start until that handler returns, and this
+    // thread — the bridge's only one — would sit waiting for it. Refuse at once
+    // instead and name what the game thread is doing; mcp_status (answered above)
+    // reports the same record as result.game_thread_command.
+    // -----------------------------------------------------------------------
+    {
+        MCPEditorState::FGameThreadCommand Running;
+        if (MCPEditorState::GetGameThreadCommand(Running) && Running.bAbandoned)
+        {
+            TSharedPtr<FJsonObject> InnerErr = FMCPCommonUtils::CreateErrorResponse(
+                FString::Printf(
+                    TEXT("The editor's game thread is still running '%s' (%.0fs so far), whose caller was already answered with a timeout; command '%s' was NOT run."),
+                    *Running.Command, Running.RunningSeconds, *CommandType),
+                EMCPErrorCode::EngineBusy,
+                TEXT("Nothing can run on the game thread until that command returns, and it cannot be cancelled from here. Poll mcp_status until result.game_thread_command is null, then retry — this command was not executed. If it never clears, the editor has to be restarted."));
+            InnerErr->SetObjectField(TEXT("game_thread_command"), MCPEditorState::DescribeGameThreadCommand(Running));
+            InnerErr->SetBoolField(TEXT("command_executed"), false);
+
+            UE_LOG(LogUnrealMCP, Warning,
+                TEXT("MCPBridge: busy gate — refused '%s' (game thread still running abandoned '%s')"),
+                *CommandType, *Running.Command);
+            return MCPWrapErrorEnvelope(InnerErr);
+        }
     }
 
     // Create a promise to wait for the result. Heap-allocated + shared so the game-thread handler body
@@ -1383,13 +1432,33 @@ FString UMCPBridge::ExecuteCommand(const FString& InCommandType, const TSharedPt
     TSharedPtr<std::atomic<int32>, ESPMode::ThreadSafe> CommandState =
         MakeShared<std::atomic<int32>, ESPMode::ThreadSafe>(0);
 
+    // Python runs arbitrary caller code on the game thread; mcp_status reports it
+    // separately (python_in_flight). The `py …` console verb is the same runner.
+    bool bIsPythonCommand = CommandType == TEXT("editor_python_run");
+    if (!bIsPythonCommand && CommandType == TEXT("editor_console_exec") && Params.IsValid())
+    {
+        FString ConsoleCommand;
+        if (Params->TryGetStringField(TEXT("command"), ConsoleCommand))
+        {
+            ConsoleCommand.TrimStartInline();
+            bIsPythonCommand = ConsoleCommand.Equals(TEXT("py"), ESearchCase::IgnoreCase) ||
+                ConsoleCommand.StartsWith(TEXT("py "), ESearchCase::IgnoreCase) ||
+                ConsoleCommand.StartsWith(TEXT("py\n"), ESearchCase::IgnoreCase) ||
+                ConsoleCommand.StartsWith(TEXT("py\r"), ESearchCase::IgnoreCase);
+        }
+    }
+
     FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda(
-        [Body = MoveTemp(GameThreadBody), CommandState](float) mutable -> bool
+        [Body = MoveTemp(GameThreadBody), CommandState, RunningName = CommandType, bIsPythonCommand](float) mutable -> bool
         {
             int32 Expected = 0;
             if (CommandState->compare_exchange_strong(Expected, 1))
             {
+                // Bracket the handler so the server thread can tell, at any moment,
+                // what the game thread is running for the bridge (and for how long).
+                MCPEditorState::BeginGameThreadCommand(RunningName, bIsPythonCommand);
                 Body();
+                MCPEditorState::EndGameThreadCommand();
             }
             return false;
         }), 0.f);
@@ -1402,11 +1471,65 @@ FString UMCPBridge::ExecuteCommand(const FString& InCommandType, const TSharedPt
     // 5-slot listen backlog and then be refused: the editor looked "down" while it
     // was alive. So: if a modal has been blocking for a sustained moment, stop
     // waiting and say so, leaving this thread free to answer status and to dismiss.
+    //
+    // The same reasoning bounds the wait when NO dialog is up. A handler can take
+    // arbitrarily long on the game thread (a Python script, a synchronous asset
+    // load, a build step); the caller's own receive timer then gives up, but an
+    // unbounded wait here would keep this thread — and with it every later command,
+    // mcp_status included — stuck behind a reply nobody will read. So the caller
+    // states how long it will wait (WaitBudgetSeconds, the wire's top-level
+    // `wait_budget_ms`); when that runs out it is answered, the command is flagged
+    // as abandoned, and this thread goes back to accepting connections.
     {
         const double ModalGraceSeconds = 1.5;
         double ModalSeenSince = 0.0;
+        const double WaitStartSeconds = FPlatformTime::Seconds();
         while (!Future.WaitFor(FTimespan::FromMilliseconds(100)))
         {
+            const double WaitedSeconds = FPlatformTime::Seconds() - WaitStartSeconds;
+            if (WaitBudgetSeconds > 0.0 && WaitedSeconds >= WaitBudgetSeconds)
+            {
+                // Withdraw the command if it has not started. If it has, it cannot be
+                // stopped: answer the caller and leave it running.
+                int32 Expected = 0;
+                const bool bNotStarted = CommandState->compare_exchange_strong(Expected, 2);
+                if (bNotStarted)
+                {
+                    // The body will now never run — fulfil the promise ourselves
+                    // (TPromise asserts on destruction if it is unset).
+                    Promise->SetValue(FString());
+                }
+                else if (Future.WaitFor(FTimespan::Zero()))
+                {
+                    break; // it finished in this very moment — return its real result
+                }
+                else
+                {
+                    MCPEditorState::MarkGameThreadCommandAbandoned();
+                }
+
+                TSharedPtr<FJsonObject> InnerErr = FMCPCommonUtils::CreateErrorResponse(
+                    bNotStarted
+                        ? FString::Printf(TEXT("The editor's game thread did not pick up command '%s' within %.0fs; it was withdrawn and NOT run."), *CommandType, WaitedSeconds)
+                        : FString::Printf(TEXT("Command '%s' was still running on the editor's game thread after %.0fs. The bridge stopped waiting; the command itself was NOT stopped and may still complete."), *CommandType, WaitedSeconds),
+                    bNotStarted ? EMCPErrorCode::EngineBusy : EMCPErrorCode::Timeout,
+                    bNotStarted
+                        ? TEXT("The game thread was not ticking (a long hitch, a blocking load, a debugger break). Check mcp_status; this command was not executed, so it is safe to retry.")
+                        : (bIsPythonCommand
+                            ? TEXT("The Python script is still running on the game thread — it cannot be cancelled, and its output is lost. Until it returns every other command is refused with engine_busy; mcp_status result.game_thread_command / python_in_flight show when it is over. Do NOT blindly re-run it: read back the state it was changing first. A script that loads assets synchronously while PIE is running can stall the game thread for a long time — stop PIE first, or load before starting it; raise timeout_ms for a script that is legitimately slow.")
+                            : TEXT("The command is still running on the game thread and cannot be cancelled. Until it returns every other command is refused with engine_busy; mcp_status result.game_thread_command shows when it is over. Do NOT blindly retry: read back the state it was changing first.")));
+                InnerErr->SetBoolField(TEXT("command_executed"), !bNotStarted);
+                InnerErr->SetBoolField(TEXT("still_running"), !bNotStarted);
+                InnerErr->SetNumberField(TEXT("waited_ms"), FMath::RoundToDouble(WaitedSeconds * 1000.0));
+                InnerErr->SetNumberField(TEXT("wait_budget_ms"), FMath::RoundToDouble(WaitBudgetSeconds * 1000.0));
+
+                UE_LOG(LogUnrealMCP, Warning,
+                    TEXT("MCPBridge: '%s' %s after %.1fs (wait budget %.1fs)"),
+                    *CommandType, bNotStarted ? TEXT("withdrawn — the game thread never ran it") : TEXT("left running — caller answered with a timeout"),
+                    WaitedSeconds, WaitBudgetSeconds);
+                return MCPWrapErrorEnvelope(InnerErr);
+            }
+
             if (!MCPEditorState::IsModalDialogBlocking())
             {
                 ModalSeenSince = 0.0;

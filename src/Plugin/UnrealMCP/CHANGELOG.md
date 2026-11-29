@@ -5,6 +5,60 @@ change that alters behavior.
 
 ## Unreleased
 
+- **Plugin 1.2 / protocol 4 — pose capture that cannot lie, bounded bridge wait
+  (2026-11-29, round 4).** Ledger: `docs/BUGS.md` GAP-097, GAP-098. **Uncompiled as of
+  this entry** — every engine API used was read in the 5.7 source first. Compile risks,
+  highest first: (1) `World->CachedViewInfoRenderedLastFrame` / `FWorldCachedViewInfo::
+  ViewToWorld` (public `UWorld` members, `Engine/World.h:843,1216-1219`) read through a
+  `const UWorld*`; (2) the new private header `Commands/MCPPoseCapture_Internal.h`
+  included as `"MCPPoseCapture_Internal.h"` (resolved through the module's
+  `Private/Commands` include path, like `MCPKinematicsCommands_Internal.h`), with
+  `constexpr` tolerances and forward-declared engine classes inside `TWeakObjectPtr`
+  members; (3) `MCPCaptureGameViewportToFile` changed from `static` to external linkage
+  and re-declared in `MCPAutomationCommands_PoseCapture.cpp`; (4)
+  `FlushRenderingCommands()` via `RenderingThread.h` (module `RenderCore`, already a
+  dependency); (5) `UMCPBridge::ExecuteCommand` gained a defaulted third parameter
+  (header change → full build, not Live Coding); (6) `FConstPlayerControllerIterator` +
+  `It->Get()`; `FJsonValue::TryGetNumber(double&)`; `FDelegateHandle::Reset()`;
+  `FString::TrimStartInline()`; `if (const TSharedPtr<…> X = …)` conditions.
+  `UnrealMCP.uplugin` Version 3 / VersionName 1.2; `MCPEditorState::PluginProtocol` = 4.
+  No new UHT types, no `.Build.cs` change.
+  - **`pie_capture_from_pose` rewritten (GAP-097).** New files
+    `Private/Commands/MCPAutomationCommands_PoseCapture.cpp` (handler + deferred grab),
+    `Private/Commands/MCPPoseCapture_Rig.cpp` and `MCPPoseCapture_Internal.h` (pose
+    parsing, the per-session rig, rendered-view read-back); the handler left
+    `MCPAutomationCommands.cpp`. The pose is parsed from `{x,y,z}` / `{pitch,yaw,roll}`
+    objects or 3-number arrays (`ReadTriple`) — the previous
+    `GetVectorFromJson` / `GetRotatorFromJson` calls are array-only and turned every
+    request into the origin. The rig camera's actor transform and FOV are set explicitly
+    and read back. Verification reads `World->CachedViewInfoRenderedLastFrame` (written
+    by `UGameViewportClient::Draw`) and needs 3 consecutive matching drawn frames; then
+    `FlushRenderingCommands` and the grab. One rig (`MCPPoseCapture::FRig`) per PIE
+    session: a tagged camera reused while parked, the game's view target tracked for
+    restore, the pose enforced on `OnWorldTickEnd` for as long as the rig holds the view
+    (capture and park). Uses the first PIE world with a local player controller.
+    Result fields: `requested_pose`, `rendered_pose`, `pose_error`, `pose_verified`,
+    `verified_frames`, `viewport_size`, `view_target_reasserted_frames`,
+    `view_target_before`, `view_target_was_own_pawn`, `view_was_parked`,
+    `view_target_restored_to`, `restored`, `parked`. **Removed:** `pose_enforced`.
+  - **`MCPEditorState::ReportCaptureDetails` / `ConsumeCaptureDetails`.** A deferred
+    capture hands the bridge a details object; `MCPAwaitScreenshotFile` merges it into
+    the success result, or into the error it builds from `ReportCaptureFailure`.
+  - **Bounded bridge wait (GAP-098).** `FMCPServerRunnable::Run` reads the wire's
+    top-level `wait_budget_ms` and passes it to `UMCPBridge::ExecuteCommand
+    (…, double WaitBudgetSeconds = 0.0)`. The wait loop gives up at the budget: a command
+    that never started is withdrawn (`engine_busy`, `command_executed:false`); a running
+    one is answered `timeout` (`still_running:true`, `waited_ms`, `wait_budget_ms`) and
+    marked abandoned. No budget on the wire (an older server) = unbounded, as before.
+  - **Game-thread command record.** `MCPEditorState::BeginGameThreadCommand` /
+    `EndGameThreadCommand` bracket every handler; `MarkGameThreadCommandAbandoned`,
+    `GetGameThreadCommand`, `DescribeGameThreadCommand`. New **busy gate** in
+    `ExecuteCommand`: while an abandoned command is still running, every other command
+    is refused at once with `engine_busy` + `game_thread_command`. `mcp_status` reports
+    `game_thread_command` and `python_in_flight` (`editor_python_run`, or
+    `editor_console_exec` with a `py` command). A warning is logged when an abandoned
+    command finally returns.
+
 - **Plugin 1.1 / protocol 3 — fixes from the live editor pass (2026-11-29, round 3).**
   Ledger: `docs/BUGS.md` GAP-090..096. **Uncompiled as of this entry** — every engine API
   used was read in the 5.7 source first. Highest compile risk, in order: the new

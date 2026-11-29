@@ -86,6 +86,15 @@ namespace
 
 		// Deferred-capture refusals: output file path → {message, hint}.
 		TMap<FString, TPair<FString, FString>> CaptureFailures;
+		// Deferred-capture facts: output file path → details object (handed over whole).
+		TMap<FString, TSharedPtr<FJsonObject>> CaptureDetails;
+
+		// The command handler running on the game thread (written there, read by the server thread).
+		bool bCommandRunning = false;
+		bool bCommandAbandoned = false;
+		bool bCommandIsPython = false;
+		FString CommandName;
+		double CommandStartSeconds = 0.0;
 	};
 
 	FSharedState& Shared()
@@ -518,6 +527,87 @@ namespace MCPEditorState
 			Result->SetStringField(TEXT("editor_map"), Shared().EditorMap);
 		}
 		Result->SetObjectField(TEXT("modal_dialog"), DescribeModalDialog());
+
+		// What the game thread is running for the bridge right now. `abandoned:true`
+		// means its caller was already answered with `timeout`: the handler is still
+		// running, and every other command is refused (engine_busy) until it returns.
+		FGameThreadCommand Running;
+		if (GetGameThreadCommand(Running))
+		{
+			Result->SetObjectField(TEXT("game_thread_command"), DescribeGameThreadCommand(Running));
+			Result->SetBoolField(TEXT("python_in_flight"), Running.bIsPython);
+		}
+		else
+		{
+			Result->SetField(TEXT("game_thread_command"), MakeShared<FJsonValueNull>());
+			Result->SetBoolField(TEXT("python_in_flight"), false);
+		}
+	}
+
+	void BeginGameThreadCommand(const FString& Command, bool bIsPython)
+	{
+		FScopeLock Lock(&Shared().CS);
+		Shared().bCommandRunning = true;
+		Shared().bCommandAbandoned = false;
+		Shared().bCommandIsPython = bIsPython;
+		Shared().CommandName = Command;
+		Shared().CommandStartSeconds = FPlatformTime::Seconds();
+	}
+
+	void EndGameThreadCommand()
+	{
+		bool bWasAbandoned = false;
+		FString Name;
+		double RanSeconds = 0.0;
+		{
+			FScopeLock Lock(&Shared().CS);
+			bWasAbandoned = Shared().bCommandAbandoned;
+			Name = Shared().CommandName;
+			RanSeconds = FPlatformTime::Seconds() - Shared().CommandStartSeconds;
+			Shared().bCommandRunning = false;
+			Shared().bCommandAbandoned = false;
+			Shared().bCommandIsPython = false;
+			Shared().CommandName.Reset();
+		}
+		if (bWasAbandoned)
+		{
+			UE_LOG(LogUnrealMCP, Warning,
+				TEXT("MCPBridge: '%s' returned after %.1fs — its caller had already been answered with a timeout, so the result was discarded. The bridge accepts commands again."),
+				*Name, RanSeconds);
+		}
+	}
+
+	void MarkGameThreadCommandAbandoned()
+	{
+		FScopeLock Lock(&Shared().CS);
+		if (Shared().bCommandRunning)
+		{
+			Shared().bCommandAbandoned = true;
+		}
+	}
+
+	bool GetGameThreadCommand(FGameThreadCommand& Out)
+	{
+		FScopeLock Lock(&Shared().CS);
+		if (!Shared().bCommandRunning)
+		{
+			return false;
+		}
+		Out.Command = Shared().CommandName;
+		Out.RunningSeconds = FPlatformTime::Seconds() - Shared().CommandStartSeconds;
+		Out.bAbandoned = Shared().bCommandAbandoned;
+		Out.bIsPython = Shared().bCommandIsPython;
+		return true;
+	}
+
+	TSharedRef<FJsonObject> DescribeGameThreadCommand(const FGameThreadCommand& Command)
+	{
+		TSharedRef<FJsonObject> Obj = MakeShared<FJsonObject>();
+		Obj->SetStringField(TEXT("command"), Command.Command);
+		Obj->SetNumberField(TEXT("running_for_ms"), FMath::RoundToDouble(Command.RunningSeconds * 1000.0));
+		Obj->SetBoolField(TEXT("abandoned"), Command.bAbandoned);
+		Obj->SetBoolField(TEXT("python"), Command.bIsPython);
+		return Obj;
 	}
 
 	TSharedPtr<FJsonObject> DismissModalDialog(const TSharedPtr<FJsonObject>& Params, double TimeoutSeconds)
@@ -737,6 +827,25 @@ namespace MCPEditorState
 		OutMessage = MoveTemp(Found.Key);
 		OutHint = MoveTemp(Found.Value);
 		return true;
+	}
+
+	void ReportCaptureDetails(const FString& FilePath, const TSharedPtr<FJsonObject>& Details)
+	{
+		FScopeLock Lock(&Shared().CS);
+		// Bounded, like the failures: details nobody consumed must not accumulate.
+		if (Shared().CaptureDetails.Num() > 64)
+		{
+			Shared().CaptureDetails.Reset();
+		}
+		Shared().CaptureDetails.Add(FilePath, Details);
+	}
+
+	TSharedPtr<FJsonObject> ConsumeCaptureDetails(const FString& FilePath)
+	{
+		FScopeLock Lock(&Shared().CS);
+		TSharedPtr<FJsonObject> Found;
+		Shared().CaptureDetails.RemoveAndCopyValue(FilePath, Found);
+		return Found;
 	}
 
 	void CollectErroredBlueprints(TArray<TSharedPtr<FJsonValue>>& OutBlueprints)

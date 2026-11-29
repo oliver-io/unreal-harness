@@ -72,8 +72,15 @@ public:
 	void StopServer();
 	bool IsRunning() const { return bIsRunning; }
 
-	// Command execution
-	FString ExecuteCommand(const FString& CommandType, const TSharedPtr<FJsonObject>& Params);
+	/**
+	 * Command execution (server thread). WaitBudgetSeconds bounds how long this
+	 * thread waits for the game thread to run the command: 0 = no bound (a caller
+	 * that sent none). When it runs out the caller is answered with `engine_busy`
+	 * (the command never started and was withdrawn) or `timeout` (it is still
+	 * running on the game thread and cannot be stopped) — see MCPEditorState
+	 * "Game-thread command in flight".
+	 */
+	FString ExecuteCommand(const FString& CommandType, const TSharedPtr<FJsonObject>& Params, double WaitBudgetSeconds = 0.0);
 
 	/** Unified log collector — captures all UE_LOG + editor events to MCP_Unified.log */
 	FMCPLogCollector* GetLogCollector() const { return LogCollector.Get(); }
