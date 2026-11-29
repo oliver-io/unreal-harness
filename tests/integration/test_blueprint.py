@@ -430,6 +430,108 @@ def test_component_property_dry_run_previews_and_changes_nothing(mcp):
         ensure_absent(mcp, parent)
 
 
+@covers("bp_set_component_property", "bp_list_components")
+def test_component_property_dry_run_on_blueprint_class_override_template(mcp):
+    """GAP-103: dry_run on an inherited component whose class is a BLUEPRINT
+    component class, and whose child already holds an override template, killed
+    the editor (the preview duplicated the override template; the copy kept
+    RF_InheritableComponentTemplate in the transient package and the engine's
+    deferred-initializer path dereferenced a null owner class). Mirrors the live
+    repro: grand-parent declares the component, the child edits a Blueprint
+    variable whose name contains a space. The preview must answer, report
+    before/after, and change nothing (observed by a second dry run and by
+    bp_list_components)."""
+    comp_class = f"{NS}/BP_DryRespawnComp"
+    grand = f"{NS}/BP_DryGrand"
+    parent = f"{NS}/BP_DryMid"
+    child = f"{NS}/BP_DryLeaf"
+    prop = "Does Respawn"
+    for path in (child, parent, grand, comp_class):
+        ensure_absent(mcp, path)
+    try:
+        mcp.expect("bp_create_blueprint", {"name": comp_class, "parent_class": "ActorComponent"})
+        mcp.expect("bp_create_variable", {
+            "blueprint_name": comp_class,
+            "variable_name": prop,
+            "variable_type": "bool",
+            "default_value": True,
+        })
+        mcp.expect("bp_compile", {"blueprint_name": comp_class})
+
+        mcp.expect("bp_create_blueprint", {"name": grand, "parent_class": "Actor"})
+        mcp.expect("bp_add_component", {
+            "blueprint_name": grand,
+            "component_type": f"{comp_class}.BP_DryRespawnComp_C",
+            "component_name": "RespawnComp",
+        })
+        mcp.expect("bp_compile", {"blueprint_name": grand})
+        mcp.expect("bp_create_blueprint", {"name": parent, "parent_class": f"{grand}.BP_DryGrand_C"})
+        mcp.expect("bp_compile", {"blueprint_name": parent})
+        mcp.expect("bp_create_blueprint", {"name": child, "parent_class": f"{parent}.BP_DryMid_C"})
+        mcp.expect("bp_compile", {"blueprint_name": child})
+
+        def comp_entry(bp):
+            comps = mcp.expect("bp_list_components", {"bp_path": bp})["components"]
+            return {c["name"]: c for c in comps}["RespawnComp"]
+
+        def preview(value):
+            return mcp.expect("bp_set_component_property", {
+                "blueprint_name": child,
+                "component_name": "RespawnComp",
+                "property": prop,
+                "value": value,
+                "dry_run": True,
+            })
+
+        # No override yet: the inherited (grand-parent) template is previewed.
+        first = preview(False)
+        assert first.get("origin") == "inherited_blueprint", first
+        assert first.get("has_override") is False, first
+        assert first.get("would_create_override") is True, first
+        assert first.get("before") == "True" and first.get("after") == "False", first
+        assert comp_entry(child).get("has_override") is False
+
+        # Create the override for real (a different value), then preview ON it —
+        # the exact shape that crashed.
+        real = mcp.expect("bp_set_component_property", {
+            "blueprint_name": child,
+            "component_name": "RespawnComp",
+            "property": prop,
+            "value": False,
+        })
+        assert real.get("created_override") is True, real
+        assert comp_entry(child).get("has_override") is True
+
+        on_override = preview(True)
+        assert on_override.get("dry_run") is True and on_override.get("set") is False, on_override
+        assert on_override.get("has_override") is True, on_override
+        assert on_override.get("would_create_override") is False, on_override
+        assert on_override.get("write_target") == "override_template", on_override
+        assert on_override.get("before") == "False" and on_override.get("after") == "True", on_override
+        assert on_override.get("would_change") is True, on_override
+        changed = on_override["diff"]["properties_changed"]
+        assert len(changed) == 1 and changed[0]["prop"] == prop, on_override
+
+        # ...and changed nothing: the override still holds False.
+        again = preview(False)
+        assert again.get("before") == "False", again
+        assert again.get("would_change") is False, again
+
+        # A failing write on the override template is reported, not crashed on.
+        bad = mcp.call("bp_set_component_property", {
+            "blueprint_name": child,
+            "component_name": "RespawnComp",
+            "property": "NoSuchProperty_MCP",
+            "value": 1,
+            "dry_run": True,
+        })
+        assert bad.get("status") == "error", bad
+        assert bad.get("error_code") == "invalid_argument", bad
+    finally:
+        for path in (child, parent, grand, comp_class):
+            ensure_absent(mcp, path)
+
+
 @covers("bp_set_component_transform")
 def test_set_component_transform_then_read_back(mcp):
     """Set the relative transform on a component template, then read the

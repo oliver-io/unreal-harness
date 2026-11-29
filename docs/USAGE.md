@@ -293,7 +293,7 @@ bp_create_blueprint(parent_class=…)
   - *inherited from a parent Blueprint* — the child's **override template**. A child Blueprint never edits its parent's template (that would change the parent and every sibling); the engine keeps a per-child copy keyed to the parent's component, created on the first edit, and that copy is what this tool writes — the same thing the Blueprint editor does when you change an inherited component's default. The result carries `origin: "inherited_blueprint"` and `created_override: true` on the write that created the copy. The parent Blueprint is not modified or dirtied. A write that fails on a freshly created override removes it again.
   - *native* — the component instance on **this Blueprint's class defaults** (`origin: "native"`); the C++ class and other Blueprints are unaffected.
 
-  **`dry_run: true` previews the write and changes nothing** — no override is created, the Blueprint is not dirtied. The value is applied to a throwaway copy of the template (so the property path and the value's type are validated by the real setter), and the result says where the write would land and what it would do:
+  **`dry_run: true` previews the write and changes nothing** — no override is created, the Blueprint is not dirtied. The path is walked on the template (reading only), the property's **value** is copied into a scratch buffer and the value is applied to that buffer by the real setter's per-type conversion (so the property path and the value's type are validated) — no object is constructed, so the preview is safe on Blueprint-class components and on existing override templates (GAP-103: the first version duplicated the template and that crashed the editor for an override template). The result says where the write would land and what it would do:
 
   | Field | Meaning |
   |---|---|
@@ -306,14 +306,14 @@ bp_create_blueprint(parent_class=…)
   | `diff.properties_changed[]` | `{node, prop, before, after}` — empty when nothing would change; `diff.would_change` / `diff.would_create_override` repeat the flags |
   | `template_path` | the template the component's defaults are read from today |
 
-  A write that would fail is `invalid_argument`, exactly as the real call would be. One case cannot be previewed and is refused: a dotted path that descends into an object **outside** the template — a referenced asset (`StaticMesh.SomeProperty`). The real call would change that shared asset, not this Blueprint's component defaults, and a copy of the template still points at it. Needs plugin protocol 5 (an older binary answers `dry_run_unsupported`).
+  A write that would fail is `invalid_argument`, exactly as the real call would be. One case cannot be previewed and is refused: a dotted path that descends into an object **outside** the template — a referenced asset (`StaticMesh.SomeProperty`). The real call would change that shared asset, not this Blueprint's component defaults. Needs plugin protocol 5 (an older binary answers `dry_run_unsupported`).
 
   The tool does not recompile or save: call `bp_compile` so placed instances and child Blueprints pick the value up, and save (§1.3). `bp_set_default_value` with a dotted `Component.Property` path uses the same resolution (it has no dry run). `bp_set_component_transform`, `physics_set_*`, `mesh_set_static_mesh_properties` and the material-on-Blueprint tools still address **own** components only.
 - **`bp_list_components`** lists all three kinds (`include_inherited: false` restores own-only). Each entry has `inherited` (bool) and `origin` (`blueprint` / `inherited_blueprint` / `native`); inherited entries add `owner_class`, Blueprint-inherited ones add `has_override` (does this Blueprint already hold its own override?), native ones add `object_name`. `count` is the total, with `own_count` / `inherited_count` alongside.
 - Physics components: `physics_set_properties`, `physics_set_body_collision`.
 - Static-mesh component properties: `mesh_set_static_mesh_properties`.
 
-**Property value types (the shared reflective setter).** `bp_add_component.component_properties`, `bp_set_component_property`, the dotted-component form of `bp_set_default_value`, `widget_set_property` and `pcg_node_set_property` all write through one setter (`FMCPCommonUtils::SetObjectProperty`). A dotted path (`BodyInstance.CollisionProfileName`) walks structs and sub-objects to the leaf.
+**Property value types (the shared reflective setter).** `bp_add_component.component_properties`, `bp_set_component_property`, the dotted-component form of `bp_set_default_value`, `widget_set_property` and `pcg_node_set_property` all write through one setter (`FMCPCommonUtils::SetObjectProperty`; its per-type conversion is `SetPropertyValueFromJson`, which the `bp_set_component_property` dry run applies to a scratch value). A dotted path (`BodyInstance.CollisionProfileName`) walks structs and sub-objects to the leaf.
 
 | Property type | JSON value | Notes |
 |---|---|---|

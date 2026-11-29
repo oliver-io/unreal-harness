@@ -16,7 +16,8 @@
  *   4. the C++ dispatches exactly these commands on the world's own nav system
  *      INSTANCE — never through the static Blueprint library;
  *   5. bp_set_component_property sends dry_run, left both dry-run blocklists, and
- *      the C++ previews BEFORE the call that creates an override.
+ *      the C++ previews BEFORE the call that creates an override — and (GAP-103) the
+ *      preview constructs no UObject: it writes a scratch copy of the leaf value.
  *
  * No editor: a mock bridge on a loopback port.
  */
@@ -279,19 +280,47 @@ describe("bp_set_component_property dry_run", () => {
     }
   });
 
-  test("the preview writes only a transient copy and refuses a path that leaves the template", () => {
+  test("GAP-103: the preview constructs no UObject — it writes a scratch copy of the leaf VALUE", () => {
+    // Duplicating the effective template crashed the editor for an override template:
+    // the copy kept RF_InheritableComponentTemplate with the transient package as its
+    // outer, and the engine's deferred-initializer path did
+    // Cast<UClass>(GetOuter())->GetSuperClass() on the null cast.
     const src = code(PREVIEW_CPP);
-    expect(src).toContain("DuplicateObject<UActorComponent>(Effective, GetTransientPackage())");
-    expect(src).toContain("FMCPCommonUtils::SetObjectPropertyByPath(Scratch, DottedPath, Value, OutError)");
-    // The only object handed to the setter is the scratch copy.
-    expect(src.match(/SetObjectPropertyByPath\(/g)!.length).toBe(1);
-    expect(src).not.toContain("AcquireEditableTemplate");
-    expect(src).not.toContain("MarkBlueprintAsModified");
-    expect(src).not.toContain("->Modify()");
+    for (const banned of [
+      "DuplicateObject", "StaticDuplicateObject", "NewObject", "StaticConstructObject",
+      "GetTransientPackage", "SetObjectPropertyByPath(", "AcquireEditableTemplate",
+      "MarkBlueprintAsModified", "->Modify()",
+    ]) {
+      expect(src).not.toContain(banned);
+    }
+    expect(src).toContain("FDefaultConstructedPropertyElement Scratch(Ref.Leaf);");
+    expect(src).toContain("Ref.Leaf->CopyCompleteValue(ScratchPtr, Ref.ValuePtr);");
+    // Both leaf dispatches of SetObjectPropertyByPath, on the scratch value only.
+    expect(src).toContain("FMCPCommonUtils::SetPropertyValueFromJson(Ref.Leaf, ScratchPtr, Ref.OwnerObject, Value, OutError)");
+    expect(src).toContain("FJsonObjectConverter::JsonValueToUProperty(Value, Ref.Leaf, ScratchPtr, 0, 0)");
+    expect(src).not.toMatch(/SetPropertyValueFromJson\([^)]*Ref\.ValuePtr/);
+    expect(src).not.toMatch(/JsonValueToUProperty\([^)]*Ref\.ValuePtr/);
+    // The leaves-the-template refusal happens before any scratch value exists.
     const leaves = src.indexOf("if (bLeavesTemplate)");
-    const duplicate = src.indexOf("DuplicateObject<UActorComponent>");
+    const scratch = src.indexOf("FDefaultConstructedPropertyElement");
     expect(leaves).toBeGreaterThan(0);
-    expect(duplicate).toBeGreaterThan(leaves);
-    expect(src).toContain("Scratch->MarkAsGarbage();");
+    expect(scratch).toBeGreaterThan(leaves);
+  });
+
+  test("GAP-103: SetObjectProperty and the preview share one per-type conversion", () => {
+    const wrapper = UTILS_CPP.slice(UTILS_CPP.indexOf("bool FMCPCommonUtils::SetObjectProperty("));
+    const body = code(wrapper.slice(0, wrapper.indexOf("\n}\n")));
+    expect(body).toContain(
+      "return SetPropertyValueFromJson(Property, Property->ContainerPtrToValuePtr<void>(Object), Object, Value, OutErrorMessage);",
+    );
+    expect(body).not.toContain("FBoolProperty");
+    const valueCpp = code(read("Private", "Commands", "MCPCommonUtils_PropertyValue.cpp"));
+    expect(valueCpp).toContain("bool FMCPCommonUtils::SetPropertyValueFromJson(");
+    // Value-address based: nothing in the conversion reaches back into a container object.
+    expect(valueCpp).not.toContain("_InContainer(");
+    for (const kind of ["FBoolProperty", "FTextProperty", "FNameProperty", "FEnumProperty", "FStructProperty", "FObjectPropertyBase"]) {
+      expect(valueCpp).toContain(kind);
+    }
+    expect(read("Public", "Commands", "MCPCommonUtils.h")).toContain("static bool SetPropertyValueFromJson(");
   });
 });

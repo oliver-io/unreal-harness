@@ -5,6 +5,12 @@ same change that alters behavior.
 
 ## Unreleased
 
+- **GAP-103 (2026-11-29)** — no server change. `test/navigation.test.ts`: the dry-run
+  preview's source contract now pins "no UObject constructed, scratch value only" and
+  `SetObjectProperty` → `SetPropertyValueFromJson` delegation (the plugin fix for the
+  editor crash on an override-template dry run). Live pytest added, not run:
+  `test_blueprint.py::test_component_property_dry_run_on_blueprint_class_override_template`.
+
 - **Line-framed wire protocol, navigation tools, component-property dry run, capture
   viewport fields (2026-11-29, round 5)** — ledger: `docs/BUGS.md` GAP-099 … GAP-102.
   Plugin side: `src/Plugin/UnrealMCP/CHANGELOG.md` (plugin 1.3, protocol 5).

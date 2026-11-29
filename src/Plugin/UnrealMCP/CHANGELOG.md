@@ -5,6 +5,25 @@ change that alters behavior.
 
 ## Unreleased
 
+- **`bp_set_component_property dry_run` no longer duplicates the template — it killed the
+  editor on an existing override template (GAP-103, 2026-11-29).** The copy made by
+  `DuplicateObject` kept `RF_InheritableComponentTemplate` with the transient package as
+  its outer, and the engine's deferred-initializer path
+  (`BlueprintSupport.cpp:2979-2983`) dereferenced `Cast<UClass>(GetOuter())` = null. The
+  preview now copies only the leaf property's value into a scratch buffer and applies
+  the JSON there; no UObject is constructed. `FMCPCommonUtils::SetObjectProperty`'s
+  per-type conversion moved verbatim to the new
+  `FMCPCommonUtils::SetPropertyValueFromJson` (new file
+  `Private/Commands/MCPCommonUtils_PropertyValue.cpp`; `SetObjectProperty` delegates to
+  it). No protocol bump (wire contract unchanged). **Header changed + new `.cpp` → full
+  build, not Live Coding. Uncompiled as of this entry.** Engine APIs relied on (all read
+  in the 5.7 source): `FDefaultConstructedPropertyElement(const FProperty*)` /
+  `GetObjAddress()` (`UObject/UnrealType.h`), `FProperty::CopyCompleteValue(void*, const
+  void*)`, `FProperty::ExportTextItem_Direct(FString&, const void*, const void*, UObject*,
+  int32)`, `FJsonObjectConverter::JsonValueToUProperty(const TSharedPtr<FJsonValue>&,
+  FProperty*, void*, int64, int64)`, `FIntProperty::SetPropertyValue(void*, int32)`; a
+  `class FProperty;` forward declaration added to `MCPCommonUtils.h`.
+
 - **Plugin 1.3 / protocol 5 — line-framed wire (the read loop can no longer crash the
   editor), capture refuses a minimized window, component-property dry run, navigation
   queries (2026-11-29, round 5).** Ledger: `docs/BUGS.md` GAP-099 … GAP-102.

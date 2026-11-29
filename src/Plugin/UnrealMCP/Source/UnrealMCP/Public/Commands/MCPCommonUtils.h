@@ -21,6 +21,7 @@ class UK2Node_InputAction;
 class UK2Node_Self;
 class UFunction;
 class UMaterial;
+class FProperty;
 
 /**
  * Closed taxonomy of structured error codes emitted by handler responses.
@@ -259,6 +260,14 @@ public:
 
     // Property utilities
     static bool SetObjectProperty(UObject* Object, const FString& PropertyName,
+                                 const TSharedPtr<FJsonValue>& Value, FString& OutErrorMessage);
+
+    // The per-type JSON → value conversion SetObjectProperty applies, on a raw value
+    // address (Property's value, NOT its container). ImportParent only scopes object-name
+    // lookups when a struct is imported from export text; it is never written. Lets a
+    // caller convert into a scratch value that lives in no UObject (GAP-103: the
+    // bp_set_component_property dry run). Implemented in MCPCommonUtils_PropertyValue.cpp.
+    static bool SetPropertyValueFromJson(FProperty* Property, void* PropertyAddr, UObject* ImportParent,
                                  const TSharedPtr<FJsonValue>& Value, FString& OutErrorMessage);
 
     // Dotted-path variant: walks struct/object segments (e.g.

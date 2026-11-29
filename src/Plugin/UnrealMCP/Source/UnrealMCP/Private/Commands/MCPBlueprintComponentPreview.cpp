@@ -3,35 +3,64 @@
 // template that holds its defaults for a Blueprint); this file answers "what would the
 // write do" without doing it.
 //
+// GAP-103: the preview constructs NO UObject. It used to DuplicateObject the effective
+// template into the transient package, which crashed the editor for a child's override
+// template: StaticDuplicateObjectEx copies the source's object flags (FlagMask defaults to
+// RF_AllFlags), so the copy carried RF_InheritableComponentTemplate while its outer was the
+// transient package, and FDeferredObjInitializationHelper::DeferObjectInitializerIfNeeded
+// did Cast<UClass>(TargetObj->GetOuter())->GetSuperClass() on that null cast. Now only the
+// LEAF PROPERTY'S VALUE is copied into a scratch buffer and the write is applied to it.
+//
 // Engine references (UE 5.7), read before writing this file:
-//   - CoreUObject/Public/UObject/UObjectGlobals.h — DuplicateObject(T const*, UObject* Outer, FName):
-//     a deep copy; subobjects that live INSIDE the source are copied with it, references to
-//     objects outside it (assets) are kept as they are.
-//   - CoreUObject/Public/UObject/UnrealType.h — FProperty::ExportTextItem_Direct(FString&,
-//     const void* PropertyValue, const void* DefaultValue, UObject* Parent, int32 PortFlags).
+//   - CoreUObject/Private/Blueprint/BlueprintSupport.cpp:2977-2983 — the RF_InheritableComponentTemplate
+//     branch that dereferences Cast<UClass>(GetOuter()) (DEFERRED_DEPENDENCY_CHECK compiles
+//     to nothing, :526).
+//   - CoreUObject/Private/UObject/UObjectGlobals.cpp:3150-3186 — StaticDuplicateObjectEx: the
+//     duplicate's SetFlags = the source's flags masked by FlagMask.
+//   - CoreUObject/Public/UObject/UnrealType.h — FDefaultConstructedPropertyElement (Malloc
+//     GetSize()/GetMinAlignment() + InitializeValue; DestroyValue + Free on release),
+//     FProperty::CopyCompleteValue(Dest, Src) (all ArrayDim elements),
+//     FProperty::ExportTextItem_Direct(FString&, const void* PropertyValue, const void*
+//     DefaultValue, UObject* Parent, int32 PortFlags).
+//   - JsonUtilities/Public/JsonObjectConverter.h — JsonValueToUProperty(JsonValue, Property,
+//     void* OutValue, CheckFlags, SkipFlags).
 //   - Private/Commands/MCPCommonUtils.cpp — FMCPCommonUtils::SetObjectPropertyByPath: the
 //     path walk mirrored here (FindPropertyByName per segment; struct → descend into the
-//     value, object reference → descend into the referenced object).
+//     value, object reference → descend into the referenced object) and its leaf dispatch
+//     (object container → SetObjectProperty's per-type conversion, now
+//     SetPropertyValueFromJson; struct container → JsonValueToUProperty).
 
 #include "Commands/MCPBlueprintComponentTemplates.h"
 #include "Commands/MCPCommonUtils.h"
 
 #include "Components/ActorComponent.h"
 #include "Engine/Blueprint.h"
-#include "UObject/Package.h"
+#include "JsonObjectConverter.h"
 #include "UObject/UnrealType.h"
 
 namespace
 {
+    /** Where a dotted path lands: the leaf property and the address of its value. */
+    struct FLeafRef
+    {
+        FProperty* Leaf = nullptr;
+        /** The leaf's value (element 0) inside the real object/struct — read only. */
+        void* ValuePtr = nullptr;
+        /** The object whose memory holds the value (Root, or an object the path descended into). */
+        UObject* OwnerObject = nullptr;
+        /** The leaf's container is that object (true) or a struct value inside it (false). */
+        bool bContainerIsObject = true;
+    };
+
     /**
-     * Walk `DottedPath` from `Root` exactly as SetObjectPropertyByPath does and export
-     * the leaf's value as text. bOutLeavesRoot is set when a segment descends into an
-     * object that is not inside Root (so a write through this path would land outside it).
+     * Walk `DottedPath` from `Root` exactly as SetObjectPropertyByPath does and return the
+     * leaf. Reads only. bOutLeavesRoot is set when a segment descends into an object that
+     * is not inside Root (so a write through this path would land outside it).
      */
-    bool ReadPropertyTextByPath(UObject* Root, const FString& DottedPath, FString& OutText, bool& bOutLeavesRoot, FString& OutError)
+    bool ResolveLeafByPath(UObject* Root, const FString& DottedPath, FLeafRef& Out, bool& bOutLeavesRoot, FString& OutError)
     {
         bOutLeavesRoot = false;
-        OutText.Reset();
+        Out = FLeafRef();
 
         TArray<FString> Segments;
         DottedPath.ParseIntoArray(Segments, TEXT("."), /*CullEmpty=*/true);
@@ -44,6 +73,7 @@ namespace
         void* ContainerPtr = static_cast<void*>(Root);
         UStruct* CurrentStruct = Root->GetClass();
         UObject* OwnerObject = Root;
+        bool bContainerIsObject = true;
 
         for (int32 Index = 0; Index < Segments.Num() - 1; ++Index)
         {
@@ -57,6 +87,7 @@ namespace
             {
                 ContainerPtr = StructProp->ContainerPtrToValuePtr<void>(ContainerPtr);
                 CurrentStruct = StructProp->Struct;
+                bContainerIsObject = false;
             }
             else if (FObjectPropertyBase* ObjProp = CastField<FObjectPropertyBase>(Prop))
             {
@@ -73,6 +104,7 @@ namespace
                 OwnerObject = Sub;
                 ContainerPtr = static_cast<void*>(Sub);
                 CurrentStruct = Sub->GetClass();
+                bContainerIsObject = true;
             }
             else
             {
@@ -90,8 +122,19 @@ namespace
             return false;
         }
 
-        Leaf->ExportTextItem_Direct(OutText, Leaf->ContainerPtrToValuePtr<void>(ContainerPtr), nullptr, OwnerObject, PPF_None);
+        Out.Leaf = Leaf;
+        Out.ValuePtr = Leaf->ContainerPtrToValuePtr<void>(ContainerPtr);
+        Out.OwnerObject = OwnerObject;
+        Out.bContainerIsObject = bContainerIsObject;
         return true;
+    }
+
+    /** The value at ValuePtr as Unreal export text (same Parent for before and after, so they compare). */
+    FString ExportValueText(const FLeafRef& Ref, const void* ValuePtr)
+    {
+        FString Text;
+        Ref.Leaf->ExportTextItem_Direct(Text, ValuePtr, nullptr, Ref.OwnerObject, PPF_None);
+        return Text;
     }
 }
 
@@ -118,11 +161,11 @@ namespace MCPBlueprintComponentTemplates
         OutPreview.bHasOverride = HasOverride(Blueprint, Resolved);
         OutPreview.bWouldCreateOverride = Resolved.Origin == EOrigin::InheritedBlueprint && !OutPreview.bHasOverride;
 
-        // Validate the path on the real template first (reading changes nothing), and
-        // find out whether it stays inside the template.
-        FString Unused;
+        // Validate the path on the real template (reading changes nothing) and find out
+        // whether it stays inside the template.
+        FLeafRef Ref;
         bool bLeavesTemplate = false;
-        if (!ReadPropertyTextByPath(Effective, DottedPath, Unused, bLeavesTemplate, OutError))
+        if (!ResolveLeafByPath(Effective, DottedPath, Ref, bLeavesTemplate, OutError))
         {
             return false;
         }
@@ -134,38 +177,33 @@ namespace MCPBlueprintComponentTemplates
             return false;
         }
 
-        // The write itself, on a throwaway copy. The copy lives in the transient package,
-        // is referenced by nothing, and is marked as garbage before returning.
-        UActorComponent* Scratch = DuplicateObject<UActorComponent>(Effective, GetTransientPackage());
-        if (!Scratch)
+        OutPreview.Before = ExportValueText(Ref, Ref.ValuePtr);
+
+        // The write itself, on a scratch copy of the leaf's VALUE only — never on a copy of
+        // the template object (GAP-103). The buffer is constructed, copied, written,
+        // exported, then destroyed and freed when Scratch goes out of scope.
+        FDefaultConstructedPropertyElement Scratch(Ref.Leaf);
+        void* ScratchPtr = Scratch.GetObjAddress();
+        Ref.Leaf->CopyCompleteValue(ScratchPtr, Ref.ValuePtr);
+
+        // Same leaf dispatch as SetObjectPropertyByPath: a leaf whose container is an
+        // object goes through SetObjectProperty's per-type conversion; a leaf inside a
+        // struct value goes through FJsonObjectConverter.
+        if (Ref.bContainerIsObject)
         {
-            OutError = TEXT("the component template could not be duplicated for the preview");
+            if (!FMCPCommonUtils::SetPropertyValueFromJson(Ref.Leaf, ScratchPtr, Ref.OwnerObject, Value, OutError))
+            {
+                return false;
+            }
+        }
+        else if (!FJsonObjectConverter::JsonValueToUProperty(Value, Ref.Leaf, ScratchPtr, 0, 0))
+        {
+            OutError = FString::Printf(TEXT("Failed to convert value for '%s' (type=%s)"), *Ref.Leaf->GetName(), *Ref.Leaf->GetCPPType());
             return false;
         }
 
-        bool bOk = ReadPropertyTextByPath(Scratch, DottedPath, OutPreview.Before, bLeavesTemplate, OutError);
-        if (bOk && bLeavesTemplate)
-        {
-            // Cannot happen after the check above (objects inside the template are copied
-            // with it) — but never write through a path that leaves the copy.
-            OutError = TEXT("the preview copy still references an object outside itself on this path");
-            bOk = false;
-        }
-        if (bOk)
-        {
-            bOk = FMCPCommonUtils::SetObjectPropertyByPath(Scratch, DottedPath, Value, OutError);
-        }
-        if (bOk)
-        {
-            bool bUnusedLeaves = false;
-            bOk = ReadPropertyTextByPath(Scratch, DottedPath, OutPreview.After, bUnusedLeaves, OutError);
-        }
-        if (bOk)
-        {
-            OutPreview.bWouldChange = !OutPreview.Before.Equals(OutPreview.After, ESearchCase::CaseSensitive);
-        }
-
-        Scratch->MarkAsGarbage();
-        return bOk;
+        OutPreview.After = ExportValueText(Ref, ScratchPtr);
+        OutPreview.bWouldChange = !OutPreview.Before.Equals(OutPreview.After, ESearchCase::CaseSensitive);
+        return true;
     }
 }

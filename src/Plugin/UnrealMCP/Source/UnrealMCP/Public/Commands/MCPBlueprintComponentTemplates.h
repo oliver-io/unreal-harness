@@ -107,12 +107,14 @@ namespace MCPBlueprintComponentTemplates
 
     /**
      * Dry run of `SetObjectPropertyByPath(<editable template>, DottedPath, Value)`.
-     * Nothing the Blueprint owns is touched and no override is created: the value is
-     * applied to a transient DUPLICATE of the effective template — so the property
-     * path and the value's type are validated by the real setter — and the property
-     * is read before and after on that duplicate. A path that descends into an
-     * object OUTSIDE the template (an asset reference) is refused: the duplicate
-     * still points at that shared object, and writing it would be a real change.
+     * Nothing the Blueprint owns is touched, no override is created and no UObject is
+     * constructed: the path is walked on the effective template (read only), the
+     * leaf property's VALUE is copied into a scratch buffer, and the value is applied
+     * to that buffer by the real setter's per-type conversion — so the property path
+     * and the value's type are validated — then exported before and after. (GAP-103:
+     * duplicating the template itself crashed the editor for override templates.)
+     * A path that descends into an object OUTSIDE the template (an asset reference)
+     * is refused: the real write would change that shared object.
      * False with OutError when the write would fail (or cannot be previewed).
      */
     bool PreviewPropertyWrite(

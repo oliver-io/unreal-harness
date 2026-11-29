@@ -447,7 +447,7 @@ const bpSetComponentProperty = bridgeTool({
     "class defaults (origin:\"native\"). bp_list_components shows which is which. Does not recompile — " +
     "call bp_compile so existing instances and child Blueprints pick the value up. " +
     "dry_run:true previews the write and changes NOTHING (no override is created, the Blueprint is not " +
-    "dirtied): the value is applied to a throwaway copy of the template, so the property path and value type " +
+    "dirtied, no object is constructed): the value is applied to a scratch copy of the property value, so the path and value type " +
     "are validated by the real setter, and the result carries origin, inherited, has_override, " +
     "would_create_override, write_target (own_template | override_template | class_default_component), " +
     "before / after (Unreal export text), would_change, and diff.properties_changed[{node, prop, before, " +

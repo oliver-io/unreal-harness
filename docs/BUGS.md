@@ -1338,6 +1338,10 @@ ended on a JSON backslash, GAP-099) and found the minimized-window capture (GAP-
 Fixed in source after the third pass and **not yet compiled or run anywhere**: GAP-099 …
 GAP-102 (plugin protocol 5).
 
+A protocol-5 build (from `c9b5c55`) then ran in a consumer editor on 2026-11-29: the
+`bp_set_component_property` dry run worked on an inherited component without an override
+and **killed the editor on one with an override → GAP-103** (fixed in source, uncompiled).
+
 The automated suites that attach to an editor (`src/server/test/integration/*`, all of
 `tests/` pytest) have **not been run against any of GAP-067 … GAP-102**: they need the
 harness's own test-project editor (`docs/TESTING.md` §7), and the verification above was
@@ -1895,7 +1899,9 @@ done by hand against a different project's editor.
   kind of write one wants to see before making, and the only way to find out what it
   would do was to do it.
 - **Fix:** `MCPBlueprintComponentTemplates::PreviewPropertyWrite`
-  (`Private/Commands/MCPBlueprintComponentPreview.cpp`). It resolves the component
+  (`Private/Commands/MCPBlueprintComponentPreview.cpp`). **Superseded by GAP-103:** the
+  duplicate described next crashed the editor on an existing override template; the
+  preview now writes a scratch copy of the property value and constructs no object. It resolves the component
   read-only (`GetEffectiveTemplate` — the child's override if one exists, else the
   inherited template; never creates anything), duplicates that template into the
   transient package, applies the value to the **copy** with the real setter
@@ -1983,3 +1989,72 @@ done by hand against a different project's editor.
   `world:"editor"` during PIE answers from the editor world. (6) A level with no
   NavMeshBoundsVolume → `navigation_inspect` success with `has_navmesh:false`; the query
   tools → `feature_disabled`.
+
+## GAP-103 — `bp_set_component_property dry_run` KILLED THE EDITOR on an existing override template — FIXED 2026-11-29 (plugin rebuild; uncompiled)
+- **Repro (live, 2026-11-29 22:07:51 UTC, plugin protocol 5 built from `c9b5c55`):**
+  `bp_set_component_property {"blueprint_path":"/Game/MedievalCS/TreeCutting/BP_MCS_ChoppableTree_MaterialBased","component_name":"AC_Respawn_Actor_Base","property":"Does Respawn","value":false,"dry_run":true}`.
+  The component is inherited from a grand-parent Blueprint
+  (`BP_Interactive_Foliage_Base_C`), its class is a Blueprint component class
+  (`AC_Respawn_Actor_Base_C`), the property is a Blueprint variable with a space in its
+  name, and the child **already held an override template** (`has_override:true`).
+  The editor died: `EXCEPTION_ACCESS_VIOLATION reading address 0x38` in
+  `UStruct::GetSuperStruct` ← `FDeferredObjInitializationHelper::DeferObjectInitializerIfNeeded`
+  (BlueprintSupport.cpp:2983) ← `~FObjectInitializer` ← `StaticConstructObject_Internal`
+  ← `StaticDuplicateObjectEx` ← `DuplicateObject` ←
+  `MCPBlueprintComponentTemplates::PreviewPropertyWrite` (MCPBlueprintComponentPreview.cpp:139).
+  A dry run on an inherited component **without** an override (`BaseMesh`, `CastShadow`)
+  had worked minutes earlier in the same session.
+- **Root cause (engine source, UE 5.7):** the GAP-101 preview duplicated the effective
+  template into the transient package. `StaticDuplicateObjectEx`
+  (UObjectGlobals.cpp:3150-3186) builds the copy with `SetFlags = ApplyFlags |
+  Source->GetMaskedFlags(FlagMask)`, and `DuplicateObject`'s `FlagMask` is
+  `RF_AllFlags` (only `RF_ClassDefaultObject`, the mark flags and
+  `RF_HasExternalPackage` are stripped) — so the copy of an override template carries
+  **`RF_InheritableComponentTemplate`** while its outer is the transient package. When
+  its `FObjectInitializer` finishes (UObjectGlobals.cpp:4200),
+  `DeferObjectInitializerIfNeeded` takes the `RF_InheritableComponentTemplate` branch
+  (BlueprintSupport.cpp:2977-2983): `OwnerClass = Cast<UClass>(TargetObj->GetOuter())`
+  is null for a package, the guarding `DEFERRED_DEPENDENCY_CHECK` compiles to nothing
+  outside verification builds (:522-527), and `OwnerClass->GetSuperClass()` reads
+  through null — the small fault address is a member offset off a null `UClass*`.
+  An inherited template with no override is a parent's SCS template
+  (`RF_ArchetypeObject`, no `RF_InheritableComponentTemplate`), which is why that case
+  survived. The trigger is the **override template's flag**, not the Blueprint class of
+  the component or the space in the property name.
+- **Fix:** the preview constructs **no UObject**. It walks the dotted path on the
+  effective template (reading only, same walk as `SetObjectPropertyByPath`), copies the
+  leaf property's **value** into a scratch buffer (`FDefaultConstructedPropertyElement` +
+  `FProperty::CopyCompleteValue`), applies the JSON to that buffer with the same
+  conversion the real call uses, and exports before / after. To share that conversion,
+  `FMCPCommonUtils::SetObjectProperty`'s per-type body moved verbatim to
+  `FMCPCommonUtils::SetPropertyValueFromJson(FProperty*, void* ValueAddr, UObject*
+  ImportParent, Value, OutError)` (new `Private/Commands/MCPCommonUtils_PropertyValue.cpp`);
+  `SetObjectProperty` is now lookup + that call (the int branch writes through the value
+  address instead of `SetPropertyValue_InContainer` — same element). A leaf inside a
+  struct value goes through `FJsonObjectConverter::JsonValueToUProperty`, as in
+  `SetObjectPropertyByPath`. The leaves-the-template refusal (an asset reached through
+  the path) is unchanged and still happens before anything is copied.
+- **Contract:** unchanged fields. `before` / `after` of an instanced sub-object leaf now
+  print the template's real sub-object path (GAP-101 printed the copy's transient path).
+  A JSON **object** given for an object-reference leaf still makes
+  `JsonValueToUProperty` allocate a new object in the transient package (engine
+  behaviour, the real call does the same); nothing the Blueprint owns is touched.
+- **Tests:** `src/server/test/navigation.test.ts` — the preview contains no
+  `DuplicateObject` / `StaticDuplicateObject` / `NewObject` / `GetTransientPackage` /
+  `SetObjectPropertyByPath(`, writes only `ScratchPtr`, refuses a template-leaving path
+  before the scratch exists; `SetObjectProperty` delegates to `SetPropertyValueFromJson`.
+  Live, not run (syntax-checked):
+  `tests/integration/test_blueprint.py::test_component_property_dry_run_on_blueprint_class_override_template`
+  (Blueprint component class with a `Does Respawn` bool variable, declared on a
+  grand-parent, override created on the grand-child, then previewed).
+- **Takes effect:** plugin rebuild (no server change; no protocol bump — the wire contract
+  is the same). Until then, **do not dry-run `bp_set_component_property` on a component
+  whose `bp_list_components` entry says `has_override:true`** — it kills the editor.
+- **Verify live after the rebuild:** (1) the repro call above → success,
+  `has_override:true`, `would_create_override:false`, `write_target:"override_template"`,
+  `before` = the override's current value, `after:"False"`; the editor survives; the asset
+  is not dirty (`asset_save {all_dirty:true, dry_run:true}` does not list it). (2) The
+  `BaseMesh` / `CastShadow` dry run → as before (`would_create_override:true`, `before
+  True`, `after False`). (3) A dotted struct path on an override template
+  (`BodyInstance.bNotifyRigidBodyCollision`) → before/after, no crash. (4) Run the live
+  pytest above and `test_component_property_dry_run_previews_and_changes_nothing`.
