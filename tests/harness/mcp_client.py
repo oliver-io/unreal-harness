@@ -87,7 +87,10 @@ class MCPClient:
     def call(self, tool: str, arguments: Optional[Dict[str, Any]] = None,
              timeout: float = 180.0) -> Dict[str, Any]:
         """Call a tool by name with its kwargs; return the parsed result dict.
-        Does NOT raise on a tool-level error envelope (use :meth:`expect`)."""
+        Does NOT raise on a tool-level error envelope (use :meth:`expect`), except
+        when the server sets the protocol's isError flag — a schema refusal
+        (`invalid_params`, USAGE §1.9) — which raises MCPToolError carrying the
+        envelope. Assert a refusal with :func:`harness.ops.rejected`."""
         return self._run(self._acall(tool, arguments or {}), timeout)
 
     # Alias so cross-transport helpers (harness.ops) work with either client.
@@ -160,5 +163,10 @@ class MCPClient:
         fut = asyncio.run_coroutine_threadsafe(coro, self._loop)
         try:
             return fut.result(timeout)
+        except MCPToolError:
+            # A tool-level refusal (isError, e.g. a schema `invalid_params`) keeps its
+            # own type and payload: callers that expect a refusal catch MCPToolError
+            # (harness.ops.rejected). Only transport/protocol failures become MCPError.
+            raise
         except Exception as e:  # surface as MCPError for uniform handling
             raise MCPError(str(e)) from e

@@ -35,7 +35,7 @@ import pytest
 
 from harness import config
 from harness.coverage import covers
-from harness.ops import ensure_absent, assert_ready
+from harness.ops import ensure_absent, assert_ready, rejected
 
 
 def _wait_for_pie(bridge, want_running: bool, timeout: float = 30.0) -> bool:
@@ -335,7 +335,7 @@ def test_pie_capture_from_pose_and_inject_input_action(mcp, tmp_path):
         # A pose that cannot be read is an error — never a capture from the origin.
         # (Through the MCP server it is refused by the schema; the plugin's own
         # parser refuses the same input with invalid_argument.)
-        bad_pose = mcp.command("pie_capture_from_pose", {
+        bad_pose = rejected(mcp, "pie_capture_from_pose", {
             "location": "0,0,500",
             "rotation": {"pitch": -90.0, "yaw": 0.0, "roll": 0.0},
         })

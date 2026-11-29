@@ -19,22 +19,10 @@ import time
 import pytest
 
 from harness.coverage import covers
-from harness.mcp_client import MCPToolError
-from harness.ops import assert_ready, ensure_absent
+from harness.ops import assert_ready, ensure_absent, rejected
 
 NS = "/Game/__MCPTest__/guardrails"
 BP = f"{NS}/BP_Guard"
-
-
-def rejected(mcp, tool, arguments):
-    """Call a tool that is expected to be refused at the schema level and return
-    the error envelope. A schema refusal (`invalid_params`) is returned with the
-    MCP protocol's isError flag set, which the client raises as MCPToolError."""
-    try:
-        return mcp.call(tool, arguments)
-    except MCPToolError as err:
-        assert isinstance(err.payload, dict), err.payload
-        return err.payload
 
 
 @pytest.fixture(scope="module")

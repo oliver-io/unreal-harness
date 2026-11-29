@@ -26,7 +26,7 @@ import os
 import pytest
 
 from harness.coverage import covers
-from harness.ops import assert_ready
+from harness.ops import assert_ready, rejected
 from integration.test_pie import _acquire_pie, _png_dimensions, _wait_for_pie
 
 POSE = {
@@ -101,9 +101,12 @@ def test_editor_set_unattended_switches_the_session(mcp, needs_protocol_6, resto
 
 @covers("editor_set_unattended")
 def test_editor_set_unattended_requires_enabled(mcp, needs_protocol_6):
-    resp = mcp.command("editor_set_unattended", {})
+    # `enabled` is required by the schema: the server refuses the call before it
+    # reaches the editor (USAGE §1.9) — invalid_params, with the isError flag set.
+    resp = rejected(mcp, "editor_set_unattended", {})
     assert resp.get("status") == "error", resp
-    assert resp.get("error_code") in ("invalid_params", "invalid_argument"), resp
+    assert resp.get("error_code") == "invalid_params", resp
+    assert_ready(mcp)
 
 
 @pytest.mark.gui_only

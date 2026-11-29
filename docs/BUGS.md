@@ -2182,3 +2182,26 @@ done by hand against a different project's editor.
   `foreground:false`. (2) Close the PIE window with its X → PIE ends (engine-owned close
   path). (3) Minimize the PIE window → `pie_send_mouse {x:10,y:10}` → `engine_busy`,
   `requires_visible_window:true`; `pie_send_keystrokes` still works.
+
+## GAP-108 — a test that expected a schema refusal crashed instead: the test MCP client turned `MCPToolError` into `MCPError` — FIXED 2026-11-29 (tests only)
+- **Symptom (verification pass 10, build 16, protocol 6):**
+  `tests/integration/test_unattended.py::test_editor_set_unattended_requires_enabled` failed with
+  `MCPError: editor_set_unattended: {'status': 'error', … 'error_code': 'invalid_params' …}` —
+  the documented refusal (§1.9: `enabled` is required), raised instead of returned.
+- **Root cause (two parts):** (1) the test called `mcp.command(...)` and read
+  `resp["status"]`, but since strict parameters a direct call's schema refusal carries the
+  protocol `isError` flag, which `MCPClient._acall` raises as `MCPToolError`
+  (`tests/harness/mcp_client.py:119`). (2) `MCPClient._run` then re-wrapped *every* exception
+  as `MCPError` (`mcp_client.py:164`, before the fix), so the `except MCPToolError` in the
+  `rejected` helpers of `test_guardrails.py` and `test_navigation.py` could never fire — those
+  `invalid_params` assertions were latently broken the same way (not observed live this pass;
+  read from the code).
+- **Fix:** `_run` lets `MCPToolError` through unchanged (only transport/protocol failures
+  become `MCPError`); `call` still raises on `isError` — nothing is weakened. The duplicated
+  `rejected` helpers moved to `harness.ops.rejected` (returns the envelope of either a schema
+  refusal or a handler refusal), used by `test_guardrails.py`, `test_navigation.py`,
+  `test_unattended.py` (now asserts exactly `invalid_params`) and the same
+  `mcp.command` + `status == "error"` pattern on a schema-refused call in
+  `test_pie.py` (`pie_capture_from_pose` with `location: "0,0,500"`).
+- **Verify live:** `UE_MCP_ATTACH_ANY=1 bash tests/run.sh --ue-attach --ue-mode=gui
+  integration/test_unattended.py integration/test_guardrails.py integration/test_navigation.py`.

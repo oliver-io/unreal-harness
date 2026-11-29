@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Optional
 
 from .bridge_client import BridgeClient, CommandError
+from .mcp_client import MCPToolError
 
 
 def ensure_absent(bridge: BridgeClient, asset_path: str) -> None:
@@ -28,6 +29,21 @@ def payload(result: dict) -> dict:
     at the top level. This returns the inner payload either way."""
     inner = result.get("data")
     return inner if isinstance(inner, dict) else result
+
+
+def rejected(mcp, tool: str, arguments: dict) -> dict:
+    """Call a tool that is expected to be refused and return its error envelope.
+
+    A schema refusal (`invalid_params`, docs/USAGE.md §1.9) is returned with the MCP
+    protocol's isError flag set, which ``MCPClient.call`` raises as MCPToolError; a
+    handler's refusal (`invalid_argument`, `engine_busy`, ...) comes back as an
+    ordinary ``{status:"error"}`` envelope. Either way the envelope is returned, so
+    the caller asserts the documented ``error_code`` itself."""
+    try:
+        return mcp.call(tool, arguments)
+    except MCPToolError as err:
+        assert isinstance(err.payload, dict), err.payload
+        return err.payload
 
 
 def assert_ready(bridge: BridgeClient) -> None:

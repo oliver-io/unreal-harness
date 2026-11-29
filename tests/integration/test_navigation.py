@@ -22,18 +22,7 @@ world:"pie" without PIE is not_in_pie — never a silent editor-world answer.
 import pytest
 
 from harness.coverage import covers
-from harness.mcp_client import MCPToolError
-from harness.ops import assert_ready
-
-
-def _rejected(mcp, tool, arguments):
-    """A call expected to be refused; returns the error envelope either way
-    (a schema refusal is raised by the client as MCPToolError)."""
-    try:
-        return mcp.call(tool, arguments)
-    except MCPToolError as err:
-        assert isinstance(err.payload, dict), err.payload
-        return err.payload
+from harness.ops import assert_ready, rejected as _rejected
 
 
 @pytest.fixture(scope="module")
