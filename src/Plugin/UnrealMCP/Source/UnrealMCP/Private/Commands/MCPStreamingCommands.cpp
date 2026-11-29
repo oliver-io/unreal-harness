@@ -1,6 +1,7 @@
 #include "Commands/MCPStreamingCommands.h"
 #include "Commands/MCPCommonUtils.h"
 #include "MCPBridge.h"
+#include "MCPUnattended.h"
 
 #include "HAL/IConsoleManager.h"
 #include "Modules/ModuleManager.h"
@@ -620,7 +621,9 @@ namespace
                 }
             }
 
-            if (ViewportWindow.IsValid())
+            // Unattended mode never brings a window forward (MCPUnattended.h); the tap is
+            // still routed by Slate, which hit-tests its own windows, not the OS z-order.
+            if (ViewportWindow.IsValid() && !MCPUnattended::IsEnabled())
             {
                 ViewportWindow->BringToFront();
             }

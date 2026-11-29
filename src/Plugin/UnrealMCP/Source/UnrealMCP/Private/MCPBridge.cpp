@@ -1,6 +1,7 @@
 #include "MCPBridge.h"
 #include "MCPServerRunnable.h"
 #include "MCPEditorState.h" // modal-dialog visibility/dismissal, editor-map cache, plugin protocol level
+#include "MCPUnattended.h" // unattended mode: editor_set_unattended, the CPU-throttle opt-out
 #include "HAL/PlatformTime.h"
 #include <atomic> // CommandState — withdraw a queued command the game thread never started
 #include "Sockets.h"
@@ -860,6 +861,12 @@ FString UMCPBridge::ExecuteCommand(const FString& InCommandType, const TSharedPt
             {
                 ResultJson = MakeShareable(new FJsonObject);
                 ResultJson->SetStringField(TEXT("message"), TEXT("pong"));
+            }
+            // Unattended mode (MCPUnattended.h): session switch for the CPU-throttle opt-out
+            // and the non-activating PIE window. Not PIE-blocked.
+            else if (CommandType == TEXT("editor_set_unattended"))
+            {
+                ResultJson = MCPUnattended::HandleSetUnattended(Params);
             }
             // Editor Commands (including actor manipulation)
             else if (CommandType == TEXT("actor_get_in_level") ||

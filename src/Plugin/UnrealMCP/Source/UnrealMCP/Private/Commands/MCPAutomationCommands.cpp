@@ -4,6 +4,7 @@
 #include "Commands/MCPPythonRunner.h"
 #include "MCPEditorState.h"
 #include "MCPLogCollector.h"
+#include "MCPUnattended.h"
 #include "Editor.h"
 #include "EditorViewportClient.h"
 #include "LevelEditorViewport.h"
@@ -462,6 +463,22 @@ TSharedPtr<FJsonObject> FMCPAutomationCommands::HandleStartPIE(
 						}
 					}
 				}
+				// Unattended mode: the PIE window is created by the harness — shown without
+				// activation, not focused, below every other window — instead of the engine's,
+				// which is added with activation and brought to the front (MCPUnattended.h).
+				// Level-viewport PIE has no window of its own.
+				if (!SessionParams.DestinationSlateViewport.IsSet() && MCPUnattended::IsEnabled())
+				{
+					FString WindowNote;
+					const TSharedPtr<SWindow> PieWindow = MCPUnattended::CreateNonActivatingPieWindow(WindowNote);
+					if (PieWindow.IsValid())
+					{
+						SessionParams.CustomPIEWindow = PieWindow;
+					}
+				}
+				// A harness-started session runs unthrottled while the editor is in the
+				// background or minimized, unattended mode or not (MCPUnattended.h).
+				MCPUnattended::NoteHarnessPieRequested();
 				// The request is serviced by a LATER engine tick, outside any MCP
 				// command (and so outside the bridge's unattended-script guard).
 				// Arm the one-shot guard that keeps that start non-interactive.
@@ -480,6 +497,10 @@ TSharedPtr<FJsonObject> FMCPAutomationCommands::HandleStartPIE(
 	Result->SetStringField(TEXT("editor_map_before"), EditorMapBefore);
 	Result->SetStringField(TEXT("editor_map"), PlayedMap);
 	Result->SetBoolField(TEXT("map_loaded"), !MapToLoad.IsEmpty());
+	// Unattended mode (MCPUnattended.h): which window the session gets, and whether the
+	// editor runs unthrottled in the background (always, for a session started here).
+	Result->SetBoolField(TEXT("unattended"), MCPUnattended::IsEnabled());
+	Result->SetStringField(TEXT("pie_window"), MCPUnattended::PlannedPieWindow(bInViewport));
 	if (!MapToLoad.IsEmpty())
 	{
 		Result->SetStringField(TEXT("map_note"),
@@ -589,6 +610,10 @@ TSharedPtr<FJsonObject> FMCPAutomationCommands::HandleGetPIEState(
 	TSharedPtr<FJsonObject> Result = MakeShared<FJsonObject>();
 	bool bIsRunning = GEditor->IsPlaySessionInProgress();
 	Result->SetBoolField(TEXT("is_running"), bIsRunning);
+	// Unattended mode (MCPUnattended.h): the throttle / frame-rate snapshot, and the PIE
+	// window as the OS sees it (minimized, cloaked on another virtual desktop, foreground).
+	Result->SetObjectField(TEXT("unattended"), MCPUnattended::DescribeStatus());
+	Result->SetObjectField(TEXT("pie_window"), MCPUnattended::DescribePieWindow());
 
 	// The map loaded in the EDITOR (what a pie_start without map_path plays) —
 	// reported whether or not PIE is running, so a caller can assert it.

@@ -99,6 +99,7 @@ public class UnrealMCP : ModuleRules
 				"StaticMeshEditor",  // UStaticMeshEditorSubsystem + EScriptCollisionShapeType (set_static_mesh_collision)
 				"Slate",
 				"SlateCore",
+				"ApplicationCore",    // FPlatformApplicationMisc::IsThisApplicationForeground (unattended mode: mcp_status throttle snapshot)
 				"LevelEditor",        // SLevelViewport + FLevelEditorModule for editor_window_screenshot viewport mode
 				"StatusBar",          // UStatusBarSubsystem::ForceDismissDrawer (PIE tap: the Output Log drawer shadows the viewport hit-test)
 
@@ -135,7 +136,9 @@ public class UnrealMCP : ModuleRules
 				{
 					"mfplat.lib",
 					"mfreadwrite.lib",
-					"mfuuid.lib"
+					"mfuuid.lib",
+					// DwmGetWindowAttribute(DWMWA_CLOAKED): is the PIE window on another virtual desktop (MCPUnattended.cpp).
+					"dwmapi.lib"
 				}
 			);
 		}

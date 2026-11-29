@@ -1,5 +1,6 @@
 #include "Commands/MCPPieInput.h"
 #include "Commands/MCPCommonUtils.h"
+#include "MCPUnattended.h"
 
 #include "Editor.h"
 #include "Engine/Engine.h"
@@ -520,6 +521,26 @@ namespace MCPPieInput
         FSlateApplication& App = FSlateApplication::Get();
 
         const FModifierKeysState Modifiers = ParseModifiers(Params);
+
+        FPieViewport Pie;
+        const bool bPIEActive = FindPieViewport(Pie);
+
+        // Mouse events are hit-tested against the on-screen geometry of Slate windows, and a
+        // minimized window is skipped by that hit test — a click aimed at a minimized PIE
+        // viewport would land on whatever editor window is under the point. This is the
+        // one input path that needs the PIE window visible (not focused, not in front:
+        // Slate hit-tests its own windows, not the OS z-order). Say so; never restore or
+        // activate the window to make it work.
+        if (bPIEActive && Space != TEXT("screen") && MCPUnattended::IsPieWindowMinimized())
+        {
+            TSharedPtr<FJsonObject> Err = FMCPCommonUtils::CreateErrorResponse(
+                TEXT("pie_send_mouse needs a visible PIE window: it is minimized, and mouse events are hit-tested against on-screen window geometry. Nothing was sent."),
+                EMCPErrorCode::EngineBusy,
+                TEXT("Restore the PIE window (it need not be focused or in front, and may be on another virtual desktop), or drive the game without the mouse: pie_send_keystrokes and pie_inject_input_action work with the window minimized."));
+            Err->SetBoolField(TEXT("requires_visible_window"), true);
+            Err->SetBoolField(TEXT("window_minimized"), true);
+            return Err;
+        }
 
         FPieViewport Pie;
         const bool bPIEActive = FindPieViewport(Pie);

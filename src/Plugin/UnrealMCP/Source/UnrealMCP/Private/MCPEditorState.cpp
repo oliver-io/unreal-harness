@@ -1,5 +1,6 @@
 #include "MCPEditorState.h"
 #include "Commands/MCPCommonUtils.h"
+#include "MCPUnattended.h"
 
 #include "Containers/Ticker.h"
 #include "CoreGlobals.h"
@@ -455,6 +456,9 @@ namespace MCPEditorState
 			MapRefreshHandle = FTSTicker::GetCoreTicker().AddTicker(
 				FTickerDelegate::CreateStatic(&RefreshEditorMapCache), 0.5f);
 		}
+		// Unattended mode: the CPU-throttle opt-out and the per-frame throttle / frame-rate
+		// snapshot mcp_status reports (MCPUnattended.h).
+		MCPUnattended::Startup(bEditorInteractive);
 	}
 
 	void Shutdown()
@@ -483,6 +487,7 @@ namespace MCPEditorState
 			FTSTicker::GetCoreTicker().RemoveTicker(MapRefreshHandle);
 			MapRefreshHandle.Reset();
 		}
+		MCPUnattended::Shutdown();
 		RestoreUnattendedScriptFlag();
 		ScannedWindow.Reset();
 		ScannedButtons.Reset();
@@ -542,6 +547,8 @@ namespace MCPEditorState
 			Result->SetField(TEXT("game_thread_command"), MakeShared<FJsonValueNull>());
 			Result->SetBoolField(TEXT("python_in_flight"), false);
 		}
+		// unattended {enabled, source, throttle, frame_rate} — a per-frame snapshot (protocol 6).
+		MCPUnattended::AppendStatus(Result);
 	}
 
 	void BeginGameThreadCommand(const FString& Command, bool bIsPython)

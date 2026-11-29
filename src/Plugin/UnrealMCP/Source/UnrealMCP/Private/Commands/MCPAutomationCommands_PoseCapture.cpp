@@ -2,7 +2,9 @@
 // MCPAutomationCommands.cpp (which owns the dispatch table and the shared
 // viewport-grab helper); this file holds FMCPAutomationCommands::HandleCaptureFromPose.
 // Pose parsing, the per-session rig and the rendered-view read-back are in
-// MCPPoseCapture_Rig.cpp (declared in MCPPoseCapture_Internal.h).
+// MCPPoseCapture_Rig.cpp; the capture in flight (verification, grab) in
+// MCPPoseCapture_Deferred.cpp; the offscreen render path in MCPPoseCapture_Offscreen.cpp
+// (all declared in MCPPoseCapture_Internal.h).
 //
 // WHAT IT DOES
 //   Puts the running game's own view on an exact pose, proves that the frame the
@@ -18,6 +20,19 @@
 //   USceneCaptureComponent2D renders a second, separate view of the scene — no
 //   Slate/UMG, its own post-process and exposure history, a different show-flag
 //   set — and cannot park the live viewport at all. It would be a different tool.
+//
+// RENDER PATHS (`render`)
+//   "window"    — the grab described above: PrintWindow of the PIE window, scene + HUD +
+//                 Slate/UMG. Needs the window un-minimized and the viewport >= 64 x 64.
+//   "offscreen" — the viewport client's frame drawn into a render target of `width` x
+//                 `height` (MCPPoseCapture_Offscreen.cpp): the same player view, view
+//                 target and post-processing, the HUD canvas — NOT the Slate/UMG layer.
+//                 Needs no visible window. The pose is verified against the records the
+//                 offscreen draw itself appended.
+//   "auto"      — the window when it is usable and not cloaked, else offscreen; a window
+//                 minimized mid-capture switches the capture to offscreen.
+//   Unattended verification passes (the editor minimized or on another virtual desktop)
+//   rely on "auto". `require_ui:true` refuses instead of going offscreen.
 //
 // ENGINE FACTS THIS RELIES ON (UE 5.7 source, read before writing this file)
 //   - Runtime/Engine/Private/LevelTick.cpp, UWorld::Tick:
@@ -52,6 +67,7 @@
 #include "Commands/MCPCommonUtils.h"
 #include "MCPEditorState.h"
 #include "MCPPoseCapture_Internal.h"
+#include "MCPUnattended.h"
 
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
@@ -61,6 +77,7 @@
 #include "Editor.h"
 #include "Engine/Engine.h"
 #include "Engine/GameViewportClient.h"
+#include "Engine/LocalPlayer.h"
 #include "Engine/World.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
@@ -69,268 +86,8 @@
 #include "Misc/DateTime.h"
 #include "Misc/Paths.h"
 #include "RenderingThread.h"
+#include "Settings/LevelEditorPlaySettings.h"
 #include "Widgets/SWindow.h"
-
-// Defined in MCPAutomationCommands.cpp: PrintWindow grab of the PIE game viewport.
-// Writes nothing (and says why) when the window is minimized or the image would be
-// smaller than MinDimension on a side.
-bool MCPCaptureGameViewportToFile(const FString& FullPath, int32 MinDimension, FIntPoint& OutSize, FString& OutProblem);
-
-namespace MCPPoseCapture
-{
-	/**
-	 * The game viewport as the capture would find it right now. A MINIMIZED PIE window
-	 * is the case this exists for: the engine keeps "drawing" it (the rendered-view
-	 * record is written, at the requested pose), but into a viewport of about one
-	 * pixel — the pose check alone passed and a 1x1 image was written as a success.
-	 * A frame only counts toward verification when the viewport is usable.
-	 */
-	struct FViewportState
-	{
-		FIntPoint Size = FIntPoint::ZeroValue;
-		bool bHasViewport = false;
-		bool bMinimized = false;
-		bool bUsable = false;
-	};
-
-	static FViewportState ReadViewportState()
-	{
-		FViewportState State;
-		if (GEngine && GEngine->GameViewport)
-		{
-			State.bHasViewport = true;
-			FVector2D Size(0.0, 0.0);
-			GEngine->GameViewport->GetViewportSize(Size);
-			State.Size = FIntPoint(FMath::RoundToInt32(Size.X), FMath::RoundToInt32(Size.Y));
-			const TSharedPtr<SWindow> Window = GEngine->GameViewport->GetWindow();
-			State.bMinimized = Window.IsValid() && Window->IsWindowMinimized();
-		}
-		State.bUsable = State.bHasViewport && !State.bMinimized &&
-			State.Size.X >= MinUsableViewportPixels && State.Size.Y >= MinUsableViewportPixels;
-		return State;
-	}
-
-	static TSharedPtr<FJsonObject> SizeJson(const FIntPoint& Size)
-	{
-		TSharedPtr<FJsonObject> Obj = MakeShared<FJsonObject>();
-		Obj->SetNumberField(TEXT("x"), Size.X);
-		Obj->SetNumberField(TEXT("y"), Size.Y);
-		return Obj;
-	}
-
-	/** One capture between its handler returning and its deferred grab. */
-	struct FPendingCapture
-	{
-		FString FullPath;
-		uint32 Serial = 0;
-		FVector Loc = FVector::ZeroVector;
-		FRotator Rot = FRotator::ZeroRotator;
-		bool bHasFov = false;
-		double Fov = 0.0;
-		bool bRestore = true;
-		double StartSeconds = 0.0;
-		/** Consecutive drawn frames that matched the request. */
-		int32 VerifiedFrames = 0;
-	};
-
-	/**
-	 * The deferred half of a capture, run from the core ticker — i.e. after this
-	 * engine tick's world tick AND viewport draw, so the world's rendered-view record
-	 * describes the frame that was just drawn. Returns true to be called again next
-	 * frame, false when the capture is over (file written or failure reported).
-	 */
-	static bool TickPendingCapture(const TSharedRef<FPendingCapture>& Pending)
-	{
-		FRig& R = Rig();
-		if (R.Serial != Pending->Serial)
-		{
-			// A newer pie_capture_from_pose took the rig over; this one must not touch it.
-			MCPEditorState::ReportCaptureFailure(Pending->FullPath,
-				TEXT("pie_capture_from_pose: superseded by a newer capture request before the pose was rendered. No image was written."),
-				TEXT("Two captures overlapped (the first one's caller had stopped waiting). Re-issue this capture."));
-			return false;
-		}
-
-		UWorld* World = R.World.Get();
-		APlayerController* PC = R.PC.Get();
-		ACameraActor* Cam = R.Cam.Get();
-		if (!World || !PC || !Cam || !PC->PlayerCameraManager)
-		{
-			ReleaseRig(/*bHandViewBack=*/false);
-			MCPEditorState::ReportCaptureFailure(Pending->FullPath,
-				TEXT("pie_capture_from_pose: the PIE session (or its player controller) went away before the pose was captured. No image was written."),
-				TEXT("PIE ended or the player controller was destroyed mid-capture. Check pie_get_state and retry."));
-			return false;
-		}
-
-		// What was actually drawn this frame, from the draw's own record.
-		FRenderedView Rendered;
-		const bool bRendered = ReadRenderedView(World, Pending->Loc, Pending->Rot, Rendered);
-		// The FOV the camera manager hands the renderer (a locked FOV wins over the cache).
-		const double RenderedFov = PC->PlayerCameraManager->GetFOVAngle();
-		const double FovError = Pending->bHasFov ? FMath::Abs(RenderedFov - Pending->Fov) : 0.0;
-		const bool bPoseMatches = bRendered &&
-			R.EnforcedFrames > 0 &&
-			Rendered.LocationError <= LocationToleranceUnits &&
-			Rendered.RotationError <= RotationToleranceDegrees &&
-			FovError <= FovToleranceDegrees;
-		// A frame drawn into a minimized / degenerate viewport is not a frame anyone can
-		// look at: it does not count, however right its pose is.
-		const FViewportState Viewport = ReadViewportState();
-		Pending->VerifiedFrames = (bPoseMatches && Viewport.bUsable) ? Pending->VerifiedFrames + 1 : 0;
-
-		const bool bGaveUp = FPlatformTime::Seconds() - Pending->StartSeconds > GiveUpSeconds;
-		if (Pending->VerifiedFrames < VerifiedFramesNeeded && !bGaveUp)
-		{
-			return true; // keep waiting for drawn frames at the pose
-		}
-		const bool bVerified = Pending->VerifiedFrames >= VerifiedFramesNeeded;
-
-		// Everything the caller is told about this capture, success or not.
-		TSharedPtr<FJsonObject> Details = MakeShared<FJsonObject>();
-		Details->SetObjectField(TEXT("requested_pose"), PoseJson(Pending->Loc, Pending->Rot, Pending->bHasFov, Pending->Fov));
-		if (bRendered)
-		{
-			TSharedPtr<FJsonObject> RenderedObj = PoseJson(Rendered.Location, Rendered.Rotation, true, RenderedFov);
-			if (Rendered.HorizontalFov > 0.0)
-			{
-				RenderedObj->SetNumberField(TEXT("horizontal_fov"), Rendered.HorizontalFov);
-			}
-			Details->SetObjectField(TEXT("rendered_pose"), RenderedObj);
-
-			TSharedPtr<FJsonObject> ErrorObj = MakeShared<FJsonObject>();
-			ErrorObj->SetNumberField(TEXT("location_units"), Rendered.LocationError);
-			ErrorObj->SetNumberField(TEXT("rotation_degrees"), Rendered.RotationError);
-			ErrorObj->SetNumberField(TEXT("fov_degrees"), FovError);
-			Details->SetObjectField(TEXT("pose_error"), ErrorObj);
-		}
-		else
-		{
-			Details->SetField(TEXT("rendered_pose"), MakeShared<FJsonValueNull>());
-		}
-		Details->SetBoolField(TEXT("pose_verified"), bVerified);
-		Details->SetNumberField(TEXT("verified_frames"), Pending->VerifiedFrames);
-		Details->SetNumberField(TEXT("view_target_reasserted_frames"), R.ReassertedFrames);
-		if (Viewport.bHasViewport)
-		{
-			Details->SetObjectField(TEXT("viewport_size"), SizeJson(Viewport.Size));
-		}
-		else
-		{
-			Details->SetField(TEXT("viewport_size"), MakeShared<FJsonValueNull>());
-		}
-		Details->SetBoolField(TEXT("window_minimized"), Viewport.bMinimized);
-		Details->SetBoolField(TEXT("viewport_usable"), Viewport.bUsable);
-		Details->SetStringField(TEXT("view_target_before"), R.GameViewTargetName);
-		AActor* RestoreTarget = Pending->bRestore ? ResolveRestoreTarget(R) : nullptr;
-		Details->SetBoolField(TEXT("restored"), Pending->bRestore);
-		Details->SetBoolField(TEXT("parked"), !Pending->bRestore);
-		Details->SetStringField(TEXT("view_target_restored_to"), RestoreTarget ? RestoreTarget->GetName() : FString());
-
-		FString Failure;
-		FString FailureHint;
-		if (!bVerified)
-		{
-			if (R.EnforcedFrames == 0)
-			{
-				Failure = FString::Printf(
-					TEXT("pie_capture_from_pose: the PIE world did not tick in %.0fs, so the pose was never applied. No image was written."),
-					GiveUpSeconds);
-				FailureHint = TEXT("The PIE world is not ticking (a breakpoint, a blocked game thread, or the editor throttled in the background). Resume / foreground the editor, then retry.");
-			}
-			else if (!bRendered)
-			{
-				Failure = FString::Printf(
-					TEXT("pie_capture_from_pose: the PIE viewport drew no frame in %.0fs (the world ticked %d time(s)). No image was written."),
-					GiveUpSeconds, R.EnforcedFrames);
-				FailureHint = TEXT("The game viewport is not being rendered — the PIE window is minimized or hidden, or rendering is suspended. Restore the window, then retry.");
-			}
-			else if (bPoseMatches && !Viewport.bUsable)
-			{
-				// The pose is right; there is just nothing usable to look at.
-				Failure = FString::Printf(
-					TEXT("pie_capture_from_pose: the PIE viewport drew no usable frame in %.0fs — %s (viewport %d x %d pixels; at least %d x %d is needed). No image was written."),
-					GiveUpSeconds,
-					Viewport.bMinimized ? TEXT("the PIE window is minimized") : TEXT("the game viewport is too small to capture"),
-					Viewport.Size.X, Viewport.Size.Y, MinUsableViewportPixels, MinUsableViewportPixels);
-				FailureHint = TEXT("Restore (un-minimize) the PIE window, or enlarge it, then retry. A minimized window keeps ticking and keeps reporting the pose as rendered, but into a viewport of about one pixel.");
-			}
-			else
-			{
-				const FString RequestedFovText = Pending->bHasFov ? FString::Printf(TEXT(" fov %.2f"), Pending->Fov) : FString();
-				const FString GameTargetText = R.LastGameViewTargetSeen.IsEmpty() ? R.GameViewTargetName : R.LastGameViewTargetSeen;
-				Failure = FString::Printf(
-					TEXT("pie_capture_from_pose: the frame was NOT rendered from the requested pose — rendered (%.1f, %.1f, %.1f) rot (P=%.2f Y=%.2f R=%.2f) fov %.2f, requested (%.1f, %.1f, %.1f) rot (P=%.2f Y=%.2f R=%.2f)%s; off by %.1f units / %.2f deg / %.2f deg fov. No image was written."),
-					Rendered.Location.X, Rendered.Location.Y, Rendered.Location.Z,
-					Rendered.Rotation.Pitch, Rendered.Rotation.Yaw, Rendered.Rotation.Roll, RenderedFov,
-					Pending->Loc.X, Pending->Loc.Y, Pending->Loc.Z,
-					Pending->Rot.Pitch, Pending->Rot.Yaw, Pending->Rot.Roll,
-					*RequestedFovText,
-					Rendered.LocationError, Rendered.RotationError, FovError);
-				FailureHint = FString::Printf(
-					TEXT("Something decides the rendered view after the camera cache is written: a PlayerController::GetPlayerViewPoint override, a locked FOV on the camera manager, a locked view (LockView / debug camera) or a scene view extension. The game's view target while the rig held the view: '%s'. The pose cannot be honoured in this game state — change the state, or pass the fov the game locks."),
-					*GameTargetText);
-			}
-		}
-
-		// ORDER MATTERS: the bridge's server thread is polling for this capture's
-		// failure report or its output file, and merges the details the moment it sees
-		// either. So the image is grabbed FIRST — it is the last thing that can fail —
-		// into a temporary file next to the real path; the details (now complete, with
-		// the image size) are handed over; and only then is the image moved into place
-		// or the failure reported. A failed capture therefore never leaves a file at
-		// the output path, and a file there always has its details waiting.
-		const FString TempPath = Pending->FullPath + TEXT(".capturing");
-		IPlatformFile& PlatformFile = FPlatformFileManager::Get().GetPlatformFile();
-		PlatformFile.DeleteFile(*TempPath);
-		bool bGrabbed = false;
-		if (bVerified)
-		{
-			// The frames that matched have been submitted; make sure they are through
-			// the render thread before the window surface is read.
-			FlushRenderingCommands();
-			FIntPoint ImageSize = FIntPoint::ZeroValue;
-			FString GrabProblem;
-			bGrabbed = MCPCaptureGameViewportToFile(TempPath, MinUsableViewportPixels, ImageSize, GrabProblem);
-			Details->SetObjectField(TEXT("image_size"), SizeJson(ImageSize));
-			if (!bGrabbed)
-			{
-				PlatformFile.DeleteFile(*TempPath);
-				Failure = FString::Printf(
-					TEXT("pie_capture_from_pose: the pose was rendered but the game viewport could not be read back at a usable size — %s (at least %d x %d pixels is needed). No image was written."),
-					*GrabProblem, MinUsableViewportPixels, MinUsableViewportPixels);
-				FailureHint = TEXT("The PIE window has no usable surface to read (minimized, shrunk to nothing, or mid-teardown). Restore the window and retry.");
-			}
-		}
-
-		if (bGrabbed)
-		{
-			Details->SetStringField(TEXT("message"),
-				TEXT("Captured from the requested pose: the PIE viewport's own render record matched it for consecutive frames, at a usable viewport size, before the grab (rendered_pose / pose_error / viewport_size / image_size); the file was confirmed on the server thread."));
-		}
-		MCPEditorState::ReportCaptureDetails(Pending->FullPath, Details);
-
-		if (bGrabbed && !PlatformFile.MoveFile(*Pending->FullPath, *TempPath))
-		{
-			PlatformFile.DeleteFile(*TempPath);
-			PlatformFile.DeleteFile(*Pending->FullPath);
-			Failure = TEXT("pie_capture_from_pose: the image was captured but could not be moved to the output path. No image was written.");
-			FailureHint = TEXT("The output file is locked or the directory is not writable. Pass another `directory` / `filename` and retry.");
-		}
-		if (!Failure.IsEmpty())
-		{
-			MCPEditorState::ReportCaptureFailure(Pending->FullPath, Failure, FailureHint);
-		}
-
-		if (Pending->bRestore)
-		{
-			ReleaseRig(/*bHandViewBack=*/true);
-		}
-		// restore:false — the rig stays: the camera keeps the pose and EnforcePose keeps
-		// the view on it until a later call restores it or PIE ends.
-		return false;
-	}
-}
 
 // ---------------------------------------------------------------------------
 // Reproduce a camera pose inside the LIVE PIE world and screenshot it. Deferred
@@ -398,26 +155,95 @@ TSharedPtr<FJsonObject> FMCPAutomationCommands::HandleCaptureFromPose(
 			TEXT("The capture drives a local player's view; the PIE session has no local player controller yet (still logging in, or a dedicated-server-only session). Poll pie_query players, then retry."));
 	}
 
+	// ── Render path ─────────────────────────────────────────────────────────
+	// render:"window" grabs the PIE window (scene + HUD + Slate/UMG) and needs it
+	// usable; render:"offscreen" draws the viewport client's frame into a render
+	// target (no Slate/UMG layer) and needs no window at all; render:"auto" (default)
+	// takes the window when it is usable and not cloaked (another virtual desktop),
+	// else offscreen — and switches to offscreen if the window is minimized mid-capture.
+	FString RenderMode = TEXT("auto");
+	Params->TryGetStringField(TEXT("render"), RenderMode);
+	if (RenderMode != TEXT("auto") && RenderMode != TEXT("window") && RenderMode != TEXT("offscreen"))
+	{
+		return FMCPCommonUtils::CreateErrorResponse(
+			FString::Printf(TEXT("pie_capture_from_pose: render '%s' is not one of auto, window, offscreen."), *RenderMode),
+			EMCPErrorCode::InvalidArgument,
+			TEXT("`render` is \"auto\" (default), \"window\" or \"offscreen\". Nothing was captured."));
+	}
+	double WidthValue = 0.0;
+	double HeightValue = 0.0;
+	const bool bHasWidth = Params->TryGetNumberField(TEXT("width"), WidthValue);
+	const bool bHasHeight = Params->TryGetNumberField(TEXT("height"), HeightValue);
+	if (bHasWidth != bHasHeight)
+	{
+		return FMCPCommonUtils::CreateErrorResponse(
+			TEXT("pie_capture_from_pose: width and height go together."),
+			EMCPErrorCode::InvalidArgument,
+			TEXT("Pass both `width` and `height` (the offscreen image size), or neither. Nothing was captured."));
+	}
+	const bool bHasSize = bHasWidth && bHasHeight;
+	const FIntPoint RequestedSize(FMath::RoundToInt32(WidthValue), FMath::RoundToInt32(HeightValue));
+	if (bHasSize && RenderMode == TEXT("window"))
+	{
+		return FMCPCommonUtils::CreateErrorResponse(
+			TEXT("pie_capture_from_pose: width/height size the OFFSCREEN render; render:\"window\" captures the window at its own size."),
+			EMCPErrorCode::InvalidArgument,
+			TEXT("Drop width/height, or use render:\"offscreen\" (or \"auto\", where width/height select the offscreen path). Nothing was captured."));
+	}
+	if (bHasSize && (RequestedSize.X < MinUsableViewportPixels || RequestedSize.Y < MinUsableViewportPixels ||
+		RequestedSize.X > MaxOffscreenPixels || RequestedSize.Y > MaxOffscreenPixels))
+	{
+		return FMCPCommonUtils::CreateErrorResponse(
+			FString::Printf(TEXT("pie_capture_from_pose: width/height %d x %d is out of range."), RequestedSize.X, RequestedSize.Y),
+			EMCPErrorCode::OutOfRange,
+			FString::Printf(TEXT("Each side must be %d..%d pixels. Nothing was captured."), MinUsableViewportPixels, MaxOffscreenPixels));
+	}
+	bool bRequireUi = false;
+	Params->TryGetBoolField(TEXT("require_ui"), bRequireUi);
+
 	// Nothing to capture into? Say so now, before the view is touched. (The deferred
 	// half checks again on every frame: the window can be minimized mid-capture.)
+	const FViewportState Viewport = ReadViewportState();
+	const bool bCloaked = MCPUnattended::IsPieWindowCloaked();
+	const bool bOffscreen = RenderMode == TEXT("offscreen") ||
+		(RenderMode == TEXT("auto") && (bHasSize || !Viewport.bUsable || bCloaked));
 	{
-		const FViewportState Viewport = ReadViewportState();
-		if (!Viewport.bUsable)
+		auto Refuse = [&Viewport, bCloaked](const FString& Message, const FString& Hint) -> TSharedPtr<FJsonObject>
 		{
-			TSharedPtr<FJsonObject> Err = FMCPCommonUtils::CreateErrorResponse(
-				FString::Printf(
-					TEXT("pie_capture_from_pose: %s (viewport %d x %d pixels; at least %d x %d is needed). Nothing was captured and no image was written."),
-					!Viewport.bHasViewport ? TEXT("the PIE session has no game viewport")
-						: Viewport.bMinimized ? TEXT("the PIE window is minimized")
-						: TEXT("the game viewport is too small to capture"),
-					Viewport.Size.X, Viewport.Size.Y, MinUsableViewportPixels, MinUsableViewportPixels),
-				EMCPErrorCode::EngineBusy,
-				TEXT("Restore (un-minimize) the PIE window, or enlarge it, then retry. The view was not touched."));
+			TSharedPtr<FJsonObject> Err = FMCPCommonUtils::CreateErrorResponse(Message, EMCPErrorCode::EngineBusy, Hint);
 			Err->SetObjectField(TEXT("viewport_size"), SizeJson(Viewport.Size));
 			Err->SetBoolField(TEXT("window_minimized"), Viewport.bMinimized);
-			Err->SetBoolField(TEXT("viewport_usable"), false);
+			Err->SetBoolField(TEXT("window_cloaked"), bCloaked);
+			Err->SetBoolField(TEXT("viewport_usable"), Viewport.bUsable);
 			Err->SetBoolField(TEXT("pose_verified"), false);
 			return Err;
+		};
+		if (!Viewport.bHasViewport)
+		{
+			return Refuse(
+				TEXT("pie_capture_from_pose: the PIE session has no game viewport. Nothing was captured and no image was written."),
+				TEXT("The capture draws the local player's game viewport; this PIE session has none yet (still starting) or none at all. Poll pie_get_state, then retry."));
+		}
+		if (!bOffscreen && !Viewport.bUsable)
+		{
+			return Refuse(
+				FString::Printf(
+					TEXT("pie_capture_from_pose: %s (viewport %d x %d pixels; at least %d x %d is needed) and render:\"window\" was asked for. Nothing was captured and no image was written."),
+					Viewport.bMinimized ? TEXT("the PIE window is minimized") : TEXT("the game viewport is too small to capture"),
+					Viewport.Size.X, Viewport.Size.Y, MinUsableViewportPixels, MinUsableViewportPixels),
+				TEXT("Restore (un-minimize) or enlarge the PIE window, or use render:\"auto\" / \"offscreen\", which render without the window (no Slate/UMG layer). The view was not touched."));
+		}
+		if (bOffscreen && bRequireUi)
+		{
+			return Refuse(
+				FString::Printf(
+					TEXT("pie_capture_from_pose: require_ui is set but the capture would be OFFSCREEN (%s), which cannot include the Slate/UMG layer. Nothing was captured and no image was written."),
+					RenderMode == TEXT("offscreen") ? TEXT("render:\"offscreen\"")
+						: bHasSize ? TEXT("width/height were given")
+						: bCloaked ? TEXT("the PIE window is on another virtual desktop (cloaked)")
+						: Viewport.bMinimized ? TEXT("the PIE window is minimized")
+						: TEXT("the game viewport is too small")),
+				TEXT("UMG widgets are Slate widgets composited inside the visible window, laid out at the live viewport's size; an offscreen render has only the viewport client's frame (scene, post-processing, HUD canvas). Make the PIE window visible and un-minimized (it need not be focused or in front), or drop require_ui. The view was not touched."));
 		}
 	}
 
@@ -561,6 +387,24 @@ TSharedPtr<FJsonObject> FMCPAutomationCommands::HandleCaptureFromPose(
 	Pending->Fov = Fov;
 	Pending->bRestore = bRestore;
 	Pending->StartSeconds = FPlatformTime::Seconds();
+	Pending->RenderRequested = RenderMode;
+	Pending->bRequireUi = bRequireUi;
+	Pending->bHasRequestedSize = bHasSize;
+	Pending->RequestedSize = RequestedSize;
+	if (bOffscreen)
+	{
+		FString OffscreenProblem;
+		if (!BeginOffscreen(*Pending, R, Viewport, OffscreenProblem))
+		{
+			const FString HandedTo = ReleaseRig(/*bHandViewBack=*/true);
+			TSharedPtr<FJsonObject> Err = FMCPCommonUtils::CreateErrorResponse(
+				FString::Printf(TEXT("pie_capture_from_pose: the offscreen render could not be set up — %s. No image was written."), *OffscreenProblem),
+				EMCPErrorCode::EngineBusy,
+				TEXT("The PIE game viewport client is not available to draw offscreen (PIE starting or ending). Poll pie_get_state and retry."));
+			Err->SetStringField(TEXT("view_target_restored_to"), HandedTo);
+			return Err;
+		}
+	}
 	FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda(
 		[Pending](float) -> bool
 		{
@@ -576,6 +420,8 @@ TSharedPtr<FJsonObject> FMCPAutomationCommands::HandleCaptureFromPose(
 	Result->SetStringField(TEXT("view_target_before"), R.GameViewTargetName);
 	Result->SetBoolField(TEXT("view_target_was_own_pawn"), bGameViewTargetIsOwnPawn);
 	Result->SetBoolField(TEXT("view_was_parked"), bViewWasParked);
+	Result->SetStringField(TEXT("render_requested"), RenderMode);
+	Result->SetStringField(TEXT("render_path"), bOffscreen ? TEXT("offscreen") : TEXT("window"));
 	Result->SetStringField(TEXT("message"),
 		TEXT("In-game capture requested; the bridge confirms the rendered pose and the output file on the server thread before returning."));
 	return Result;

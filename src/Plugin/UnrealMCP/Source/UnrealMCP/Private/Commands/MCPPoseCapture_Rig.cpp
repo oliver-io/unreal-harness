@@ -147,9 +147,9 @@ namespace MCPPoseCapture
 			AngleBetweenDegrees(MatrixA.GetUnitAxis(EAxis::Z), MatrixB.GetUnitAxis(EAxis::Z)));
 	}
 
-	bool ReadRenderedView(const UWorld* World, const FVector& WantLocation, const FRotator& WantRotation, FRenderedView& Out)
+	bool ReadRenderedView(const UWorld* World, const FVector& WantLocation, const FRotator& WantRotation, FRenderedView& Out, int32 FirstRecord)
 	{
-		if (!World || World->CachedViewInfoRenderedLastFrame.Num() == 0)
+		if (!World || World->CachedViewInfoRenderedLastFrame.Num() <= FMath::Max(FirstRecord, 0))
 		{
 			return false;
 		}
@@ -158,8 +158,9 @@ namespace MCPPoseCapture
 		const FVector WantUp = WantMatrix.GetUnitAxis(EAxis::Z);
 
 		bool bFound = false;
-		for (const FWorldCachedViewInfo& Info : World->CachedViewInfoRenderedLastFrame)
+		for (int32 Index = FMath::Max(FirstRecord, 0); Index < World->CachedViewInfoRenderedLastFrame.Num(); ++Index)
 		{
+			const FWorldCachedViewInfo& Info = World->CachedViewInfoRenderedLastFrame[Index];
 			// View space: X = right, Y = up, Z = forward.
 			const FVector Location = Info.ViewToWorld.GetOrigin();
 			const FVector Forward = Info.ViewToWorld.GetUnitAxis(EAxis::Z);

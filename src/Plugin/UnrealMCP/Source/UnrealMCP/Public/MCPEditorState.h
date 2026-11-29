@@ -55,8 +55,14 @@ namespace MCPEditorState
 	 *       older than this level) is answered with an explicit error, never parsed.
 	 *       Also: navigation_query, bp_set_component_property dry_run,
 	 *       pie_capture_from_pose viewport_size / degenerate-viewport refusal.
+	 *   6 — UNATTENDED MODE (Private/MCPUnattended.h): editor_set_unattended, mcp_status /
+	 *       pie_get_state `unattended` {throttle, frame_rate} + pie_get_state `pie_window`,
+	 *       the CPU-throttle opt-out for unattended mode and harness-started PIE, the
+	 *       non-activating PIE window; pie_capture_from_pose render (auto|window|offscreen),
+	 *       width/height, require_ui and the offscreen render path; pie_send_mouse refuses a
+	 *       minimized PIE window (requires_visible_window).
 	 */
-	constexpr int32 PluginProtocol = 5;
+	constexpr int32 PluginProtocol = 6;
 
 	/**
 	 * Bind whatever can be bound right now. Idempotent — call it at subsystem

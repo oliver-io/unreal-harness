@@ -249,6 +249,7 @@ bool FMCPCommonUtils::IsBlockedFromDryRun(const FString& CommandType)
         TEXT("editor_console_exec"),
         TEXT("editor_python_run"),
         TEXT("editor_modal_dismiss"),
+        TEXT("editor_set_unattended"), // session switch (MCPUnattended.h); nothing to preview
         TEXT("editor_content_browser_refresh"),
         TEXT("eqs_create"),
         TEXT("eqs_set_property"),
