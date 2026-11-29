@@ -12,7 +12,9 @@
 
 import { z } from "zod";
 import type { ToolDef } from "../registry/types.ts";
-import { bridgeTool } from "./_shared.ts";
+import { bridgeTool, defineTool } from "./_shared.ts";
+import { envelopeError } from "../bridge/envelope.ts";
+import { ErrorCode } from "../bridge/errors.ts";
 
 const COMBINE_MODES = ["Average", "Min", "Multiply", "Max"] as const;
 
@@ -81,12 +83,16 @@ const physicsSetProperties = bridgeTool({
   annotations: { blockedDuringPie: true },
 });
 
-const physicsSetBodyCollision = bridgeTool({
+// "Every body" is never inferred from a missing body_names (the same hazard as an
+// empty asset_save): it must be asked for with all_bodies:true.
+const physicsSetBodyCollision = defineTool({
   name: "physics_set_body_collision",
   domain: "physics",
   description:
-    "Set CollisionEnabled on bodies of a UPhysicsAsset. Omit/empty body_names to apply to all " +
-    "bodies. Persists to disk by default. Common use: enable query collision on per-bone capsules " +
+    "Set CollisionEnabled on bodies of a UPhysicsAsset. Pass body_names (the bones to change) — OR " +
+    "all_bodies:true to change EVERY body in the asset. Exactly one is required: a call with neither " +
+    "is refused with invalid_argument and changes nothing. Persists to disk by default. Common use: " +
+    "enable query collision on per-bone capsules " +
     "so SweepComponent / LineTraceComponent against the skeletal mesh registers hits.",
   input: z.object({
     path: z
@@ -102,19 +108,39 @@ const physicsSetBodyCollision = bridgeTool({
     body_names: z
       .array(z.string())
       .optional()
-      .describe('Optional bone names (e.g. ["Head_M", "Neck1_M"]) to target. Omit for all bodies.'),
+      .describe('Bone names (e.g. ["Head_M", "Neck1_M"]) to target. Required unless all_bodies is true.'),
+    all_bodies: z
+      .boolean()
+      .default(false)
+      .describe("Apply to every body in the asset. Must be requested explicitly; mutually exclusive with body_names."),
     save: z.boolean().default(true).describe("True (default) to save the asset after mutation."),
   }),
   annotations: { blockedDuringPie: true },
-  // body_names omitted when empty/unset (matches Python `if body_names`).
-  params: (a) => {
+  command: "physics_set_body_collision",
+  handler: (a, ctx) => {
+    const named = (a.body_names?.length ?? 0) > 0;
+    if (named === a.all_bodies) {
+      return envelopeError(
+        named
+          ? "physics_set_body_collision: pass body_names OR all_bodies:true, not both"
+          : "physics_set_body_collision: no body_names given. Nothing was changed — an empty call " +
+              "does not mean 'every body'.",
+        {
+          code: ErrorCode.INVALID_ARGUMENT,
+          hint:
+            "Pass body_names: [\"<bone>\", …] (anim_physics_inspect lists them), or all_bodies:true " +
+            "to change every body in the asset.",
+        },
+      );
+    }
+    // The wire contract is unchanged: no body_names key = all bodies.
     const p: Record<string, unknown> = {
       path: a.path,
       collision_enabled: a.collision_enabled,
       save: a.save,
     };
-    if (a.body_names && a.body_names.length > 0) p.body_names = a.body_names;
-    return p;
+    if (named) p.body_names = a.body_names;
+    return ctx.conn.sendCommand("physics_set_body_collision", p);
   },
 });
 

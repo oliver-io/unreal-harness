@@ -102,6 +102,16 @@ truth for schema + validation + types, plus annotations and a handler). The thre
 token-efficiency disclosure tiers and result compaction are layers over this same
 registry.
 
+Validation is **strict and central**: every dispatch path (a direct `tools/call`,
+`catalog_call`, code mode) goes through `registry/validate.ts`, which rejects a
+parameter the tool's schema does not declare — top level or nested — with
+`invalid_params` and a closest-key suggestion, before the handler runs. The SDK is
+given a pass-through schema and validates nothing. A tool that really takes
+arbitrary keys says so in its schema (`z.record`, `.passthrough()`, `z.unknown()`).
+A tool whose new parameter changes behaviour checks the editor plugin's protocol
+level first (`pluginTooOld` in `domains/_shared.ts`) so an older plugin binary
+cannot silently ignore it.
+
 ## Invariants
 
 - **Wire == tool name == C++ handler key** (post naming-migration). The envelope

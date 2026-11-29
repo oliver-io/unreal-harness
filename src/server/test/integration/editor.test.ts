@@ -1,7 +1,8 @@
 /**
  * Editor-dependent integration: real MCP client → server → bridge → LIVE editor.
  *
- * Gated on a reachable, interactive editor at :55557. If none is up (and
+ * Gated on a reachable, interactive editor at :55557 that hosts the TEST project
+ * (the `liveTestEditor` identity guard in harness/suite.ts). If none is up (and
  * UE_MCP_LIVE!=1), the whole suite SKIPS rather than fails — so `bun test` is
  * green on a dev box with no engine, and exercises real round-trips in CI where
  * an editor is launched. Set UE_MCP_LIVE=1 to have the suite launch its own
@@ -10,16 +11,21 @@
 
 import { expect, test, describe, beforeAll, afterAll } from "bun:test";
 import { startTestClient, type TestClient } from "../harness/mcpClient.ts";
-import { editorReady } from "../harness/bridge.ts";
 import { EditorSession } from "../harness/editor.ts";
 import { covers } from "../harness/coverage.ts";
+import { LIVE, liveTestEditor } from "../harness/suite.ts";
 
+// Project-identity guard (same as every `editorSuite`): an editor on :55557
+// that hosts some OTHER project is NOT live for this suite — these tests send a
+// console command and move the viewport camera, so they must never attach to a
+// session they don't own. `LIVE` is false unless the editor hosts the test
+// project (or UE_MCP_ATTACH_ANY=1).
 let session: EditorSession | undefined;
-let live = await editorReady();
+let live = LIVE;
 
 if (!live && process.env.UE_MCP_LIVE === "1") {
   session = await new EditorSession().start("auto");
-  live = await editorReady();
+  live = await liveTestEditor();
 }
 
 describe.skipIf(!live)("live editor round-trips", () => {

@@ -117,6 +117,23 @@ export const config = {
   pieEditorDownGraceMs: num(process.env.UNREAL_MCP_PIE_EDITOR_DOWN_GRACE_MS, 30_000),
 
   /**
+   * Session liveness (the lease's heartbeat — src/session/liveness.ts). A client
+   * that is killed never closes its MCP session, so the lease watches the session
+   * itself rather than waiting out the TTL:
+   *   sessionGone — after a session's event stream (GET /mcp) has closed, how long
+   *                 with no request at all before the client is presumed dead.
+   *   holderIdle  — for a holder with NO open event stream, how long without any
+   *                 request before its lease is reclaimed (0 disables). A holder
+   *                 whose event stream is open is never idled out.
+   *   waiterIdle  — how long a QUEUED session may go without re-calling pie_start
+   *                 before its slot is dropped (a silent waiter at the front would
+   *                 otherwise block everyone behind it). Must exceed `acquire`.
+   */
+  sessionGoneGraceMs: num(process.env.UNREAL_MCP_SESSION_GONE_GRACE_MS, 45_000),
+  pieHolderIdleMs: num(process.env.UNREAL_MCP_PIE_HOLDER_IDLE_MS, 5 * 60 * 1000),
+  pieWaiterIdleMs: num(process.env.UNREAL_MCP_PIE_WAITER_IDLE_MS, 120_000),
+
+  /**
    * Build lock — serializes C++ builds (driven by the build scripts over the
    * /build REST endpoints) so two agents don't rebuild at once and confuse each
    * other when the editor goes down. In-memory: a server restart clears it.

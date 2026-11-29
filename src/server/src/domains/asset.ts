@@ -10,19 +10,32 @@
 
 import { z } from "zod";
 import type { ToolDef } from "../registry/types.ts";
-import { bridgeTool } from "./_shared.ts";
+import { bridgeTool, defineTool, pluginTooOld, PLUGIN_PROTOCOL } from "./_shared.ts";
 import { dryRun } from "./_schemas.ts";
+import { envelopeError } from "../bridge/envelope.ts";
+import { ErrorCode } from "../bridge/errors.ts";
 
 const assetList = bridgeTool({
   name: "asset_list",
   domain: "asset",
   description:
-    "List assets under a directory. Returns count + assets[] (path, class, name). " +
-    "class_filter narrows by type (Blueprint, Material, StaticMesh, …).",
+    "List assets under a directory, PAGINATED and sorted by object path. The payload is nested one level: " +
+    "result.data = {count, total_matched, cursor, limit, next_cursor?, subobjects_excluded, assets[]} " +
+    "(result.success is a sibling of result.data). Each asset is {path (object path /Pkg/Name.Name), class, name}. " +
+    "count is THIS page's size; total_matched is the full filtered size; pass next_cursor back as cursor " +
+    "until it is absent. class_filter is a substring match on the asset class (Blueprint, Material, " +
+    "StaticMesh, …). Sub-objects stored inside another asset's package (e.g. a World Partition map's " +
+    "external actors, path contains ':') are excluded unless include_subobjects:true.",
   input: z.object({
     directory_path: z.string().default("/Game/"),
     recursive: z.boolean().default(true),
     class_filter: z.string().default(""),
+    cursor: z.number().int().min(0).default(0).describe("Page offset; pass next_cursor from a prior response. Default 0."),
+    limit: z.number().int().min(1).max(1000).default(200).describe("Page size, 1-1000. Default 200."),
+    include_subobjects: z
+      .boolean()
+      .default(false)
+      .describe("Also list registry entries nested inside another asset's package (flagged is_subobject:true)."),
   }),
   annotations: { readOnlyHint: true, idempotentHint: true },
   // class_filter omitted when empty (Python maps "" → None → key absent).
@@ -30,8 +43,11 @@ const assetList = bridgeTool({
     const p: Record<string, unknown> = {
       directory_path: a.directory_path,
       recursive: a.recursive,
+      cursor: a.cursor,
+      limit: a.limit,
     };
     if (a.class_filter) p.class_filter = a.class_filter;
+    if (a.include_subobjects) p.include_subobjects = true;
     return p;
   },
 });
@@ -70,14 +86,34 @@ const assetDatatableRead = bridgeTool({
   name: "asset_datatable_read",
   domain: "asset",
   description:
-    "Read the full contents of a DataTable asset: row struct, columns, and all rows. " +
-    "Returns table_name, table_path, row_struct, columns, rows, row_count.",
+    "Read a DataTable asset, PAGINATED by row (sorted by row name). Returns table_name, table_path, " +
+    "row_struct, columns[{name,type}] (always the full schema), rows[{row_name, fields[{name,value}]}], " +
+    "row_count (TOTAL rows in the table), total_matched (after row_name_prefix), returned_count, cursor, " +
+    "limit and next_cursor (present while more rows remain — pass it back as cursor). " +
+    "A wide table is large: project with columns (only those fields are emitted; [] = row names only, " +
+    "the cheap way to enumerate keys) and/or filter with row_name_prefix.",
   input: z.object({
     table_path: z
       .string()
       .describe('Full path to the DataTable asset (e.g. "/Game/Data/DT_Skills.DT_Skills").'),
+    cursor: z.number().int().min(0).default(0).describe("Row offset; pass next_cursor from a prior response. Default 0."),
+    limit: z.number().int().min(1).max(1000).default(200).describe("Rows per page, 1-1000. Default 200."),
+    row_name_prefix: z
+      .string()
+      .optional()
+      .describe("Only rows whose name starts with this prefix (case-insensitive)."),
+    columns: z
+      .array(z.string().min(1))
+      .optional()
+      .describe("Column projection: emit only these columns per row (names from columns[].name). [] = row names only. Omit for all columns."),
   }),
   annotations: { readOnlyHint: true, idempotentHint: true },
+  params: (a) => {
+    const p: Record<string, unknown> = { table_path: a.table_path, cursor: a.cursor, limit: a.limit };
+    if (a.row_name_prefix) p.row_name_prefix = a.row_name_prefix;
+    if (a.columns !== undefined) p.columns = a.columns;
+    return p;
+  },
 });
 
 const assetDataassetRead = bridgeTool({
@@ -377,27 +413,110 @@ const assetDuplicate = bridgeTool({
   annotations: { blockedDuringPie: true },
 });
 
-const assetSave = bridgeTool({
+// asset_save never infers "everything" from a missing argument. An empty call used
+// to mean "save all dirty packages", so a call whose path argument was misspelled
+// (and, before strict validation, silently dropped) wrote every dirty package —
+// an unsaved level with temporary actors included — to disk. Saving everything is
+// now a separate, explicit request (all_dirty:true), and dry_run previews it.
+const assetSave = defineTool({
   name: "asset_save",
   domain: "asset",
-  description: "Save assets to disk. Empty asset_paths saves ALL dirty (modified) assets.",
+  description:
+    "Save packages to disk. Pass asset_paths (the packages to save) — OR all_dirty:true to save " +
+    "EVERY dirty package in the editor (levels included unless include_maps:false). Exactly one " +
+    "of the two is required: a call with neither is refused with invalid_argument and saves " +
+    "nothing. dry_run:true writes nothing and returns result.diff {would_save: [{package, kind " +
+    "'map'|'content', dirty}]} — with all_dirty that is the full list of dirty packages, so " +
+    "preview before a blanket save. A real save returns saved[] and failed[{path, reason}] " +
+    "(all_dirty also returns dirty_before[] and still_dirty[]).",
   input: z.object({
     asset_paths: z
-      .array(z.string())
+      .array(z.string().min(1))
       .default([])
-      .describe("Package paths to save. Empty list = save all dirty assets."),
+      .describe('Package paths to save, e.g. ["/Game/Blueprints/BP_Door"]. Required unless all_dirty is true.'),
+    all_dirty: z
+      .boolean()
+      .default(false)
+      .describe(
+        "Save every dirty package instead of a list. Must be requested explicitly — an empty " +
+          "asset_paths does NOT mean this. Mutually exclusive with asset_paths.",
+      ),
+    include_maps: z
+      .boolean()
+      .default(true)
+      .describe("With all_dirty: also save dirty level (map) packages. false = content packages only."),
+    dry_run: dryRun.describe("Preview only: list what would be saved (result.diff.would_save) and write nothing."),
   }),
   annotations: { blockedDuringPie: true },
+  // Still a single bridge command (custom handler only for the pre-flight refusal).
+  command: "asset_save",
+  handler: async (a, ctx) => {
+    const hasPaths = a.asset_paths.length > 0;
+    if (hasPaths && a.all_dirty) {
+      return envelopeError("asset_save: pass asset_paths OR all_dirty:true, not both", {
+        code: ErrorCode.INVALID_ARGUMENT,
+        hint: "Nothing was saved. Name the packages to save, or request every dirty package — one or the other.",
+      });
+    }
+    if (!hasPaths && !a.all_dirty) {
+      return envelopeError(
+        "asset_save: no asset_paths given. Nothing was saved — an empty call does not mean " +
+          "'save everything'.",
+        {
+          code: ErrorCode.INVALID_ARGUMENT,
+          hint:
+            "Pass asset_paths: [\"/Game/...\"] for the packages to save. To save every dirty " +
+            "package pass all_dirty:true (run it with dry_run:true first to see the list).",
+        },
+      );
+    }
+    if (a.dry_run || (a.all_dirty && !a.include_maps)) {
+      // An older plugin binary has no asset_save preview and would ignore
+      // include_maps:false (saving the levels anyway) — refuse rather than degrade.
+      const tooOld = await pluginTooOld(
+        ctx.conn,
+        PLUGIN_PROTOCOL.strictSaves,
+        a.dry_run ? "asset_save dry_run" : "asset_save include_maps:false",
+      );
+      if (tooOld) return tooOld;
+    }
+    const params: Record<string, unknown> = { asset_paths: a.asset_paths, dry_run: a.dry_run };
+    if (a.all_dirty) {
+      params.all_dirty = true;
+      params.include_maps = a.include_maps;
+    }
+    return ctx.conn.sendCommand("asset_save", params);
+  },
 });
 
 const assetFixupRedirectors = bridgeTool({
   name: "asset_fixup_redirectors",
   domain: "asset",
   description:
-    "Consolidate redirectors so all references point directly to new asset locations (IAssetTools::" +
-    "FixupReferencers). Run after batch renames/moves. dry_run returns result.diff {deleted: [{path}]}.",
+    "Consolidate the redirectors under ONE folder: rewrite every referencer to point at the real " +
+    "asset, save the rewritten packages, then remove the redirectors. Run after batch renames/moves. " +
+    "directory_path is REQUIRED (pass \"/Game/\" deliberately to sweep the whole project — this " +
+    "tool resaves every package that references a redirector). Returns redirectors_found, " +
+    "redirectors_deleted (redirector objects actually removed — one per redirector), " +
+    "redirector_packages_deleted, redirectors_kept (a referencer failed to save or is C++ code), " +
+    "packages_rewritten, and in_package_redirectors[]: redirectors that live INSIDE a real asset's " +
+    "package (e.g. /Game/Foo/SK_Foo.SK_Foo1 next to the mesh SK_Foo), each {path, owning_package, " +
+    "destination, removed, reason?}. Those cannot be removed by deleting a file: with " +
+    "fix_in_package (default true) the redirector object is detached and the owning package " +
+    "resaved without it. dry_run returns result.diff {deleted: [{path}], in_package_redirectors: " +
+    "[{path, owning_package, would_resave}]} and changes nothing.",
   input: z.object({
-    directory_path: z.string().default("/Game/").describe("Folder to scan for redirectors (recursive)."),
+    directory_path: z
+      .string()
+      .min(1)
+      .describe('Folder to scan for redirectors (recursive), e.g. "/Game/Characters". Required — "/Game/" sweeps the whole project.'),
+    fix_in_package: z
+      .boolean()
+      .default(true)
+      .describe(
+        "Also remove redirector objects stored inside a real asset's package, by resaving that " +
+          "package without them. false = report them (in_package_redirectors) and leave them.",
+      ),
     dry_run: dryRun,
   }),
   annotations: { blockedDuringPie: true },

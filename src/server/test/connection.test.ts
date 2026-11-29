@@ -121,4 +121,82 @@ describe("UnrealConnection", () => {
       server.stop(true);
     }
   });
+
+  /** A bridge that drops the first `drops` real-command connections unanswered,
+   *  then answers. Counts deliveries so a test can assert the retry count. */
+  function startDroppingBridge(drops: number) {
+    const state = { receives: 0 };
+    const server = Bun.listen({
+      hostname: "127.0.0.1",
+      port: 0,
+      socket: {
+        data(socket, data) {
+          let cmd: { type: string };
+          try {
+            cmd = JSON.parse(new TextDecoder().decode(data));
+          } catch {
+            return;
+          }
+          if (cmd.type === "mcp_status") {
+            socket.write(JSON.stringify({ status: "success", result: { ready: true } }));
+            return;
+          }
+          state.receives += 1;
+          if (state.receives <= drops) {
+            socket.end();
+            return;
+          }
+          socket.write(JSON.stringify({ status: "success", result: { echo: cmd.type } }));
+        },
+      },
+    });
+    return { port: server.port, state, stop: () => server.stop(true) };
+  }
+
+  test("retries a declared-idempotent read whose connection dropped after send", async () => {
+    const bridge = startDroppingBridge(1);
+    try {
+      const conn = new UnrealConnection("127.0.0.1", bridge.port);
+      const env = await conn.sendCommand("bp_read", { blueprint_path: "/Game/X" }, { idempotent: true });
+      expect(bridgeOk(env)).toBe(true);
+      expect(bridgeInner(env).echo).toBe("bp_read");
+      // Dropped once, re-sent once.
+      expect(bridge.state.receives).toBe(2);
+    } finally {
+      bridge.stop();
+    }
+  });
+
+  test("the same drop is NOT retried without the idempotent declaration (default)", async () => {
+    const bridge = startDroppingBridge(1);
+    try {
+      const conn = new UnrealConnection("127.0.0.1", bridge.port);
+      // A read-LOOKING name is not enough: retry is opt-in, never name-inferred.
+      const env = await conn.sendCommand("bp_read", { blueprint_path: "/Game/X" });
+      expect(env.status).toBe("error");
+      expect(env.error_code).toBe("engine_busy");
+      expect(bridge.state.receives).toBe(1);
+    } finally {
+      bridge.stop();
+    }
+  });
+
+  test(
+    "an idempotent read gives up with engine_busy after bounded retries",
+    async () => {
+      const bridge = startDroppingBridge(Number.POSITIVE_INFINITY);
+      try {
+        const conn = new UnrealConnection("127.0.0.1", bridge.port);
+        const env = await conn.sendCommand("bp_read", {}, { idempotent: true });
+        expect(env.status).toBe("error");
+        expect(env.error_code).toBe("engine_busy");
+        expect(env.error).toMatch(/read-only/i);
+        // 1 initial + 3 retries, then stop — never unbounded.
+        expect(bridge.state.receives).toBe(4);
+      } finally {
+        bridge.stop();
+      }
+    },
+    20_000,
+  );
 });

@@ -20,7 +20,7 @@ import { projectDir, BRIDGE_PORT } from "./env.ts";
  *  mutations end up inside a real project's Content. Identity comes from the
  *  editor's own `project_context` (settings_paths[0] == FPaths::ProjectDir()).
  *  Escape hatch: UE_MCP_ATTACH_ANY=1 attaches to whatever is there. */
-async function liveTestEditor(): Promise<boolean> {
+export async function liveTestEditor(): Promise<boolean> {
   if (!(await editorReady())) return false;
   if (process.env.UE_MCP_ATTACH_ANY === "1") return true;
   try {

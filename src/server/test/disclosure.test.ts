@@ -67,7 +67,17 @@ describe("tier 2 — catalog meta-tools", () => {
     expect(ok.result.echo).toBe(5);
     const bad: any = await get("catalog_call").handler({ name: "actor_get_in_level", params: { x: "no" } }, ctx);
     expect(bad.status).toBe("error");
-    expect(bad.error_code).toBe("invalid_argument");
+    // Schema-level rejection (wrong type) — raised before the handler runs.
+    expect(bad.error_code).toBe("invalid_params");
+    // An undeclared parameter is rejected too, not silently stripped.
+    const unknown: any = await get("catalog_call").handler(
+      { name: "actor_get_in_level", params: { y: 1 } },
+      ctx,
+    );
+    expect(unknown.status).toBe("error");
+    expect(unknown.error_code).toBe("invalid_params");
+    expect(unknown.error).toContain("'y'");
+    expect(unknown.error).toContain("'x'"); // the closest valid key is suggested
   });
 });
 

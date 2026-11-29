@@ -24,6 +24,13 @@ export const ErrorCode = {
 
   // ── Input shape ────────────────────────────────────────────────────
   INVALID_ARGUMENT: "invalid_argument",
+  /**
+   * The call's arguments do not fit the tool's schema: an unknown parameter, a
+   * wrong type, or a missing required one. Raised by the SERVER before anything is
+   * sent to the editor (`registry/validate.ts`); `invalid_argument` is a handler's
+   * own rejection of a well-formed call.
+   */
+  INVALID_PARAMS: "invalid_params",
   INVALID_PATH: "invalid_path",
   INVALID_PIN_TYPE: "invalid_pin_type",
   OUT_OF_RANGE: "out_of_range",
@@ -36,6 +43,12 @@ export const ErrorCode = {
   DRY_RUN_UNSUPPORTED: "dry_run_unsupported",
   FEATURE_DISABLED: "feature_disabled",
   ENGINE_BUSY: "engine_busy",
+  /**
+   * The editor is alive but its game thread is parked inside a modal dialog, so
+   * the command did not run (or cannot finish). `mcp_status` reports the dialog;
+   * `editor_modal_dismiss` closes it.
+   */
+  ENGINE_MODAL_DIALOG: "engine_modal_dialog",
   NAME_COLLISION: "name_collision",
   ASSET_DIRTY: "asset_dirty",
   ASSET_LOCKED: "asset_locked",

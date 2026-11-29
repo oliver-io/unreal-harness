@@ -14,7 +14,9 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { z } from "zod";
 import type { ToolDef } from "../registry/types.ts";
-import { bridgeTool, defineTool } from "./_shared.ts";
+import { bridgeTool, defineTool, pluginTooOld, PLUGIN_PROTOCOL } from "./_shared.ts";
+import { envelopeError } from "../bridge/envelope.ts";
+import { ErrorCode } from "../bridge/errors.ts";
 import { log } from "../log.ts";
 
 // One-shot frame/memory/GPU snapshot. Read-only; values are instantaneous.
@@ -146,12 +148,148 @@ const editorConsoleExec = bridgeTool({
   domain: "editor",
   description:
     "Execute a console command in the PIE world (if running) or the editor world. " +
-    'E.g. "stat fps", "show collision".',
+    'E.g. "stat fps", "show collision". Returns {command, output, pie_active}. ' +
+    "For Python prefer editor_python_run (explicit file/source, separate stdout/stderr, a raised " +
+    "exception is an error). The `py` verb still works here and follows the engine's own rule: " +
+    '`py "<path>.py" [args]` runs that FILE (invalid_path if it does not exist), anything else after ' +
+    "`py` is literal code (`py print(1)`, or `py\\n<multi-line code>`); the result then also carries " +
+    "python_ok / python_mode / python_exception, and output holds stdout plus a [stderr] section. " +
+    "exit/quit are refused.",
   input: z.object({
     command: z
       .string()
       .describe('Console command string, e.g. "stat fps", "show collision".'),
   }),
+});
+
+// Run editor Python — a file on disk or inline source — and get back what it printed
+// and whether it raised. The typed replacement for `editor_console_exec("py …")`.
+const editorPythonRun = defineTool({
+  name: "editor_python_run",
+  domain: "editor",
+  description:
+    "Run Python inside the editor (the PythonScriptPlugin interpreter) and return its output. " +
+    "The `unreal` module is PRE-IMPORTED into the script's globals — `unreal.EditorAssetLibrary…` " +
+    "works with no import line (an explicit `import unreal` is still fine). Two helpers are " +
+    "pre-defined next to it for reaching the RUNNING GAME: mcp_pie_world() returns the " +
+    "authoritative Play-In-Editor world (standalone, or the listen/dedicated server world) or " +
+    "None when PIE is not running — unreal.EditorLevelLibrary and " +
+    "UnrealEditorSubsystem.get_editor_world() return the EDITOR world, even during PIE; " +
+    "mcp_pie_spawn_actor(actor_class, location=None, rotation=None) spawns into that world and " +
+    "returns the actor (RuntimeError when PIE is not running). Both are also callable as " +
+    "unreal.MCPPythonLibrary.get_pie_world() / .spawn_actor_in_pie_world(cls, loc, rot). " +
+    "Pass EXACTLY ONE of: " +
+    "file — a .py file on the editor machine's filesystem (absolute, or relative to the project " +
+    "directory); source — inline Python (any number of lines). args become sys.argv[1:]. The " +
+    "script runs as __main__ with __file__ set. Every call gets FRESH globals (nothing defined by " +
+    "one call is visible to the next) unless you pass session: a name for a persistent namespace " +
+    "that later calls with the same name share (variables, imports, functions survive; " +
+    "reset_session:true empties it first). Sessions live in the editor process until it exits. " +
+    "On success: {ok:true, mode:'file'|'source', stdout, stderr, exception:null}. If the script " +
+    "RAISES (including a SyntaxError or a non-zero sys.exit) the call is an ERROR envelope " +
+    "(error_code internal, error 'Python raised <Type>: <message>') whose result still carries " +
+    "stdout, stderr and exception{type,message,traceback}. A missing file is invalid_path; a " +
+    "project without the Python plugin is feature_disabled. Only print()/sys.stdout/sys.stderr " +
+    "are captured — unreal.log() goes to the editor log (editor_read_logs). Runs synchronously on " +
+    "the editor game thread: keep scripts short and bounded. Unrestricted escape hatch for the " +
+    "trusted operator (same trust level as editor_console_exec); no dry_run.",
+  // "Exactly one of file/source" is enforced by the C++ handler (invalid_argument):
+  // the registry needs a plain ZodObject, so no cross-field refine here.
+  input: z.object({
+    file: z
+      .string()
+      .min(1)
+      .optional()
+      .describe("Path of the .py file to run: absolute filesystem path, or relative to the project directory. Not a /Game content path."),
+    source: z
+      .string()
+      .min(1)
+      .optional()
+      .describe("Inline Python source to run. Mutually exclusive with file."),
+    args: z
+      .array(z.string())
+      .optional()
+      .describe("Extra arguments exposed to the script as sys.argv[1:]."),
+    session: z
+      .string()
+      .regex(/^[A-Za-z0-9_.-]{1,64}$/, "1-64 characters: letters, digits, '_', '.', '-'")
+      .optional()
+      .describe(
+        "Name of a persistent namespace. Calls that pass the same name share globals; omit for " +
+          "an isolated, fresh namespace (the default).",
+      ),
+    reset_session: z
+      .boolean()
+      .optional()
+      .describe("With session: discard that namespace's contents before running. Default false."),
+  }),
+  command: "editor_python_run",
+  handler: async (a, ctx) => {
+    const p: Record<string, unknown> = {};
+    if (a.file !== undefined) p.file = a.file;
+    if (a.source !== undefined) p.source = a.source;
+    if (a.args && a.args.length > 0) p.args = a.args;
+    if (a.session !== undefined) {
+      // An older plugin ignores `session` and would run with throwaway globals.
+      const tooOld = await pluginTooOld(ctx.conn, PLUGIN_PROTOCOL.pythonSessions, "editor_python_run session");
+      if (tooOld) return tooOld;
+      p.session = a.session;
+      if (a.reset_session) p.reset_session = true;
+    }
+    return ctx.conn.sendCommand("editor_python_run", p);
+  },
+});
+
+// Close an engine modal dialog that is blocking the editor's game thread.
+// Answered on the plugin's network thread and acted on from inside the dialog's own
+// modal loop — it works precisely when nothing else does.
+const editorModalDismiss = defineTool({
+  name: "editor_modal_dismiss",
+  domain: "editor",
+  description:
+    "Dismiss an engine MODAL dialog that is blocking the editor (e.g. 'Blueprint Compilation " +
+    "Errors', a save prompt, a message box). While such a dialog is up the game thread is parked " +
+    "in its modal loop: every other tool fails with error_code engine_modal_dialog (carrying the " +
+    "dialog's title, text and buttons) and mcp_status reports it under result.modal_dialog " +
+    "{active, title, text, buttons[], blocked_for_ms}. Pass EXACTLY ONE of: button — the label " +
+    "of the button to press (case-insensitive, e.g. \"Cancel\"); button_index — its 0-based " +
+    "position in modal_dialog.buttons; close:true — close the window like its X (the dialog's " +
+    "cancel/default outcome). Returns {dismissed, title, pressed, followup_dialog, modal_dialog}. " +
+    "The reply is sent only after the press has been PROCESSED (bounded wait, ~0.2 s typical, " +
+    "1.5 s max): modal_dialog is the state AFTER it — {active:false} once the dialog is gone, " +
+    "or the dialog now blocking (followup_dialog:true when it is a different one). dismissed is " +
+    "true only when the dialog you acted on is gone; a button that leaves its dialog open gives " +
+    "dismissed:false with a message. With no " +
+    "dialog up it returns dismissed:false. Choosing a button is a decision with consequences " +
+    "(\"Play in Editor\" on the Blueprint-errors dialog starts PIE with broken Blueprints) — read " +
+    "the text first. Works while the editor is blocked; no dry_run.",
+  input: z.object({
+    button: z.string().min(1).optional().describe('Label of the button to press, e.g. "Cancel" (case-insensitive).'),
+    button_index: z
+      .number()
+      .int()
+      .min(0)
+      .optional()
+      .describe("0-based index into mcp_status result.modal_dialog.buttons."),
+    close: z.boolean().optional().describe("true = close the dialog window (same as its X / cancel)."),
+  }),
+  command: "editor_modal_dismiss",
+  handler: async (a, ctx) => {
+    const chosen = [a.button !== undefined, a.button_index !== undefined, a.close === true].filter(Boolean).length;
+    if (chosen !== 1) {
+      return envelopeError("editor_modal_dismiss: pass exactly one of button, button_index, close:true", {
+        code: ErrorCode.INVALID_ARGUMENT,
+        hint: "mcp_status result.modal_dialog lists the dialog's title, text and buttons.",
+      });
+    }
+    const tooOld = await pluginTooOld(ctx.conn, PLUGIN_PROTOCOL.modalDialogs, "editor_modal_dismiss");
+    if (tooOld) return tooOld;
+    const p: Record<string, unknown> = {};
+    if (a.button !== undefined) p.button = a.button;
+    if (a.button_index !== undefined) p.button_index = a.button_index;
+    if (a.close) p.close = true;
+    return ctx.conn.sendCommand("editor_modal_dismiss", p);
+  },
 });
 
 const editorBuildReflectionCaptures = bridgeTool({
@@ -547,6 +685,8 @@ export const editorTools: ToolDef[] = [
   editorScreenshot,
   editorViewportGetCamera,
   editorConsoleExec,
+  editorPythonRun,
+  editorModalDismiss,
   editorBuildReflectionCaptures,
   editorLiveCodingCompile,
   editorBuildGameTarget,

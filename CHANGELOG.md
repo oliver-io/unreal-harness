@@ -5,6 +5,166 @@ same change that alters behavior.
 
 ## Unreleased
 
+- **One lease-expiry rule, per-session map record, transition ordering — fixes from the
+  live editor pass (2026-11-29, round 3)** — ledger: `docs/BUGS.md` GAP-090..096. Plugin
+  side: `src/Plugin/UnrealMCP/CHANGELOG.md` (plugin 1.1, protocol 3).
+  - **PIE lease: an active holder never expires (GAP-090).** The fixed
+    `acquiredAt + 10 min` expiry is gone; `pie/lease.ts` `holderExpiry` is the single rule
+    — the lease lapses only after the holder's session has been *silent* for
+    `pieLeaseTtlMs` (event stream open → `expired`), `pieHolderIdleMs` (no stream →
+    `session_idle`) or `sessionGoneGraceMs` after its stream dropped (`session_gone`).
+    Every tool call is activity from start to finish (`session/liveness.ts` `beginCall`,
+    wired in `server.ts`). `pie_lease.holder` gains `idle_limit_ms`; `expires_at` /
+    `expires_in_ms` slide with activity.
+  - **`pie_stop` after a lapse.** A holder whose lease lapsed through silence and that no
+    other session has superseded is not refused: the stop is forwarded, pinned to the
+    engine session id its `pie_start` returned, with `pie_lease.lease_lapsed`.
+    `pie_lease_lost` now means only that another session took (or force-released) the
+    lease. `pie_not_holder` names the holder, its idle time and `pie_lease_release
+    force:true`. `release()` outcome `reclaimed`; `markStarted(sessionId, pieSessionId)`.
+  - **`pie_stop restore_editor_map` (GAP-091)** restores only from the stopped session's
+    own record, taken from the `pie_stop` result (`editor_map_record:"current"`); skips
+    with a reason for a record of another session, no record, an unchanged map, a map
+    someone loaded since, a stop that stopped nothing, or a plugin below protocol 3.
+  - **New tool `statetree_transition_move(transition_id, index)`**;
+    **`statetree_transition_add`** gains `index` (refused with `feature_disabled` below
+    plugin protocol 3) (GAP-096). `PLUGIN_PROTOCOL.pieMapRecord` / `.transitionOrder` = 3;
+    new helper `pluginProtocolLevel`.
+  - Descriptions updated for `pie_capture_from_pose` (pose enforced + verified, fails
+    with `engine_busy` rather than returning another view), `editor_modal_dismiss`
+    (`followup_dialog`, settled `modal_dialog`), `editor_python_run` (`mcp_pie_world()`,
+    `mcp_pie_spawn_actor()`), `pie_get_state`, `pie_start`.
+  - **Shell wrappers (GAP-094):** `scripts/_msys-args.sh` also protects environment-variable
+    values (`MSYS2_ENV_CONV_EXCL`) and converts the path-valued variables the wrappers
+    forward (`msys_native_env`); `start-server.sh` and the `/neo4j` launcher likewise.
+  - Regenerated `tests/harness/tool_schemas.json` and `tests/harness/operations.py`
+    (+`st_move_transition`).
+
+- **Strict parameters, lease heartbeat, modal dialogs — ten fixes from a consuming project's
+  verification passes (2026-11-28, round 2)** — ledger: `docs/BUGS.md` GAP-080..089. Plugin
+  side: `src/Plugin/UnrealMCP/CHANGELOG.md`.
+  - **BREAKING — unknown parameters are rejected.** Every tool call is validated by
+    `src/registry/validate.ts`: a parameter the tool does not declare (top level or nested)
+    is `invalid_params`, naming the key and the closest declared key(s); type mismatches and
+    missing required parameters likewise. Applies to direct calls, `catalog_call` and
+    `code_run`. Previously such keys were silently stripped. The SDK is given a pass-through
+    schema and no longer validates. New error codes `invalid_params`, `engine_modal_dialog`.
+  - **BREAKING — `asset_save`** needs `asset_paths` or an explicit `all_dirty: true`; an
+    empty call is refused (it used to save every dirty package). New `dry_run`
+    (`diff.would_save`) and `include_maps`. Removed from the dry-run-unsupported set.
+  - **BREAKING — `asset_fixup_redirectors`** requires `directory_path` (no `/Game/`
+    default); new `fix_in_package`; documents `in_package_redirectors[]`.
+    **`physics_set_body_collision`** needs `body_names` or `all_bodies: true`.
+  - **Plugin protocol level.** `pluginTooOld` (`src/domains/_shared.ts`) refuses a new
+    behaviour-changing parameter with `feature_disabled` when `mcp_status.protocol` shows an
+    older plugin binary, instead of letting it be ignored.
+  - **PIE lease heartbeat.** New `src/session/liveness.ts`; a holder whose session is gone
+    (event stream closed + 45 s silent) or idle with no stream (5 min) is evicted; silent
+    or gone waiters are dropped. New tool **`pie_lease_release(force?, stop_pie?)`**. New
+    evict reasons `session_gone` / `session_idle` / `force_released`; holder views carry
+    `idle_ms` / `session_state`. New env: `UNREAL_MCP_SESSION_GONE_GRACE_MS`,
+    `UNREAL_MCP_PIE_HOLDER_IDLE_MS`, `UNREAL_MCP_PIE_WAITER_IDLE_MS`.
+  - **`pie_start`**: `fail_on_blueprint_errors`; result documents `editor_map_before` /
+    `editor_map` / `map_loaded` / `blueprint_errors`. **`pie_stop`**: `restore_editor_map`
+    (composite: wait for PIE to end → `level_load`). **`pie_send_keystrokes`**: `game_only`;
+    the description now warns that Escape ends PIE.
+  - **`actor_spawn`**: `world: "editor" | "pie"`. **`editor_python_run`**: `session`,
+    `reset_session`. **`bp_inspect`**: `graph_guid`, `node_guid`. New tool
+    **`editor_modal_dismiss`** (bypasses the boot gate).
+  - **`/status`**: `blocked {reason, sinceMs, title?, text?, buttons?}` + `meta.blocked`
+    while the editor is alive but not serving; a refused probe is `down` only when the
+    editor process is gone (`classifyProbe`, `src/bridge/lifecycle.ts`).
+  - Tests: `strict-params.test.ts`, `pie_lease_heartbeat.test.ts`, `editor_blocked.test.ts`;
+    `tests/integration/test_guardrails.py` (needs a live editor). Regenerated
+    `tests/harness/tool_schemas.json` and `tests/harness/operations.py` (286 ops).
+- **Eight fixes from a consuming project's verification pass (2026-11-28)** — ledger:
+  `docs/BUGS.md` GAP-072..079. Plugin side: `src/Plugin/UnrealMCP/CHANGELOG.md`.
+  - **New tool `editor_python_run(file | source, args?)`** — runs editor Python and returns
+    `stdout` / `stderr` separately; a raised exception is an error envelope carrying the
+    output and traceback. `editor_console_exec`'s description now states the `py` rules
+    (`py "<file>.py"` runs the file). Added to the dry-run-unsupported set on both sides.
+  - **`pie_send_keystrokes`**: new `injection` (`slate` default / `player_controller`);
+    `focus_viewport` is now tri-state (omitted = focus the PIE viewport only when focus is
+    outside the game) and no longer defaults to `false`.
+  - **`pie_send_mouse`**: new `coordinate_space` (`viewport` **default** / `window` /
+    `screen`), `modifiers`, and `event_type: "click"`; `event_type` and `button` are enums.
+    **Behaviour change:** `x`/`y` are PIE-viewport pixels by default — pass
+    `coordinate_space: "screen"` for the old desktop-pixel meaning. Restart the server only
+    after the plugin is rebuilt (the old binary ignores the new parameters).
+  - **`bp_list_components`**: new `include_inherited` (default true); description documents
+    `inherited` / `origin` / `has_override`. **`bp_set_component_property`**: description
+    documents inherited-component addressing and the supported value types.
+  - **Advertised schemas come from the registry function** — `tools/list` is served by
+    `advertisedTools()` (`src/server.ts`) via `ToolRegistry.inputJsonSchema`, the function
+    `catalog_describe` uses, instead of the SDK's own conversion. A session that calls a
+    tool without having listed tools is sent one `tools/list_changed`.
+    `tests/harness/tool_schemas.json` is now generated
+    (`src/server/scripts/gen-tool-schemas.ts`, `--check` to verify). New
+    `test/advertised-schema.test.ts` pins all three views to the registry.
+  - **Scripts**: new `scripts/start-server.{ps1,sh}` (detached start, log file, returns when
+    listening — safe to pipe); new `scripts/_msys-args.sh`, used by every forwarding bash
+    wrapper so `/Game/…` arguments are no longer rewritten by Git Bash while real
+    filesystem paths still convert. `tests/harness/operations.py` regenerated (285 ops).
+- **`/icon` generator: per-step image models (2026-11-27)** — skill script and doc only; no
+  tool or C++ change. `plugin/unreal-skills/skills/icon/scripts/iconify.py` hardcoded
+  `gpt-image-1` for both pipeline steps; OpenAI shut that model down on 2026-10-23, so every
+  run failed with HTTP 400. There is now one default per step — generate (`--model`, env
+  `ICONIFY_MODEL`) and matte (new `--matte-model`, env `ICONIFY_MATTE_MODEL`), both
+  `gpt-image-2.6-sunburst` — and the matte step no longer ignores the override. Both ids are
+  checked against the key's live model list before any paid call, and a missing or rejected
+  model exits with the list of image models that are available. A matte failure now keeps the
+  generated white-field image as `_white_<stem>.png`; the new `--from-white` re-runs only the
+  matte on it. The script calls the Images API through `httpx` only and no longer imports the
+  `openai` SDK (`requirements.txt` still lists it). The `/icon` skill documents the model
+  table, which models can matte (`gpt-image-2` cannot), and the matte step's failure modes.
+- **Harness consistency pass (2026-11-27)** — scripts, skills, and docs; no tool was
+  added or removed and no C++ changed.
+  - `scripts/build-editor.ps1`: the post-build plugin binary sync
+    (`Sync-ExternalPluginBinaries`) no longer requires a `UnrealEditor.modules` in the
+    plugin's `Binaries/Win64`, nor one in the project's. Without a plugin manifest the
+    module DLLs are derived from the module names in the plugin's `.uplugin`; only
+    `.dll`/`.pdb` files are copied; files identical to the project's copy (size +
+    SHA-256) are skipped; a plugin-owned manifest only gets its BuildId re-stamped and
+    the project's manifest is never copied. A sync failure (e.g. a locked DLL) still
+    cannot fail the build, and now prints a second warning that the editor may load a
+    stale plugin DLL.
+  - `scripts/launch-editor.ps1`: new optional `-LogFile` (bare name → the project's
+    `Saved/Logs/`, rooted path as-is; defaults unchanged), `-Focus` (GUI only — wait up
+    to 5 minutes for the main window and foreground it; off by default), and
+    `-ExtraArgs` (one string appended verbatim to the editor command line).
+  - `scripts/launch-editor.sh`: arguments after a literal `--` are engine arguments, one
+    per shell word, joined into `-ExtraArgs` (whitespace-containing words quoted as
+    `-Key="a b"`, exempt from MSYS path conversion); without `--` it forwards as before.
+  - `kinematics_read_transform` / `kinematics_probe` / `kinematics_solve`: the tool and
+    `actor` parameter descriptions said "EDITOR world (not PIE)". The C++
+    (`KinematicsCmd::GetTargetWorld`) has always preferred a running PIE world and
+    fallen back to the editor world, reporting which in `world_type`; the descriptions
+    now say so. Description-only — no schema or behavior change. The `/position` skill
+    was corrected the same way.
+  - Skills plugin: all 22 skills — the harness-operating `onboard`, `bootstrap`,
+    `automated-tester`, `refactor` included — live in `plugin/unreal-skills/skills/`;
+    nothing remains under `.claude/skills/`. Every reference to the old location was
+    repointed (README, CONTRIBUTING, ARCHITECTURE, BUGS, the loop ledgers, test
+    docstrings) and the plugin README's count went from 18 to 22. Plugin manifest
+    version 0.1.0 → 0.1.1. `/icon` gained notes on the `lod_group`/`mip_gen` import
+    settings, Live Coding's limits for constructor-set defaults, loose-PNG fallbacks,
+    and multi-source icon resolution order; `/texture` gained a second worked
+    material decomposition and resolution-scaling/fine-grain snippets;
+    `/automated-tester` no longer cites a non-existent `-Gui` launch flag.
+  - Docs: `docs/DEBUGGING.md` §7, `docs/USAGE.md` §3.6, `docs/EDITOR-STREAMING.md`
+    §7–8, and `CLAUDE.md` now give one account of which plugin DLL the editor loads
+    (the directory of the `.modules` manifest that lists the module — the project's,
+    unless a matching-BuildId manifest sits in the plugin dir) and of what the sync
+    does. `docs/USAGE.md` §1.3 replaces the claim that every mutator auto-saves with a
+    per-family matrix read from the handlers (the Blueprint graph/member tools,
+    StateTree state/node/transition/binding tools, Anim Blueprint graph tools and
+    several others leave the change in memory; `bp_compile` saves only with
+    `save:true`), and §2.1 / §2.12 / §2.15 follow it — including that `asset_save`
+    with an empty list saves every dirty package. `docs/USAGE.md` §3.6 documents the
+    script options.
+  - `docs/BUGS.md`: new **GAP-067** — `editor_build_game_target` takes no build lock
+    and omits `-NoUBA`, unlike `scripts/build-editor.ps1` (recorded, not changed).
+
 - **Pixel Streaming control (portable.dev#19 M2).** New `stream` domain
   (`src/server/src/domains/streaming.ts`): `stream_start`
   ({viewer_port?=8890, streamer_port?=8888}, async — success means

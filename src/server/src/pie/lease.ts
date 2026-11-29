@@ -8,13 +8,28 @@
  *
  * Contract:
  *   - Exactly one **holder** at a time. Others **queue** in arrival order.
- *   - A held lease has a TTL (`config.pieLeaseTtlMs`, default 10 min). Past it the
- *     holder is considered STUCK: the lease is reaped and the next waiter promoted.
- *     The reaped holder is marked **evicted** so its next `pie_stop`/`pie_start`
- *     is told it lost the lease (it must NOT stop the new holder's PIE).
  *   - Identity is the MCP `sessionId`. When a session disconnects, its lease is
  *     released / its queue slot removed ({@link onSessionClosed}); a reconnect is
  *     a NEW session → back of the line (FIFO).
+ *   - **One expiry rule: silence.** A holder keeps the lease for as long as its
+ *     session is ACTIVE — every request and every tool call it makes (and any tool
+ *     call still in flight) is activity, recorded by `session/liveness.ts`. There
+ *     is no wall-clock limit on how long a lease may be held. The holder loses it
+ *     only when it has been silent ({@link holderExpiry}):
+ *       · its event stream dropped and nothing was heard for
+ *         `config.sessionGoneGraceMs`                       → `session_gone`
+ *       · it has no event stream and made no request for
+ *         `config.pieHolderIdleMs`                          → `session_idle`
+ *       · its event stream is open (the client process is alive) but it made no
+ *         request for `config.pieLeaseTtlMs` (default 10 min) → `expired`
+ *     A queued session that stops re-calling `pie_start` is dropped the same way,
+ *     so a dead waiter at the front cannot block the line.
+ *   - A holder that lost the lease that way is marked **evicted**. If somebody else
+ *     took the lease since, its next `pie_stop` is told so (it must NOT stop the
+ *     new holder's PIE). If nobody did, the PIE session is still the one it
+ *     started, and its `pie_stop` is honoured ({@link release} → `reclaimed`).
+ *   - {@link forceRelease} is the explicit override (`pie_lease_release force:true`):
+ *     it evicts whoever holds the lease and reports who that was.
  *   - State is in-memory ONLY. A server restart wipes the lease + queue and
  *     everyone re-queues from scratch — exactly the intended reset behaviour.
  *
@@ -25,6 +40,12 @@
 
 import { config } from "../config.ts";
 import { log } from "../log.ts";
+import {
+  sessionLiveness,
+  touchSession,
+  __test as livenessTest,
+  type SessionState,
+} from "../session/liveness.ts";
 
 /** Injectable clock so tests can fast-forward past the TTL without real waits. */
 let clock: () => number = () => Date.now();
@@ -34,7 +55,13 @@ interface Holder {
   sessionId: string;
   label: string;
   acquiredAt: number;
-  expiresAt: number;
+  /**
+   * Last time the lease itself was claimed or re-affirmed (`pie_start`). Activity
+   * is the later of this and the session's last request — see {@link holderExpiry}.
+   */
+  affirmedAt: number;
+  /** The editor's PIE session id returned by the `pie_start` this holder issued. */
+  pieSessionId?: string;
   /**
    * When the handler confirmed it issued `pie_start` for THIS holder (after any
    * stale-PIE takeover). Liveness is only evaluated once this is set — before it,
@@ -52,14 +79,19 @@ interface Waiter {
   sessionId: string;
   label: string;
   enqueuedAt: number;
+  /** Last time this session was seen waiting (an acquire call, or its long-poll). */
+  lastPolledAt: number;
 }
 
 /** Why a holder lost the lease without calling pie_stop — drives the reply. */
 export type EvictReason =
-  | "expired" // held past the TTL (stuck but possibly still running)
+  | "expired" // event stream open, but no request for config.pieLeaseTtlMs
   | "pie_ended" // PIE was confirmed up, then stopped/crashed
   | "pie_failed_start" // PIE never came up within the startup grace
-  | "editor_down"; // editor became unreachable past the down grace
+  | "editor_down" // editor became unreachable past the down grace
+  | "session_gone" // the holder's client dropped its event stream and went silent
+  | "session_idle" // no event stream and no request for config.pieHolderIdleMs
+  | "force_released"; // another session took it with pie_lease_release force:true
 
 /** What the editor reports about PIE, fed to {@link noteLiveness}. */
 export type LivenessState = "running" | "stopped" | "unreachable";
@@ -67,8 +99,16 @@ export type LivenessState = "running" | "stopped" | "unreachable";
 // ── module-level singleton state (shared by every session in this process) ──
 let holder: Holder | null = null;
 const queue: Waiter[] = [];
+interface EvictRecord {
+  at: number;
+  reason: EvictReason;
+  /** The PIE session the evicted holder had started (if the editor reported one). */
+  pieSessionId?: string;
+  /** True once another session has claimed the lease since this eviction. */
+  superseded: boolean;
+}
 /** sessionId → why/when its lease was reaped (for the "you were evicted" reply). */
-const evicted = new Map<string, { at: number; reason: EvictReason }>();
+const evicted = new Map<string, EvictRecord>();
 /** Wake callbacks for in-flight long-polling acquires; fired on any state change. */
 const wakeups = new Set<() => void>();
 
@@ -78,9 +118,19 @@ export interface PublicHolder {
   session_id: string;
   label: string;
   acquired_at: number;
+  /**
+   * When the lease would lapse if the holder made no further request — it moves
+   * forward with every request the holder makes (`last activity + idle_limit_ms`).
+   */
   expires_at: number;
   held_ms: number;
   expires_in_ms: number;
+  /** Milliseconds since the holder's session was last heard from (any request). */
+  idle_ms: number;
+  /** How long the holder may stay silent before the lease lapses (see expires_at). */
+  idle_limit_ms: number;
+  /** `connected` (event stream open) | `idle` (no stream; see idle_ms) | `gone`. */
+  session_state: SessionState;
 }
 
 export interface QueueEntryView {
@@ -117,27 +167,70 @@ export interface AcquireResult {
   lease_ttl_ms: number;
 }
 
-export type ReleaseOutcome = "released" | "not_holder" | "evicted";
+export type ReleaseOutcome = "released" | "not_holder" | "evicted" | "reclaimed";
 
 export interface ReleaseResult {
   outcome: ReleaseOutcome;
   holder: PublicHolder | null;
-  /** Why the caller lost the lease, when `outcome === "evicted"`. */
+  /** Why the caller lost the lease, when `outcome` is `evicted` or `reclaimed`. */
   reason?: EvictReason;
+  /**
+   * The editor PIE session id the caller's `pie_start` returned, when known
+   * (`released` and `reclaimed`). A `reclaimed` stop is pinned to it so it can only
+   * ever stop the session the caller itself started.
+   */
+  pieSessionId?: string;
 }
 
 // ── internals ─────────────────────────────────────────────────────────────
 
+/**
+ * THE expiry rule (the only one): how long the holder has been silent, how long it
+ * may be, and what losing the lease that way is called. Activity is the later of
+ * the last `pie_start` and the session's last request; a tool call still in
+ * flight counts as activity right now.
+ */
+function holderExpiry(h: Holder): {
+  lastActiveAt: number;
+  idleMs: number;
+  limitMs: number;
+  state: SessionState;
+  /** Set when the holder should lose the lease right now. */
+  verdict: EvictReason | null;
+} {
+  const t = now();
+  const live = sessionLiveness(h.sessionId);
+  // An id liveness has never seen reports idle_ms 0; fall back to the lease's own stamp.
+  const lastActiveAt = live.known ? Math.max(h.affirmedAt, t - live.idle_ms) : h.affirmedAt;
+  const idleMs = Math.max(0, t - lastActiveAt);
+  const ttl = config.pieLeaseTtlMs;
+  // No open event stream → only the request clock is known, so the shorter limit
+  // applies. An open stream proves the client process is alive → the longer one.
+  const noStreamLimit =
+    config.pieHolderIdleMs > 0 ? Math.min(config.pieHolderIdleMs, ttl) : ttl;
+  const limitMs = live.state === "connected" ? ttl : noStreamLimit;
+  let verdict: EvictReason | null = null;
+  if (live.state === "gone") verdict = "session_gone";
+  else if (idleMs > limitMs) {
+    verdict = live.state === "idle" && limitMs < ttl ? "session_idle" : "expired";
+  }
+  return { lastActiveAt, idleMs, limitMs, state: live.state, verdict };
+}
+
 function publicHolder(): PublicHolder | null {
   if (!holder) return null;
   const t = now();
+  const exp = holderExpiry(holder);
   return {
     session_id: holder.sessionId,
     label: holder.label,
     acquired_at: holder.acquiredAt,
-    expires_at: holder.expiresAt,
+    expires_at: exp.lastActiveAt + exp.limitMs,
     held_ms: t - holder.acquiredAt,
-    expires_in_ms: holder.expiresAt - t,
+    expires_in_ms: exp.lastActiveAt + exp.limitMs - t,
+    idle_ms: exp.idleMs,
+    idle_limit_ms: exp.limitMs,
+    session_state: exp.state,
   };
 }
 
@@ -148,7 +241,12 @@ function notify(): void {
 /** Release the current holder, recording why, and wake any waiters. */
 function evictHolder(reason: EvictReason): { released: true; reason: EvictReason } {
   const h = holder!;
-  evicted.set(h.sessionId, { at: now(), reason });
+  evicted.set(h.sessionId, {
+    at: now(),
+    reason,
+    pieSessionId: h.pieSessionId,
+    superseded: false,
+  });
   log.warn(
     `PIE lease released for session ${short(h.sessionId)} (${h.label}): ${reason} ` +
       `(held ${Math.round((now() - h.acquiredAt) / 1000)}s)`,
@@ -158,9 +256,32 @@ function evictHolder(reason: EvictReason): { released: true; reason: EvictReason
   return { released: true, reason };
 }
 
-/** Drop a stuck holder whose TTL elapsed, and prune stale evicted records. */
+/**
+ * Drop a holder that has gone silent (see {@link holderExpiry} — an active holder
+ * is never dropped here), drop waiters that stopped polling, and prune stale
+ * evicted records.
+ */
 function reapExpired(): void {
-  if (holder && now() >= holder.expiresAt) evictHolder("expired");
+  if (holder) {
+    const why = holderExpiry(holder).verdict;
+    if (why) evictHolder(why);
+  }
+  // A waiter that is gone, or that stopped re-calling pie_start, must not keep its
+  // slot: claims are strictly front-of-queue, so one silent waiter blocks the rest.
+  let dropped = false;
+  for (let i = queue.length - 1; i >= 0; i--) {
+    const w = queue[i]!;
+    const silent = now() - w.lastPolledAt > config.pieWaiterIdleMs;
+    if (silent || sessionLiveness(w.sessionId).state === "gone") {
+      log.warn(
+        `PIE queue slot dropped for session ${short(w.sessionId)} (${w.label}): ` +
+          (silent ? "stopped polling" : "session gone"),
+      );
+      queue.splice(i, 1);
+      dropped = true;
+    }
+  }
+  if (dropped) notify();
   // Bound the evicted map: forget records older than one TTL window.
   const cutoff = now() - config.pieLeaseTtlMs;
   for (const [sid, rec] of evicted) if (rec.at < cutoff) evicted.delete(sid);
@@ -184,9 +305,16 @@ function enqueue(sessionId: string, label: string): void {
   const existing = queue.find((w) => w.sessionId === sessionId);
   if (existing) {
     existing.label = label;
+    existing.lastPolledAt = now();
     return;
   }
-  queue.push({ sessionId, label, enqueuedAt: now() });
+  queue.push({ sessionId, label, enqueuedAt: now(), lastPolledAt: now() });
+}
+
+/** Record that a queued session is still actively waiting (its long-poll is live). */
+function markPolling(sessionId: string): void {
+  const w = queue.find((x) => x.sessionId === sessionId);
+  if (w) w.lastPolledAt = now();
 }
 
 /** Claim the lease for `sessionId` iff it is free and the caller is at the front. */
@@ -196,11 +324,14 @@ function tryClaim(sessionId: string, label: string): boolean {
   if (queue.length > 0 && queue[0]!.sessionId !== sessionId) return false;
   removeFromQueue(sessionId);
   evicted.delete(sessionId);
+  // Whoever lost the lease earlier no longer owns the editor's PIE: the new holder
+  // stops any stale session and starts its own.
+  for (const rec of evicted.values()) rec.superseded = true;
   holder = {
     sessionId,
     label,
     acquiredAt: now(),
-    expiresAt: now() + config.pieLeaseTtlMs,
+    affirmedAt: now(),
   };
   notify();
   return true;
@@ -234,7 +365,7 @@ const short = (sid: string) => sid.slice(0, 8);
  * Acquire the PIE lease for `sessionId`, long-polling up to `capMs`.
  *
  *   - free / caller at front  → `acquired` (fresh: true) — handler starts PIE.
- *   - caller already holds it  → `already_held` (fresh: false) — refreshes TTL.
+ *   - caller already holds it  → `already_held` (fresh: false) — counts as activity.
  *   - held by another, cap hit → `waiting` — caller re-calls to keep its slot.
  *   - request aborted/closed   → `aborted` — slot removed.
  */
@@ -244,11 +375,12 @@ export async function acquire(
   signal: AbortSignal | undefined,
   capMs: number,
 ): Promise<AcquireResult> {
+  touchSession(sessionId); // asking for the lease is itself proof of life
   reapExpired();
 
-  // Already the holder: re-affirm and bump the TTL (a no-op re-call).
+  // Already the holder: re-affirm (a no-op re-call; like any request, it is activity).
   if (holder?.sessionId === sessionId) {
-    holder.expiresAt = now() + config.pieLeaseTtlMs;
+    holder.affirmedAt = now();
     holder.label = label;
     return result("already_held", false);
   }
@@ -267,6 +399,10 @@ export async function acquire(
       notify();
       return result("aborted", false);
     }
+    // Still here and waiting: keep this slot (and this session) fresh while the
+    // long-poll runs, so reapExpired() only ever drops a waiter that went silent.
+    markPolling(sessionId);
+    touchSession(sessionId);
     if (tryClaim(sessionId, label)) return result("acquired", true);
 
     const remaining = deadline - now();
@@ -289,33 +425,97 @@ export async function acquire(
 /**
  * Release the lease held by `sessionId` and promote the next waiter.
  *   - `released`   — caller was the holder (handler stops PIE).
- *   - `evicted`    — caller's lease had already expired and was reassigned; it
- *                    must NOT stop the new holder's PIE.
+ *   - `reclaimed`  — caller had lost the lease by going silent (expired /
+ *                    session_idle / session_gone), but NOBODY has taken the lease
+ *                    since and it is free now: the editor's PIE, if any, is still
+ *                    the one the caller started, so the handler stops it — pinned
+ *                    to `pieSessionId`, which the editor refuses if it does not
+ *                    match the running session.
+ *   - `evicted`    — caller lost the lease and another session took it since (or
+ *                    it was force-released); it must NOT stop PIE.
  *   - `not_holder` — caller never held the lease.
  */
 export function release(sessionId: string): ReleaseResult {
+  // The caller is asking about its own lease — that is activity, and it must be
+  // counted BEFORE the reap so a holder is never expired by its own pie_stop.
+  touchSession(sessionId);
   reapExpired();
   if (holder?.sessionId === sessionId) {
     log.info(`PIE lease released by session ${short(sessionId)}`);
+    const pieSessionId = holder.pieSessionId;
     holder = null;
     notify();
-    return { outcome: "released", holder: publicHolder() };
+    return { outcome: "released", holder: publicHolder(), pieSessionId };
   }
   const evictRec = evicted.get(sessionId);
   if (evictRec) {
     evicted.delete(sessionId);
-    return { outcome: "evicted", holder: publicHolder(), reason: evictRec.reason };
+    // Only a lease lost to SILENCE qualifies: with pie_ended / pie_failed_start /
+    // editor_down the session it started is known to be gone, and force_released
+    // was somebody's explicit decision.
+    const lapsed =
+      evictRec.reason === "expired" ||
+      evictRec.reason === "session_idle" ||
+      evictRec.reason === "session_gone";
+    const stillTheirs = !holder && !evictRec.superseded && lapsed;
+    if (stillTheirs) {
+      log.info(
+        `PIE stop honoured for session ${short(sessionId)} after its lease lapsed ` +
+          `(${evictRec.reason}); nobody had taken the lease since`,
+      );
+    }
+    return {
+      outcome: stillTheirs ? "reclaimed" : "evicted",
+      holder: publicHolder(),
+      reason: evictRec.reason,
+      pieSessionId: evictRec.pieSessionId,
+    };
   }
   return { outcome: "not_holder", holder: publicHolder() };
+}
+
+export interface ForceReleaseResult {
+  /** True when a lease was actually taken away from someone. */
+  released: boolean;
+  /** Who held it at the moment of the call (null = it was already free). */
+  previous: PublicHolder | null;
+}
+
+/**
+ * Take the lease away from whoever holds it, regardless of who is asking — the
+ * explicit override behind `pie_lease_release force:true`. The evicted holder is
+ * recorded as `force_released`, so if it is in fact still alive its next
+ * `pie_stop` is told it lost the lease and does NOT stop the next holder's PIE.
+ * Never touches the editor: stopping the orphaned PIE is the caller's decision.
+ */
+export function forceRelease(bySessionId: string): ForceReleaseResult {
+  reapExpired();
+  const previous = publicHolder();
+  if (!holder) return { released: false, previous: null };
+  log.warn(
+    `PIE lease force-released by session ${short(bySessionId)} ` +
+      `(was held by ${short(holder.sessionId)} — ${holder.label})`,
+  );
+  if (holder.sessionId === bySessionId) {
+    holder = null; // releasing your own lease is an ordinary release
+    notify();
+  } else {
+    evictHolder("force_released");
+  }
+  return { released: true, previous };
 }
 
 /**
  * The handler confirms it has issued `pie_start` for the current holder (after any
  * stale-PIE takeover). Starts the liveness clock — before this, an observed PIE
- * state belongs to the takeover/startup churn, not this holder.
+ * state belongs to the takeover/startup churn, not this holder. `pieSessionId` is
+ * the editor's id for the session just started (when it reported one): a late
+ * stop by this holder is pinned to it.
  */
-export function markStarted(sessionId: string): void {
-  if (holder?.sessionId === sessionId) holder.startedAt ??= now();
+export function markStarted(sessionId: string, pieSessionId?: string): void {
+  if (holder?.sessionId !== sessionId) return;
+  holder.startedAt ??= now();
+  if (pieSessionId) holder.pieSessionId = pieSessionId;
 }
 
 /** Is the lease currently held? (Drives whether the reconciler needs to poll.) */
@@ -330,8 +530,8 @@ export function isLeaseHeld(): boolean {
  *   - confirmed running, then stopped  → `pie_ended` (crash / manual stop)
  *   - never came up within startup grace → `pie_failed_start`
  *   - editor unreachable past down grace → `editor_down`
- * A holder that is genuinely still running keeps the lease (TTL remains the
- * backstop for a truly-stuck-but-live session).
+ * A holder that is genuinely still running keeps the lease for as long as its
+ * session stays active (silence is the only other way to lose it).
  */
 export function noteLiveness(state: LivenessState): {
   released: boolean;
@@ -410,16 +610,21 @@ export function snapshot(sessionId?: string): LeaseSnapshot {
 
 // ── test hooks (not used in production) ─────────────────────────────────────
 export const __test = {
+  // The lease and session liveness share one notion of time: a test that
+  // fast-forwards the lease clock fast-forwards the heartbeat with it.
   setClock(fn: () => number) {
     clock = fn;
+    livenessTest.setClock(fn);
   },
   resetClock() {
     clock = () => Date.now();
+    livenessTest.resetClock();
   },
   reset() {
     holder = null;
     queue.length = 0;
     evicted.clear();
     wakeups.clear();
+    livenessTest.reset();
   },
 };

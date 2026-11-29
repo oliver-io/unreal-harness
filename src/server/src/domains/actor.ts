@@ -8,7 +8,7 @@
 
 import { z } from "zod";
 import type { ToolDef } from "../registry/types.ts";
-import { bridgeTool, defineTool } from "./_shared.ts";
+import { bridgeTool, defineTool, pluginTooOld, PLUGIN_PROTOCOL } from "./_shared.ts";
 import { Vec3, Rotator, dryRun } from "./_schemas.ts";
 
 const actorGetInLevel = bridgeTool({
@@ -19,15 +19,30 @@ const actorGetInLevel = bridgeTool({
   annotations: { readOnlyHint: true, idempotentHint: true },
 });
 
-const actorSpawn = bridgeTool({
+const actorSpawn = defineTool({
   name: "actor_spawn",
   domain: "actor",
   description:
     "Spawn one actor at a transform. class_path: native (/Script/Engine.PointLight), " +
     "asset (/Game/.../BP_Foo — _C appended), or short name. No auto-possess. " +
-    "Supports dry_run.",
+    "Supports dry_run. world selects WHERE: 'editor' (default) = the level open in the " +
+    "editor, even while PIE is running — the running game never sees that actor, and the " +
+    "result then carries a note saying so; 'pie' = the running game world (requires PIE; " +
+    "not_in_pie otherwise). With 'pie' the actor goes into the AUTHORITATIVE world — the " +
+    "standalone / listen-server / dedicated-server PIE world — and reaches PIE clients only " +
+    "if its class replicates (result.net_mode, result.replicates); a PIE session whose " +
+    "server runs as a separate process has no authoritative world here and is refused. A " +
+    "PIE-world actor is destroyed when PIE ends. The result always names world, world_type " +
+    "('editor'|'pie') and pie_running.",
   input: z.object({
     class_path: z.string().min(1).describe("UClass path — required."),
+    world: z
+      .enum(["editor", "pie"])
+      .optional()
+      .describe(
+        "'editor' (default): the editor's level, even during PIE. 'pie': the running game " +
+          "world (authoritative/server world when PIE is networked).",
+      ),
     location: Vec3.optional().describe('{"x","y","z"} — default origin.'),
     rotation: Rotator.optional().describe('{"pitch","yaw","roll"} — default zero.'),
     scale: Vec3.optional().describe('{"x","y","z"} — default (1,1,1).'),
@@ -37,8 +52,12 @@ const actorSpawn = bridgeTool({
     dry_run: dryRun,
   }),
   annotations: { destructiveHint: false },
+  // Still one bridge command; the custom handler only adds the plugin-level check.
+  command: "actor_spawn",
   // Wire param key is `class`, and unset optionals are omitted (matches Python).
-  params: (a) => {
+  // `world` is forwarded only when the caller passed it, so the plugin can tell
+  // "defaulted to the editor world" from "asked for the editor world".
+  handler: async (a, ctx) => {
     const p: Record<string, unknown> = { class: a.class_path, dry_run: a.dry_run };
     if (a.location !== undefined) p.location = a.location;
     if (a.rotation !== undefined) p.rotation = a.rotation;
@@ -46,7 +65,13 @@ const actorSpawn = bridgeTool({
     if (a.name) p.name = a.name;
     if (a.tags !== undefined) p.tags = a.tags;
     if (a.folder_path) p.folder_path = a.folder_path;
-    return p;
+    if (a.world !== undefined) p.world = a.world;
+    if (a.world === "pie") {
+      // An older plugin ignores `world` and would spawn into the editor world.
+      const tooOld = await pluginTooOld(ctx.conn, PLUGIN_PROTOCOL.spawnWorld, "actor_spawn world:'pie'");
+      if (tooOld) return tooOld;
+    }
+    return ctx.conn.sendCommand("actor_spawn", p);
   },
 });
 

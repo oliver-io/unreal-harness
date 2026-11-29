@@ -15,11 +15,30 @@ import { log } from "../log.ts";
 const PROBE_INTERVAL_MS = 5_000;
 const PROBE_TIMEOUT_MS = 2_000;
 const PROBE_GRACE_MS = 15_000;
+/** Consecutive "busy" probes (connected, no reply) before one warning is logged. */
+const BUSY_WARN_STREAK = 9;
 
 let shuttingDown = false;
 let cleanup: (() => void) | undefined;
 
 export type EnginePhase = "down" | "initializing" | "interactive";
+
+/**
+ * The editor process is alive but cannot serve commands right now.
+ *   modal_dialog — the plugin reports an engine modal dialog parking the game
+ *                  thread (`mcp_status.modal_dialog`); `editor_modal_dismiss` closes it.
+ *   unresponsive — the bridge accepts TCP connections (or its process is provably
+ *                  alive) but does not answer: a long-running command, a hang, or a
+ *                  plugin too old to report the dialog blocking it.
+ */
+export interface EditorBlocked {
+  reason: "modal_dialog" | "unresponsive";
+  /** Epoch ms since when the editor has been in this state. */
+  since: number;
+  title?: string;
+  text?: string;
+  buttons?: string[];
+}
 
 /** The watchdog's latest view of the editor bridge (see getLastEditorStatus). */
 export interface EditorStatusSnapshot {
@@ -28,6 +47,12 @@ export interface EditorStatusSnapshot {
   status: Record<string, unknown> | null;
   /** Epoch ms when the probe that produced this snapshot completed. */
   probedAt: number;
+  /**
+   * Set when the editor is alive-but-blocked — the state that used to be reported
+   * as `phase:"down"` once the bridge's 5-slot listen backlog filled with
+   * unanswered probes. Absent/null = not blocked.
+   */
+  blocked?: EditorBlocked | null;
 }
 
 let lastEditorStatus: EditorStatusSnapshot | null = null;
@@ -41,16 +66,28 @@ export function getLastEditorStatus(): EditorStatusSnapshot | null {
   return lastEditorStatus;
 }
 
-/** Probe the bridge: phase "down" | "initializing" | "interactive" + raw mcp_status result. */
+/**
+ * Probe outcome. "busy" is internal to the watchdog: the TCP connect SUCCEEDED
+ * but no reply arrived within PROBE_TIMEOUT_MS. The editor's bridge serves one
+ * connection at a time on a single thread, so while it is executing a command
+ * that takes longer than the probe timeout (a multi-megabyte read, an import, a
+ * compile) every other connection — this probe included — waits in the listen
+ * backlog. That is a busy editor, not a missing one; reporting it as "down"
+ * made the log flap "unreachable" under sustained load while calls succeeded.
+ */
+type ProbePhase = EnginePhase | "busy";
+
+/** Probe the bridge: phase "down" | "initializing" | "interactive" | "busy" + raw mcp_status result. */
 async function probeEngineState(): Promise<{
-  phase: EnginePhase;
+  phase: ProbePhase;
   status: Record<string, unknown> | null;
 }> {
   let socket: Awaited<ReturnType<typeof Bun.connect>> | undefined;
   return new Promise((resolve) => {
     let settled = false;
+    let connected = false;
     const chunks: Uint8Array[] = [];
-    const finish = (phase: EnginePhase, status: Record<string, unknown> | null = null) => {
+    const finish = (phase: ProbePhase, status: Record<string, unknown> | null = null) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -61,13 +98,17 @@ async function probeEngineState(): Promise<{
       }
       resolve({ phase, status });
     };
-    const timer = setTimeout(() => finish(chunks.length ? "initializing" : "down"), PROBE_TIMEOUT_MS);
+    const timer = setTimeout(
+      () => finish(chunks.length ? "initializing" : connected ? "busy" : "down"),
+      PROBE_TIMEOUT_MS,
+    );
 
     Bun.connect({
       hostname: config.bridgeHost,
       port: config.bridgePort,
       socket: {
         open(s) {
+          connected = true;
           s.write(JSON.stringify({ type: "mcp_status", params: {} }));
         },
         data(_s, data) {
@@ -95,12 +136,112 @@ async function probeEngineState(): Promise<{
   });
 }
 
+function defaultPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0); // signal 0 only probes existence/permission
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code === "EPERM";
+  }
+}
+
+/** The editor process id the plugin last reported, if any. */
+function pidOf(snapshot: EditorStatusSnapshot | null): number | undefined {
+  const pid = snapshot?.status?.pid;
+  return typeof pid === "number" && pid > 0 ? pid : undefined;
+}
+
+function modalBlockOf(status: Record<string, unknown> | null, now: number): EditorBlocked | null {
+  const modal = status?.modal_dialog;
+  if (typeof modal !== "object" || modal === null || Array.isArray(modal)) return null;
+  const m = modal as Record<string, unknown>;
+  if (m.active !== true) return null;
+  const blockedFor = typeof m.blocked_for_ms === "number" ? m.blocked_for_ms : 0;
+  const out: EditorBlocked = { reason: "modal_dialog", since: now - blockedFor };
+  if (typeof m.title === "string") out.title = m.title;
+  if (typeof m.text === "string") out.text = m.text;
+  if (Array.isArray(m.buttons)) out.buttons = m.buttons.filter((b): b is string => typeof b === "string");
+  return out;
+}
+
+/**
+ * Fold one probe result into the snapshot `/status` serves. Pure.
+ *
+ * The distinction this draws is "alive but blocked" vs "down":
+ *   - an ANSWERED probe is the truth; a reported modal dialog marks it blocked;
+ *   - a probe that CONNECTED but got no answer ("busy") means the process is
+ *     alive — the previous phase is kept and the snapshot is marked unresponsive;
+ *   - a REFUSED probe is only "down" if the editor process is not provably alive.
+ *     The bridge's listen backlog holds 5 connections, so a blocked editor starts
+ *     refusing after a few unanswered probes; when the plugin has told us its pid
+ *     and that process still exists, the editor is blocked, not gone.
+ */
+export function classifyProbe(
+  prev: EditorStatusSnapshot | null,
+  probe: { phase: ProbePhase; status: Record<string, unknown> | null },
+  now: number,
+  pidAlive: (pid: number) => boolean = defaultPidAlive,
+): EditorStatusSnapshot {
+  const keepAsUnresponsive = (): EditorStatusSnapshot => ({
+    phase: prev && prev.phase !== "down" ? prev.phase : "initializing",
+    status: prev?.status ?? null,
+    probedAt: now,
+    blocked:
+      prev?.blocked?.reason === "unresponsive" ? prev.blocked : { reason: "unresponsive", since: now },
+  });
+
+  if (probe.phase === "busy") return keepAsUnresponsive();
+  if (probe.phase === "down") {
+    const pid = pidOf(prev);
+    if (pid !== undefined && pidAlive(pid)) return keepAsUnresponsive();
+    return { phase: "down", status: null, probedAt: now, blocked: null };
+  }
+  return {
+    phase: probe.phase,
+    status: probe.status,
+    probedAt: now,
+    blocked: modalBlockOf(probe.status, now),
+  };
+}
+
 async function watchdogLoop(): Promise<void> {
   await sleep(PROBE_GRACE_MS);
   let last: string | undefined;
+  let busyStreak = 0;
+  let lastBlocked: string | undefined;
   while (!shuttingDown) {
-    const { phase, status } = await probeEngineState();
-    lastEditorStatus = { phase, status, probedAt: Date.now() };
+    const probe = await probeEngineState();
+    const phase = probe.phase;
+    const snapshot = classifyProbe(lastEditorStatus, probe, Date.now());
+    lastEditorStatus = snapshot;
+
+    const blockedNow = snapshot.blocked?.reason;
+    if (blockedNow === "modal_dialog" && lastBlocked !== "modal_dialog") {
+      log.warn(
+        `editor is blocked by a modal dialog: "${snapshot.blocked?.title ?? ""}" — tool calls fail ` +
+          "with engine_modal_dialog until it is closed (editor_modal_dismiss)",
+      );
+    } else if (!blockedNow && lastBlocked === "modal_dialog") {
+      log.info("editor modal dialog closed");
+    }
+    lastBlocked = blockedNow;
+
+    if (blockedNow === "unresponsive") {
+      // Alive but unanswered: the bridge thread is occupied by a command (or the
+      // editor is hung). The snapshot keeps its phase and is marked blocked; say
+      // so once if it persists, since a hung editor looks the same from here.
+      busyStreak += 1;
+      if (busyStreak === BUSY_WARN_STREAK) {
+        log.warn(
+          `engine bridge is alive but has not answered mcp_status for ~` +
+            `${Math.round((BUSY_WARN_STREAK * (PROBE_INTERVAL_MS + PROBE_TIMEOUT_MS)) / 1000)}s — ` +
+            "a long-running command, or a hung editor",
+        );
+      }
+      await sleep(PROBE_INTERVAL_MS);
+      continue;
+    }
+    busyStreak = 0;
     if (phase !== last) {
       if (phase === "down") log.warn("engine bridge unreachable — tool calls will fail until the editor is back");
       else if (phase === "initializing") log.info("editor initializing — real tool calls PEND at the boot gate");

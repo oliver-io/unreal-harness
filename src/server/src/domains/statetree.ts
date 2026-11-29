@@ -10,7 +10,7 @@
 
 import { z } from "zod";
 import type { ToolDef } from "../registry/types.ts";
-import { bridgeTool } from "./_shared.ts";
+import { bridgeTool, defineTool, pluginTooOld, PLUGIN_PROTOCOL } from "./_shared.ts";
 import { dryRun } from "./_schemas.ts";
 
 // ── Lifecycle / discovery (statetree_* wire commands) ──────────────────────
@@ -383,16 +383,7 @@ const statetreeNodeGetProperties = bridgeTool({
 
 // ── Transitions (st_* wire commands) ───────────────────────────────────────
 
-const statetreeTransitionAdd = bridgeTool({
-  name: "statetree_transition_add",
-  domain: "statetree",
-  command: "st_add_transition",
-  description:
-    "Add a transition to a state. trigger: OnStateCompleted/OnStateSucceeded/" +
-    "OnStateFailed/OnTick/OnEvent. target: state name/GUID or keyword (Succeeded, " +
-    "Failed, NextSelectableState, None). priority: Low/Normal/Medium/High/Critical. " +
-    "event_tag (registered gameplay tag) only applies when trigger is OnEvent. Supports dry_run.",
-  input: z.object({
+const statetreeTransitionAddInput = z.object({
     asset_path: z.string().min(1).describe("StateTree asset path."),
     state: z.string().min(1).describe("Owning state name or GUID."),
     trigger: z
@@ -413,10 +404,34 @@ const statetreeTransitionAdd = bridgeTool({
       .array(z.record(z.string(), z.unknown()))
       .optional()
       .describe("Inline conditions: [{type, operand, indent, properties}]."),
+    index: z
+      .number()
+      .int()
+      .min(0)
+      .optional()
+      .describe(
+        "0-based position of the new transition in the state's transition array (0 = first). " +
+          "Omit to append. Out of range (greater than the current count) is refused with out_of_range.",
+      ),
     dry_run: dryRun,
-  }),
+});
+
+const statetreeTransitionAdd = defineTool<typeof statetreeTransitionAddInput>({
+  name: "statetree_transition_add",
+  domain: "statetree",
+  command: "st_add_transition",
+  description:
+    "Add a transition to a state. trigger: OnStateCompleted/OnStateSucceeded/" +
+    "OnStateFailed/OnTick/OnEvent. target: state name/GUID or keyword (Succeeded, " +
+    "Failed, NextSelectableState, None). priority: Low/Normal/Medium/High/Critical. " +
+    "event_tag (registered gameplay tag) only applies when trigger is OnEvent. " +
+    "index places it at a position in the state's transition array (default: appended) — " +
+    "array order is the order transitions of EQUAL priority are evaluated in, so use it " +
+    "(or statetree_transition_move) to make a transition 'first' instead of raising its " +
+    "priority. Returns transition_id, index, transition_count. Supports dry_run.",
+  input: statetreeTransitionAddInput,
   annotations: { blockedDuringPie: true },
-  params: (a) => {
+  handler: async (a, ctx) => {
     const p: Record<string, unknown> = {
       asset_path: a.asset_path,
       state: a.state,
@@ -429,8 +444,43 @@ const statetreeTransitionAdd = bridgeTool({
     if (a.delay) p.delay = a.delay;
     if (a.delay_variance) p.delay_variance = a.delay_variance;
     if (a.conditions && a.conditions.length) p.conditions = a.conditions;
-    return p;
+    if (a.index !== undefined) {
+      // An older plugin ignores `index` and appends — refuse rather than misplace.
+      const tooOld = await pluginTooOld(
+        ctx.conn,
+        PLUGIN_PROTOCOL.transitionOrder,
+        "statetree_transition_add index",
+      );
+      if (tooOld) return tooOld;
+      p.index = a.index;
+    }
+    return ctx.conn.sendCommand("st_add_transition", p);
   },
+});
+
+const statetreeTransitionMove = bridgeTool({
+  name: "statetree_transition_move",
+  domain: "statetree",
+  command: "st_move_transition",
+  description:
+    "Reorder a transition within its owning state: move it to a 0-based index in that " +
+    "state's transition array (0 = first). Array order is the order transitions of equal " +
+    "priority are evaluated in and the order statetree_read lists them (each transition " +
+    "reports its index). The transition keeps its id, conditions and bindings. Returns " +
+    "from_index, index, moved and transition_order (the state's transition ids after the " +
+    "move). dry_run previews {transitions_moved:[{transition_id, state_name, from_index, " +
+    "to_index}]}. To reorder child STATES use statetree_state_move (its insert_index parameter).",
+  input: z.object({
+    asset_path: z.string().min(1).describe("StateTree asset path."),
+    transition_id: z.string().min(1).describe("Transition GUID (from statetree_read)."),
+    index: z
+      .number()
+      .int()
+      .min(0)
+      .describe("0-based position the transition ends up at within its state's transitions."),
+    dry_run: dryRun,
+  }),
+  annotations: { idempotentHint: true, blockedDuringPie: true },
 });
 
 const statetreeTransitionRemove = bridgeTool({
@@ -563,6 +613,7 @@ export const statetreeTools: ToolDef[] = [
   statetreeNodeSetProperty,
   statetreeNodeGetProperties,
   statetreeTransitionAdd,
+  statetreeTransitionMove,
   statetreeTransitionRemove,
   statetreeTransitionSetProperties,
   statetreeBindingAdd,

@@ -17,6 +17,7 @@ import {
   onSessionClosed,
   __test,
 } from "../src/pie/lease.ts";
+import { streamOpened } from "../src/session/liveness.ts";
 
 let t = 1_000_000;
 const fresh = new AbortController().signal; // never aborts
@@ -50,14 +51,16 @@ describe("pie lease", () => {
     expect(snapshot("B").your_position).toBe(1);
   });
 
-  test("re-acquire by the holder is a no-op that refreshes the TTL", async () => {
+  test("re-acquire by the holder is a no-op that counts as activity", async () => {
+    streamOpened("A"); // an open event stream → the silence limit is the TTL
     await acquire("A", "agentA", fresh, 0);
     t += TTL / 2;
     const r = await acquire("A", "agentA", fresh, 0);
     expect(r.outcome).toBe("already_held");
     expect(r.fresh).toBe(false);
-    // TTL refreshed from the new now().
+    // The lapse point moves with the holder's last activity (now), not with acquisition.
     expect(r.holder?.expires_at).toBe(t + TTL);
+    expect(r.holder?.idle_limit_ms).toBe(TTL);
   });
 
   test("release promotes the next waiter in FIFO order", async () => {
@@ -85,10 +88,10 @@ describe("pie lease", () => {
     expect(snapshot("C").your_position).toBe(2);
   });
 
-  test("a stuck holder is reaped after the TTL and the next agent promoted", async () => {
+  test("a SILENT holder is reaped after the TTL and the next agent promoted", async () => {
     await acquire("A", "agentA", fresh, 0);
     await acquire("B", "agentB", fresh, 0); // B waits
-    t += TTL + 1; // A's lease expires
+    t += TTL + 1; // A made no request at all for the whole TTL
     const rb = await acquire("B", "agentB", fresh, 0);
     expect(rb.outcome).toBe("acquired");
     expect(rb.holder?.session_id).toBe("B");

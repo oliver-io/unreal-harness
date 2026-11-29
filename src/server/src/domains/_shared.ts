@@ -12,6 +12,85 @@
 
 import type { z } from "zod";
 import type { ToolDef, ToolAnnotations } from "../registry/types.ts";
+import type { UnrealConnection } from "../bridge/connection.ts";
+import { envelopeError, isRecord, type Envelope } from "../bridge/envelope.ts";
+import { ErrorCode } from "../bridge/errors.ts";
+
+/**
+ * Editor-plugin protocol levels (`mcp_status` → `result.protocol`; a plugin binary
+ * that predates the field is level 1).
+ *
+ * The server and the plugin are deployed separately: the server restarts in a
+ * second, the plugin only changes when the consuming project rebuilds. A NEW
+ * server parameter sent to an OLD plugin binary is simply ignored by it — the
+ * silent-drop failure mode all over again, one layer down. A tool whose new
+ * parameter changes WHAT HAPPENS (not just what is reported) therefore checks the
+ * plugin level first with {@link pluginTooOld} and refuses instead of degrading.
+ */
+export const PLUGIN_PROTOCOL = {
+  /** asset_save all_dirty/dry_run, asset_fixup_redirectors in-package handling. */
+  strictSaves: 2,
+  /** actor_spawn world:"pie". */
+  spawnWorld: 2,
+  /** pie_send_keystrokes game_only. */
+  gameOnlyKeys: 2,
+  /** pie_start fail_on_blueprint_errors (+ suppressed blueprint-errors dialog). */
+  pieBlueprintErrors: 2,
+  /** editor_python_run session / pre-imported `unreal`. */
+  pythonSessions: 2,
+  /** bp_inspect graph_guid / node_guid (collapsed + macro graphs). */
+  nestedGraphs: 2,
+  /** editor_modal_dismiss + mcp_status modal_dialog. */
+  modalDialogs: 2,
+  /**
+   * pie_stop reports the editor-map record of the session it stopped
+   * (editor_map_record) — what pie_stop restore_editor_map relies on. A level-2
+   * binary keeps one process-wide value that can belong to an earlier session.
+   */
+  pieMapRecord: 3,
+  /** statetree_transition_add index + statetree_transition_move. */
+  transitionOrder: 3,
+} as const;
+
+/**
+ * The connected plugin's protocol level, or null when the editor cannot be asked
+ * (unreachable). One `mcp_status` round-trip.
+ */
+export async function pluginProtocolLevel(conn: UnrealConnection): Promise<number | null> {
+  const status = await conn.sendCommand("mcp_status", {});
+  if (status.status !== "success") return null;
+  return isRecord(status.result) && typeof status.result.protocol === "number"
+    ? status.result.protocol
+    : 1;
+}
+
+/**
+ * Null when the connected editor plugin is at least `min`; otherwise the
+ * `feature_disabled` error to return. Costs one `mcp_status` round-trip (answered
+ * on the bridge's network thread — no game-thread work), so call it only on the
+ * code path that actually uses the new parameter.
+ */
+export async function pluginTooOld(
+  conn: UnrealConnection,
+  min: number,
+  what: string,
+): Promise<Envelope | null> {
+  const status = await conn.sendCommand("mcp_status", {});
+  if (status.status !== "success") return null; // unreachable editor: let the real call report it
+  const level = isRecord(status.result) && typeof status.result.protocol === "number" ? status.result.protocol : 1;
+  if (level >= min) return null;
+  return envelopeError(
+    `${what} needs a newer editor plugin than the one loaded (plugin protocol ${level}, needs ${min}). ` +
+      "Nothing was sent to the editor.",
+    {
+      code: ErrorCode.FEATURE_DISABLED,
+      hint:
+        "The MCP server was updated but the editor is still running an older UnrealMCP plugin " +
+        "binary, which would silently ignore this parameter. Rebuild the plugin and relaunch " +
+        "the editor, or call the tool without the new parameter.",
+    },
+  );
+}
 
 export interface BridgeToolSpec<S extends z.ZodObject<z.ZodRawShape>> {
   name: string;
@@ -37,6 +116,10 @@ export function bridgeTool<S extends z.ZodObject<z.ZodRawShape>>(
   spec: BridgeToolSpec<S>,
 ): ToolDef {
   const command = spec.command ?? spec.name;
+  // Transport retry-on-drop is opt-in per tool, from the EXPLICIT annotations:
+  // a tool declared both read-only and idempotent can be re-sent safely.
+  const idempotent =
+    spec.annotations?.readOnlyHint === true && spec.annotations?.idempotentHint === true;
   const def: ToolDef<S> = {
     name: spec.name,
     domain: spec.domain,
@@ -48,6 +131,7 @@ export function bridgeTool<S extends z.ZodObject<z.ZodRawShape>>(
       ctx.conn.sendCommand(
         command,
         spec.params ? spec.params(args) : (args as Record<string, unknown>),
+        { idempotent },
       ),
   };
   return def as unknown as ToolDef;

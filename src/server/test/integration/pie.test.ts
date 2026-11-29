@@ -179,13 +179,18 @@ editorSuite("pie", (ctx) => {
       actions: [{ key: "W", event_type: "released" }],
     });
 
+    // coordinate_space "screen" (absolute desktop pixels) needs no laid-out game
+    // viewport, so this smoke check also holds on a headless editor. The default
+    // "viewport" space is covered by the live checklist in docs/BUGS.md GAP-076.
     const moved = await ctx.mcp.expect("pie_send_mouse", {
       x: 100.0,
       y: 100.0,
       event_type: "move",
       button: "left",
+      coordinate_space: "screen",
     });
     expect(moved.event_type).toEqual("move");
+    expect(moved.coordinate_space).toEqual("screen");
     await assertReady(ctx.mcp);
 
     // stop_pie validates the session id, then ends the session asynchronously.

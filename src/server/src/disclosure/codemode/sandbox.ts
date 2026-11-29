@@ -7,7 +7,7 @@
 
 import type { ToolRegistry } from "../../registry/index.ts";
 import type { ToolContext } from "../../registry/types.ts";
-import { applyAliases } from "../../registry/aliases.ts";
+import { validateToolArgs } from "../../registry/validate.ts";
 
 export interface CodeRunResult {
   logs: string[];
@@ -69,17 +69,13 @@ async function dispatch(
   if (!def || def.domain === "catalog" || def.domain === "code") {
     return { error: `Unknown or non-callable tool: ${name}` };
   }
-  const parsed = def.input.safeParse(params ?? {});
-  if (!parsed.success) {
-    return { error: `Invalid params for ${name}: ${parsed.error.message}` };
+  // Same strict gate as a direct call (unknown parameter → rejected, not stripped).
+  const checked = validateToolArgs(def, params);
+  if (!checked.ok) {
+    return { error: checked.error.error ?? `Invalid params for ${name}` };
   }
   try {
-    return {
-      value: await def.handler(
-        applyAliases(parsed.data as Record<string, unknown>, def.aliases),
-        ctx,
-      ),
-    };
+    return { value: await def.handler(checked.args as never, ctx) };
   } catch (err) {
     return { error: err instanceof Error ? err.message : String(err) };
   }

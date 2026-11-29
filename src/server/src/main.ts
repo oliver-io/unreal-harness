@@ -15,6 +15,7 @@ import { buildRegistry } from "./register.ts";
 import { buildServer } from "./server.ts";
 import { startLifecycleGuards } from "./bridge/lifecycle.ts";
 import { onSessionClosed } from "./pie/lease.ts";
+import { forgetSession, streamClosed, streamOpened, touchSession } from "./session/liveness.ts";
 import { startPieReconciler } from "./pie/reconciler.ts";
 import { handleBuildHttp } from "./build/http.ts";
 import { handleControlHttp } from "./control/http.ts";
@@ -34,6 +35,10 @@ async function handleMcp(req: IncomingMessage, res: ServerResponse): Promise<voi
   const sessionId = req.headers["mcp-session-id"];
   const id = Array.isArray(sessionId) ? sessionId[0] : sessionId;
 
+  // Any request for a live session is proof its client is alive (the PIE lease's
+  // heartbeat — see session/liveness.ts).
+  if (id && transports.has(id)) touchSession(id);
+
   if (req.method === "POST") {
     const body = await readJson(req);
     let transport = id ? transports.get(id) : undefined;
@@ -43,6 +48,7 @@ async function handleMcp(req: IncomingMessage, res: ServerResponse): Promise<voi
         sessionIdGenerator: () => randomUUID(),
         onsessioninitialized: (sid) => {
           transports.set(sid, transport!);
+          touchSession(sid);
         },
       });
       transport.onclose = () => {
@@ -52,6 +58,7 @@ async function handleMcp(req: IncomingMessage, res: ServerResponse): Promise<voi
           // A disconnected agent must not wedge the PIE lease: release its lease
           // / drop its queue slot. A reconnect is a new session → back of line.
           onSessionClosed(sid);
+          forgetSession(sid);
         }
       };
       await buildServer(registry).connect(transport);
@@ -73,6 +80,13 @@ async function handleMcp(req: IncomingMessage, res: ServerResponse): Promise<voi
 
   // GET (SSE stream) / DELETE (session teardown) route to the live transport.
   if ((req.method === "GET" || req.method === "DELETE") && id && transports.has(id)) {
+    if (req.method === "GET") {
+      // The long-lived event stream. Its socket closes when the client process
+      // dies — the one signal a killed client (which never sends DELETE) leaves.
+      // The lease reads it to reclaim a dead holder's PIE lease promptly.
+      streamOpened(id);
+      res.once("close", () => streamClosed(id));
+    }
     await transports.get(id)!.handleRequest(req, res);
     return;
   }

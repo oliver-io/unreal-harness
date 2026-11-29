@@ -15,7 +15,7 @@
 import { z } from "zod";
 import type { ToolDef } from "../registry/types.ts";
 import type { ToolRegistry } from "../registry/index.ts";
-import { applyAliases } from "../registry/aliases.ts";
+import { validateToolArgs } from "../registry/validate.ts";
 import { defineTool } from "../domains/_shared.ts";
 import { envelopeError } from "../bridge/envelope.ts";
 import { isPieBlocked, isDryRunUnsupported } from "../bridge/gates.ts";
@@ -104,10 +104,14 @@ export function metaTools(registry: ToolRegistry): ToolDef[] {
     domain: "catalog",
     description:
       "Invoke any Unreal tool by name with a params object. Equivalent to calling " +
-      "the tool directly — same validation, same {status,result,error} envelope. " +
+      "the tool directly — same STRICT validation (a parameter the tool does not " +
+      "declare is an invalid_params error naming the closest valid key; nothing is " +
+      "dispatched), same {status,result,error} envelope. " +
       "Lets you use the full toolset without loading every schema up front.",
     input: z.object({
       name: z.string().describe("Tool name (from catalog_search)."),
+      // Declared open-ended on purpose: this is the target tool's argument object,
+      // validated strictly against THAT tool's schema in the handler.
       params: z.record(z.unknown()).default({}).describe("Arguments object for the tool."),
     }),
     // Conservative: catalog_call can reach mutating tools, so not read-only.
@@ -119,17 +123,11 @@ export function metaTools(registry: ToolRegistry): ToolDef[] {
           hint: "Use catalog_search to find a valid tool name.",
         });
       }
-      const parsed = def.input.safeParse(a.params ?? {});
-      if (!parsed.success) {
-        return envelopeError(`Invalid params for ${a.name}: ${parsed.error.message}`, {
-          code: "invalid_argument",
-          hint: "Call catalog_describe to see the required schema.",
-        });
-      }
-      return def.handler(
-        applyAliases(parsed.data as Record<string, unknown>, def.aliases),
-        ctx,
-      );
+      // Same strict gate as a direct call: an unknown parameter, wrong type or
+      // missing required one is an invalid_params error and nothing is dispatched.
+      const checked = validateToolArgs(def, a.params);
+      if (!checked.ok) return checked.error;
+      return def.handler(checked.args as never, ctx);
     },
   });
 

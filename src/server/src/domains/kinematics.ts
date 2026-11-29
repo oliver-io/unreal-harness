@@ -1,22 +1,33 @@
 /**
- * Domain: kinematics — editor-world skeletal-mesh transform probes and IK solves.
+ * Domain: kinematics — skeletal-mesh transform probes and IK solves.
  *
- * Port of the `kinematics_*` tools in `src/MCP/server.py`. All three operate on
- * the EDITOR world (not PIE) and reuse the game's BoneIK math, so a verified
- * rotation matches what the shipped IK reproduces. None mutate assets, so none
- * are PIE-blocked or dry-run-blocked. See docs/mcp/POSITION_PROBE_TOOLS.md.
+ * All three resolve their target world in C++ (`KinematicsCmd::GetTargetWorld`):
+ * a running PIE world when one exists, otherwise the editor world; every result
+ * reports which in `world_type` ("pie" | "editor"). They reuse the game's BoneIK
+ * math, so a verified rotation matches what the shipped IK reproduces. None
+ * mutate assets, so none are PIE-blocked or dry-run-blocked. See docs/USAGE.md §2.21.
  */
 
 import { z } from "zod";
 import type { ToolDef } from "../registry/types.ts";
 import { bridgeTool } from "./_shared.ts";
 
+/** Shared wording for the world-resolution rule — keep in step with docs/USAGE.md §2.21. */
+const WORLD_RULE =
+  "Targets the running PIE world if Play-In-Editor is active, otherwise the editor world; " +
+  "the result's world_type ('pie'|'editor') says which.";
+
+const ACTOR_DESC =
+  "Actor label / short-name / FName (case-sensitive) in the resolved world — the PIE world " +
+  "while PIE is running (PIE actor names differ from editor-world ones), else the editor world.";
+
 const kinematicsReadTransform = bridgeTool({
   name: "kinematics_read_transform",
   domain: "kinematics",
   description:
-    "Read world + component-relative transforms of bones/sockets on a skeletal mesh in " +
-    "the EDITOR world (not PIE). Returns world_type, top-level component_type " +
+    "Read world + component-relative transforms of bones/sockets on a skeletal mesh. " +
+    WORLD_RULE +
+    " Returns world_type, top-level component_type " +
     "('skeletal'|'static'|'scene'), component_to_world, and transforms[] (world/relative/" +
     "forward_world + component_type per query). For a skeletal actor it also returns " +
     "pose_valid + the skeletal mesh path; for a STATIC-ROOT actor (no skeletal mesh) it falls " +
@@ -28,7 +39,7 @@ const kinematicsReadTransform = bridgeTool({
     "returns exists:false (no body-mesh fallback), so a same-named body bone can no longer " +
     "masquerade as that component's socket.",
   input: z.object({
-    actor: z.string().min(1).describe("Editor-world actor label / short-name / FName."),
+    actor: z.string().min(1).describe(ACTOR_DESC),
     queries: z
       .array(z.record(z.string(), z.unknown()))
       .describe(
@@ -55,10 +66,11 @@ const kinematicsProbe = bridgeTool({
   domain: "kinematics",
   description:
     "Forward kinematic probe: apply candidate bone rotation(s) and report the END-EFFECTOR " +
-    "world-space delta (ΔP + ΔQ), scored against an intended world direction. EDITOR world " +
-    "(not PIE). mode='dryrun' (default, non-mutating) or 'live' (atomic apply-and-restore).",
+    "world-space delta (ΔP + ΔQ), scored against an intended world direction. " +
+    WORLD_RULE +
+    " mode='dryrun' (default, non-mutating) or 'live' (atomic apply-and-restore).",
   input: z.object({
-    actor: z.string().min(1).describe("Editor-world actor name."),
+    actor: z.string().min(1).describe(ACTOR_DESC),
     rotations: z
       .array(z.record(z.string(), z.unknown()))
       .describe(
@@ -120,10 +132,12 @@ const kinematicsSolve = bridgeTool({
   domain: "kinematics",
   description:
     "Inverse solve: find the two-bone-IK rotation that aims a tip along a desired WORLD " +
-    "direction, via the game's BoneIK::SolveTwoBoneIK. EDITOR world (not PIE). Best-effort " +
+    "direction, via the game's BoneIK::SolveTwoBoneIK. " +
+    WORLD_RULE +
+    " Best-effort " +
     "(two-bone IK aims a hand POSITION); verify:true reports the achieved tip direction.",
   input: z.object({
-    actor: z.string().min(1).describe("Editor-world actor name."),
+    actor: z.string().min(1).describe(ACTOR_DESC),
     chain: z
       .record(z.string(), z.string())
       .describe(

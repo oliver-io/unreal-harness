@@ -6,14 +6,24 @@
  * command + exact param dict each helper sends is reproduced here.
  *
  * PIE gating: every `bp_*` mutator is in `IsBlockedDuringPie` (MCPCommonUtils.cpp);
- * read/list/inspect tools are not. `bp_add_node` is additionally in
- * `IsBlockedFromDryRun` (wire `add_blueprint_node`) and so refuses `dry_run`.
+ * read/list/inspect tools are not.
+ *
+ * Dry-run: a mutator either declares `dry_run` in its schema (the C++ handler
+ * implements a preview) or is in `IsBlockedFromDryRun` / `DRY_RUN_UNSUPPORTED`
+ * and refuses it — never neither (`test/dry-run-gate.test.ts`).
+ *
+ * Persistence (USAGE §1.3): most `bp_*` mutators change the Blueprint IN MEMORY
+ * ONLY. The ones that save say so; the rest carry {@link NOT_SAVED}.
  */
 
 import { z } from "zod";
 import type { ToolDef } from "../registry/types.ts";
-import { bridgeTool } from "./_shared.ts";
+import { bridgeTool, defineTool, pluginTooOld, PLUGIN_PROTOCOL } from "./_shared.ts";
 import { dryRun } from "./_schemas.ts";
+
+/** Appended to the description of every bp_* mutator whose handler does not save. */
+const NOT_SAVED =
+  " NOT saved to disk — the change is in memory until bp_compile(save:true) or asset_save.";
 
 // ── Asset lifecycle ─────────────────────────────────────────────────────────
 
@@ -23,7 +33,8 @@ const bpCreateBlueprint = bridgeTool({
   description:
     "Create a Blueprint / AnimBlueprint / AnimLayerInterface / BlueprintInterface asset. " +
     "Factory is chosen from the resolved parent_class. target_skeleton is required when " +
-    "parent derives from UAnimInstance or is UAnimLayerInterface (ignored otherwise).",
+    "parent derives from UAnimInstance or is UAnimLayerInterface (ignored otherwise)." +
+    NOT_SAVED,
   input: z.object({
     name: z
       .string()
@@ -50,11 +61,14 @@ const bpAddComponent = bridgeTool({
   name: "bp_add_component",
   domain: "bp",
   description:
-    "Add a component to a Blueprint. component_type is a component class name; component_name is the " +
-    "new SCS variable name. location/rotation/scale are optional [x,y,z]/[pitch,yaw,roll] arrays. " +
+    "Add a component to an Actor Blueprint (recompiles it). component_type is a concrete component class " +
+    "name or path; component_name is the new SCS variable name. location/rotation/scale are optional " +
+    "[x,y,z]/[pitch,yaw,roll] arrays (omitted = left at the class default / unchanged on update). " +
     "component_properties is a map of property overrides applied to the new component template — " +
     "keys may be dotted paths (e.g. {\"BodyInstance.bNotifyRigidBodyCollision\": true, \"BoxExtent\": {\"X\":50,\"Y\":50,\"Z\":50}}). " +
-    "parent_component nests the new component under an existing one instead of the root. " +
+    "parent_component nests the new (scene) component under an existing one instead of the root — one of " +
+    "this Blueprint's own components, a parent Blueprint's, or a native component of the parent class " +
+    "(by member name, e.g. \"Mesh\"). " +
     "Re-calling with an EXISTING component_name of the SAME class UPDATES that component in place " +
     "(applies component_properties / transform / parent_component) instead of duplicating — the response " +
     "carries updated:true. A same name with a DIFFERENT class is refused (name_collision); remove it first. " +
@@ -62,7 +76,15 @@ const bpAddComponent = bridgeTool({
     "the canonical SkeletalMeshAsset property is Transient and only the engine Setter wires it into the render " +
     "path, so a raw property write registers a null mesh (renders nothing if the mesh is first assigned at " +
     "runtime — GAP-053); skeletal_mesh routes through SetSkeletalMeshAsset so the template registers WITH a mesh. " +
-    "Returns the ACTUAL component_name plus any property_errors.",
+    "Returns the ACTUAL component_name (the engine renames on a collision with a variable/function/inherited " +
+    "component; requested_name is echoed when it differs) plus any property_errors. " +
+    "Refused with unsupported_class — nothing changed — for an orphaned Blueprint (unresolved parent class; " +
+    "see bp_get_parent_class), a non-Actor Blueprint, or an abstract component class. A Blueprint that fails " +
+    "to compile afterwards returns asset_compile_failed with component_applied:true. " +
+    "dry_run:true runs every validation and returns result.diff {components_added|components_updated: " +
+    "[{name, class, parent_component?, parent_origin?}]} without changing anything (component_properties " +
+    "are not validated by a dry run)." +
+    NOT_SAVED,
   input: z.object({
     blueprint_name: z.string().min(1),
     component_type: z.string().min(1).describe("Component class (e.g. StaticMeshComponent)."),
@@ -86,6 +108,7 @@ const bpAddComponent = bridgeTool({
       .string()
       .optional()
       .describe("Optional existing component to nest the new one under (defaults to the root)."),
+    dry_run: dryRun,
   }),
   annotations: { blockedDuringPie: true },
   params: (a) => {
@@ -93,11 +116,15 @@ const bpAddComponent = bridgeTool({
       blueprint_name: a.blueprint_name,
       component_type: a.component_type,
       component_name: a.component_name,
-      location: a.location,
-      rotation: a.rotation,
-      scale: a.scale,
       component_properties: a.component_properties,
+      dry_run: a.dry_run,
     };
+    // An empty array means "not provided". The handler applied a transform field
+    // on mere PRESENCE, so forwarding the [] defaults wrote a zero vector — a
+    // (0,0,0) scale on every add and a transform reset on every in-place update.
+    if (a.location.length) p.location = a.location;
+    if (a.rotation.length) p.rotation = a.rotation;
+    if (a.scale.length) p.scale = a.scale;
     if (a.skeletal_mesh) p.skeletal_mesh = a.skeletal_mesh;
     if (a.parent_component) p.parent_component = a.parent_component;
     return p;
@@ -128,7 +155,8 @@ const bpReparent = bridgeTool({
   domain: "bp",
   description:
     "Change a Blueprint's parent class (regular / Anim / Widget BPs). Recompiles after reparenting. " +
-    "Returns old_parent_class + new_parent_class.",
+    "Returns old_parent_class + new_parent_class. Refuses an orphaned Blueprint (current parent unresolved)." +
+    NOT_SAVED,
   input: z.object({
     blueprint_path: z.string().min(1).describe("Full path to the Blueprint asset."),
     new_parent_class: z.string().min(1).describe('Name or path of the new parent ("AnimInstance", "/Script/Engine.AnimInstance").'),
@@ -157,7 +185,10 @@ const bpGetParentClass = bridgeTool({
   domain: "bp",
   description:
     "Lookup a Blueprint's parent UClass. Cheaper than bp_read. Returns parent_class (path), " +
-    "parent_class_name, generated_class.",
+    "parent_class_name, generated_class and orphaned. All four are always present: for an ORPHANED " +
+    "Blueprint (its parent asset was renamed/removed, or the parent's C++ module is not loaded) " +
+    "parent_class and parent_class_name are null and orphaned is true — mutators such as " +
+    "bp_add_component and bp_reparent refuse such a Blueprint.",
   input: z.object({ bp_path: z.string().min(1).describe("Blueprint asset path or short name.") }),
   annotations: { readOnlyHint: true, idempotentHint: true },
 });
@@ -168,7 +199,8 @@ const bpBrief = bridgeTool({
   name: "bp_brief",
   domain: "bp",
   description:
-    "Compact summary of a Blueprint — counts of variables/functions/components, parent class, " +
+    "Compact summary of a Blueprint — counts of variables/functions/components, parent class " +
+    "(parent_class is null and orphaned is true when the parent is unresolved), " +
     "blueprint_type, has_scs, and the graph list (name, schema, node_count).",
   input: z.object({ bp_path: z.string().min(1).describe("Blueprint asset path or short name.") }),
   annotations: { readOnlyHint: true, idempotentHint: true },
@@ -178,7 +210,9 @@ const bpRead = bridgeTool({
   name: "bp_read",
   domain: "bp",
   description:
-    "Read full Blueprint content — event graph, functions, variables, components, interfaces. " +
+    "Read full Blueprint content — event graph, functions, variables, components, interfaces, plus " +
+    "macros[] and collapsed_graphs[] (name, graph_guid, node_count, parent_graph / parent_node_guid) " +
+    "so collapsed and macro logic is visible — open one with bp_inspect. " +
     "include_* flags toggle sections; include_variable_defaults resolves CDO values, " +
     "include_component_properties emits archetype-diff overrides, include_inherited_components walks the parent chain.",
   input: z.object({
@@ -204,17 +238,33 @@ const bpRead = bridgeTool({
   annotations: { readOnlyHint: true, idempotentHint: true },
 });
 
-const bpInspect = bridgeTool({
+const bpInspect = defineTool({
   name: "bp_inspect",
   domain: "bp",
   description:
-    "Analyze a specific graph within a Blueprint (EventGraph, a function, etc.) — nodes, connections, " +
-    "execution flow. from_state/to_state target a specific transition rule graph. " +
+    "Analyze a specific graph within a Blueprint (EventGraph, a function, a macro, a COLLAPSED " +
+    "sub-graph, etc.) — nodes, connections, execution flow. Pick the graph by graph_name (exact, " +
+    "as bp_list_graphs prints it — collapsed-graph names can end in a space; a name that matches " +
+    "only after trimming/ignoring case is accepted when unique, and an ambiguous one is refused " +
+    "with the candidates), or unambiguously by graph_guid (bp_list_graphs graphs[].graph_guid) or " +
+    "node_guid (the node_guid of a collapsed/composite node, or of a macro-instance node — opens " +
+    "the graph that node contains). Composite nodes in the output carry bound_graph / " +
+    "bound_graph_guid so you can descend. from_state/to_state target a specific transition rule graph. " +
     "Dense graphs can be large: use detail:\"summary\" (names/classes/titles only) or max_nodes+offset " +
     "to page (the result carries total_nodes / returned_nodes / next_offset).",
   input: z.object({
     blueprint_path: z.string().min(1),
-    graph_name: z.string().default("EventGraph").describe('Graph to analyze ("EventGraph", function name, etc.).'),
+    graph_name: z.string().default("EventGraph").describe('Graph to analyze ("EventGraph", function / macro / collapsed-graph name). Ignored when graph_guid or node_guid is given.'),
+    graph_guid: z
+      .string()
+      .min(1)
+      .optional()
+      .describe("Open the graph with this GUID (bp_list_graphs graphs[].graph_guid). Wins over graph_name."),
+    node_guid: z
+      .string()
+      .min(1)
+      .optional()
+      .describe("Open the graph CONTAINED by this node: a collapsed/composite node's sub-graph, or a macro instance's macro graph."),
     detail: z.enum(["full", "summary"]).default("full")
       .describe('"summary" returns only name/class/title per node (no pins/details) — use for dense graphs that overflow the token cap.'),
     max_nodes: z.number().int().positive().optional()
@@ -228,7 +278,8 @@ const bpInspect = bridgeTool({
     to_state: z.string().optional().describe("Target state name for a transition rule graph."),
   }),
   annotations: { readOnlyHint: true, idempotentHint: true },
-  params: (a) => {
+  command: "bp_inspect",
+  handler: async (a, ctx) => {
     const p: Record<string, unknown> = {
       blueprint_path: a.blueprint_path,
       graph_name: a.graph_name,
@@ -241,7 +292,15 @@ const bpInspect = bridgeTool({
     if (a.max_nodes !== undefined) p.max_nodes = a.max_nodes;
     if (a.from_state) p.from_state = a.from_state;
     if (a.to_state) p.to_state = a.to_state;
-    return p;
+    if (a.graph_guid !== undefined || a.node_guid !== undefined) {
+      // An older plugin ignores the GUID selectors and would return EventGraph.
+      const tooOld = await pluginTooOld(ctx.conn, PLUGIN_PROTOCOL.nestedGraphs, "bp_inspect graph_guid/node_guid");
+      if (tooOld) return tooOld;
+      if (a.graph_guid !== undefined) p.graph_guid = a.graph_guid;
+      if (a.node_guid !== undefined) p.node_guid = a.node_guid;
+    }
+    // A pure read: safe to re-send if the connection drops mid-reply.
+    return ctx.conn.sendCommand("bp_inspect", p, { idempotent: true });
   },
 });
 
@@ -250,7 +309,14 @@ const bpGetVariableDetails = bridgeTool({
   domain: "bp",
   description:
     "Get Blueprint variable details (type, defaults, metadata) — round-trip parity with " +
-    "bp_set_variable_properties. Omit variable_name to return all variables.",
+    "bp_set_variable_properties. Omit variable_name to return all variables. Three default fields: " +
+    "default_value = the EFFECTIVE default, i.e. the value on the compiled class's default object " +
+    "(what a spawned instance starts with, and what bp_set_default_value writes); " +
+    "description_default = the literal stored on the variable's declaration (what the Blueprint " +
+    "editor's variable panel shows; empty for object refs and most structs, and not updated by " +
+    "bp_set_default_value); default_source = 'cdo' or 'description' (the latter only when the " +
+    "class has no compiled property for the variable yet — compile the Blueprint). " +
+    "defaults_differ is true when the two disagree; cpp_type names the compiled property type.",
   input: z.object({
     blueprint_path: z.string().min(1),
     variable_name: z.string().optional().describe("Specific variable; omit for all."),
@@ -298,9 +364,20 @@ const bpListComponents = bridgeTool({
   name: "bp_list_components",
   domain: "bp",
   description:
-    "List a Blueprint's SimpleConstructionScript components (name, class, parent_component, child_count). " +
-    "has_scs is false for BP kinds without an SCS.",
-  input: z.object({ bp_path: z.string().min(1).describe("Blueprint asset path or short name.") }),
+    "List a Blueprint's components (name, class, parent_component, child_count). Every entry carries " +
+    "inherited (bool) and origin: \"blueprint\" = declared in this Blueprint's own SimpleConstructionScript; " +
+    "\"inherited_blueprint\" = declared by a parent Blueprint (owner_class names it; has_override says whether " +
+    "this Blueprint already holds its own override template for it); \"native\" = a C++ component of the " +
+    "native parent class (name is the member-variable name when one points at it, object_name the subobject name). " +
+    "count is the total; own_count / inherited_count split it. has_scs is false for BP kinds without an SCS. " +
+    "All three kinds are addressable by name in bp_set_component_property.",
+  input: z.object({
+    bp_path: z.string().min(1).describe("Blueprint asset path or short name."),
+    include_inherited: z
+      .boolean()
+      .default(true)
+      .describe("Also list components inherited from parent Blueprints and the native parent class. false = own SCS nodes only."),
+  }),
   annotations: { readOnlyHint: true, idempotentHint: true },
 });
 
@@ -308,8 +385,15 @@ const bpListGraphs = bridgeTool({
   name: "bp_list_graphs",
   domain: "bp",
   description:
-    "List all graphs in a Blueprint — EventGraph, function graphs, AnimGraph, state machine sub-graphs, " +
-    "per-state inner graphs, transition rule graphs. Essential for AnimBPs where graph names aren't predictable.",
+    "List all graphs in a Blueprint — EventGraph, function graphs, MACRO graphs, interface graphs, " +
+    "AnimGraph, state machine sub-graphs, per-state inner graphs, transition rule graphs, and every " +
+    "COLLAPSED (composite) sub-graph at any nesting depth. Each entry: name (exact — may carry " +
+    "trailing whitespace), graph_guid, type, category ('ubergraph'|'function'|'macro'|'delegate'|" +
+    "'interface'|'collapsed'|'state_machine'|'state'|'transition'|'subgraph'), node_count, and for " +
+    "nested graphs parent_graph + parent_graph_guid, plus parent_node / parent_node_guid for the " +
+    "node that owns a collapsed graph. Open any of them with bp_inspect (graph_name, or " +
+    "graph_guid / node_guid when names repeat). Essential for AnimBPs and for Blueprints with " +
+    "collapsed logic, where graph names aren't predictable.",
   input: z.object({ blueprint_path: z.string().min(1).describe("Full path to the Blueprint asset.") }),
   annotations: { readOnlyHint: true, idempotentHint: true },
 });
@@ -352,18 +436,30 @@ const bpSetComponentProperty = bridgeTool({
     "SpringArm TargetArmLength/SocketOffset, BoxComponent BoxExtent). `property` may be a dotted path " +
     "into structs/sub-objects (e.g. \"BodyInstance.bNotifyRigidBodyCollision\"). Unlike bp_set_default_value " +
     "(top-level CDO props only), this reaches component-template sub-objects. Object/class references " +
-    "(StaticMesh, material, mesh, UClass) are settable by asset/class path string, and cleared with null " +
-    "or \"None\". Recompiles on next save.",
+    "(StaticMesh, material, mesh, UClass, soft refs) are settable by asset/class path string, and cleared with null " +
+    "or \"None\". Supported value types: bool, every numeric width, FString, FName, FText, enums (name or number), " +
+    "structs (JSON object or UE export text), TArray/TSet (JSON array) and TMap (JSON object) — containers are " +
+    "replaced wholesale; delegates and interface references are not settable (USAGE §2.1). " +
+    "component_name may also name an INHERITED component: one declared by a parent Blueprint is written through " +
+    "THIS Blueprint's own override template (created on first write — the parent Blueprint and its other children " +
+    "are untouched; the response carries origin:\"inherited_blueprint\" and created_override), and a native C++ " +
+    "component of the parent class (by member name, e.g. \"CharacterMovement\") is written on this Blueprint's " +
+    "class defaults (origin:\"native\"). bp_list_components shows which is which. Does not recompile — " +
+    "call bp_compile so existing instances and child Blueprints pick the value up." +
+    NOT_SAVED,
   input: z.object({
     blueprint_name: z.string().min(1).describe("Short name or full asset path of the Blueprint."),
-    component_name: z.string().min(1).describe("SCS variable name of the component (e.g. SpringArm)."),
+    component_name: z
+      .string()
+      .min(1)
+      .describe("Component variable name (e.g. SpringArm) — own, inherited from a parent Blueprint, or native. See bp_list_components."),
     property: z.string().min(1).describe("UPROPERTY name, or a dotted path into a struct/sub-object."),
     value: z
       .unknown()
       .describe(
-        "JSON value matching the property type (number/bool/string/array/object). For an object/class " +
-          "reference pass the asset/class path string (e.g. \"/Game/Meshes/SM_Cube.SM_Cube\"); pass null or " +
-          "\"None\" to clear it.",
+        "JSON value matching the property type (number/bool/string/array/object). An FName or FText takes a " +
+          "plain string. For an object/class reference pass the asset/class path string " +
+          "(e.g. \"/Game/Meshes/SM_Cube.SM_Cube\"); pass null or \"None\" to clear it.",
       ),
   }),
   annotations: { blockedDuringPie: true },
@@ -375,19 +471,23 @@ const bpSetComponentTransform = bridgeTool({
   domain: "bp",
   description:
     "Set the relative transform of an existing Blueprint component template (location/rotation/scale). " +
-    "Provide at least one of location [x,y,z], rotation [pitch,yaw,roll], scale [x,y,z]. Recompiles on next save.",
+    "Provide at least one of location [x,y,z], rotation [pitch,yaw,roll], scale [x,y,z]. Does not recompile. " +
+    "dry_run:true returns result.diff.properties_changed[{node, prop, before, after}] without applying." +
+    NOT_SAVED,
   input: z.object({
     blueprint_name: z.string().min(1).describe("Short name or full asset path of the Blueprint."),
     component_name: z.string().min(1).describe("SCS variable name of the component."),
     location: z.array(z.number()).optional().describe("[x,y,z] relative location."),
     rotation: z.array(z.number()).optional().describe("[pitch,yaw,roll] relative rotation."),
     scale: z.array(z.number()).optional().describe("[x,y,z] relative scale."),
+    dry_run: dryRun,
   }),
   annotations: { blockedDuringPie: true },
   params: (a) => {
     const p: Record<string, unknown> = {
       blueprint_name: a.blueprint_name,
       component_name: a.component_name,
+      dry_run: a.dry_run,
     };
     if (a.location) p.location = a.location;
     if (a.rotation) p.rotation = a.rotation;
@@ -533,7 +633,8 @@ const bpAddNode = bridgeTool({
   description:
     "Add a node to a Blueprint graph. Creates K2Nodes (logic) or AnimGraph nodes (target via " +
     "function_name='AnimGraph'). node_type selects the node (Branch, CallFunction, VariableGet, Print, " +
-    "Event, SequencePlayer, TwoBoneIK, …). Use bp_list_node_pins afterward to discover pins. dry_run unsupported.",
+    "Event, SequencePlayer, TwoBoneIK, …). Use bp_list_node_pins afterward to discover pins. dry_run unsupported." +
+    NOT_SAVED,
   input: z.object({
     blueprint_name: z.string().min(1),
     node_type: z.string().min(1).describe("Node type to create (see tool docs for the full set)."),
@@ -590,7 +691,8 @@ const bpAddEventNode = bridgeTool({
   domain: "bp",
   description:
     "Add a dedicated event node (ReceiveBeginPlay, ReceiveTick, ReceiveDestroyed, …) to a Blueprint's " +
-    "event graph at a position.",
+    "event graph at a position." +
+    NOT_SAVED,
   input: z.object({
     blueprint_name: z.string().min(1),
     event_name: z.string().min(1).describe('Event name (e.g. "ReceiveBeginPlay", "ReceiveTick").'),
@@ -611,8 +713,9 @@ const bpAddCustomEvent = bridgeTool({
     "override (ReceiveBeginPlay/Tick/…); this creates a brand-new named event you can call, bind, or " +
     "turn into a client→server / server→client RPC via bp_set_event_replication. Optional params[] become " +
     "the event's typed INPUT signature (output pins on the node). Rejects (name_collision) when an event of " +
-    "that name already exists. Marks the Blueprint structurally modified + auto-saves — run bp_compile " +
-    "before use. Blocked during PIE.",
+    "that name already exists. Marks the Blueprint structurally modified — run bp_compile before use. " +
+    "Blocked during PIE." +
+    NOT_SAVED,
   input: z.object({
     blueprint_name: z
       .string()
@@ -658,7 +761,8 @@ const bpDeleteNode = bridgeTool({
   domain: "bp",
   description:
     "Delete a node and all its connections from a Blueprint graph. function_name targets a function " +
-    "graph (defaults to EventGraph); from_state/to_state target a transition rule graph. dry_run supported.",
+    "graph (defaults to EventGraph); from_state/to_state target a transition rule graph. dry_run supported." +
+    NOT_SAVED,
   input: z.object({
     blueprint_name: z.string().min(1),
     node_id: z.string().min(1).describe("The node's `node_id` from a read tool (its GetName() id) — or its `node_guid`, or a unique display `title`."),
@@ -687,7 +791,8 @@ const bpConnectPins = bridgeTool({
   description:
     "Connect a source output pin to a target input pin between two existing nodes. function_name selects " +
     "a function graph (else EventGraph); from_state/to_state target a transition rule graph. dry_run supported. " +
-    "source_node_id/target_node_id: pass the `node_id` a read tool (bp_inspect/bp_read/bp_list_node_pins) reports for the node — it round-trips verbatim (the `node_guid` or a unique `title` are also accepted).",
+    "source_node_id/target_node_id: pass the `node_id` a read tool (bp_inspect/bp_read/bp_list_node_pins) reports for the node — it round-trips verbatim (the `node_guid` or a unique `title` are also accepted)." +
+    NOT_SAVED,
   input: z.object({
     blueprint_name: z.string().min(1),
     source_node_id: z.string().min(1).describe("Source node id — the `node_id` field from a read tool (or its `node_guid`, or a unique `title`)."),
@@ -722,7 +827,8 @@ const bpSetNodeProperty = bridgeTool({
   description:
     "Set a property on a Blueprint node (legacy mode: property_name + property_value) OR perform a " +
     "semantic action (add_pin, remove_pin, set_enum_type, set_pin_type, set_value_type, set_cast_target, " +
-    "set_function_call, set_event_type — supply `action` plus its parameters). Phase-3 actions are destructive. dry_run supported.",
+    "set_function_call, set_event_type — supply `action` plus its parameters). Phase-3 actions are destructive. dry_run supported." +
+    NOT_SAVED,
   input: z.object({
     blueprint_name: z.string().min(1),
     node_id: z.string().min(1).describe("The `node_id` a read tool (bp_inspect/bp_read) reports for the node — round-trips verbatim (its `node_guid` or a unique `title` also work)."),
@@ -779,7 +885,8 @@ const bpSetInnerNodeProperty = bridgeTool({
   description:
     "Set a property on the inner FAnimNode struct of an AnimGraph node (e.g. FAnimNode_ModifyBone, " +
     "FAnimNode_TwoBoneIK) via reflection — bone references, spaces, modes, alpha. property_value is sent " +
-    "as a string (FProperty::ImportText). graph_name searches all graphs if omitted.",
+    "as a string (FProperty::ImportText). graph_name searches all graphs if omitted." +
+    NOT_SAVED,
   input: z.object({
     blueprint_name: z.string().min(1),
     node_id: z.string().min(1),
@@ -807,7 +914,8 @@ const bpCreateVariable = bridgeTool({
   domain: "bp",
   description:
     "Create a Blueprint variable with a type and optional default/visibility/category. " +
-    "variable_type: bool, int, float, string, vector, rotator, etc. dry_run previews without creating.",
+    "variable_type: bool, int, float, string, vector, rotator, etc. dry_run previews without creating." +
+    NOT_SAVED,
   input: z.object({
     blueprint_name: z.string().min(1),
     variable_name: z.string().min(1),
@@ -839,7 +947,8 @@ const bpDeleteVariable = bridgeTool({
   domain: "bp",
   description:
     "Delete a Blueprint-authored variable (NewVariables only, not inherited C++ members). Cleans up " +
-    "referencing nodes and recompiles.",
+    "referencing nodes and recompiles." +
+    NOT_SAVED,
   input: z.object({
     blueprint_name: z.string().min(1).describe("Name or path of the Blueprint."),
     variable_name: z.string().min(1),
@@ -854,7 +963,8 @@ const bpSetVariableProperties = bridgeTool({
   description:
     "Modify an existing Blueprint variable's properties without deleting it (preserves connected Get/Set " +
     "nodes). Any provided field is applied: rename (var_name), retype (var_type), visibility, replication, " +
-    "metadata (tooltip, category, ranges, units, bitmask, expose flags). dry_run supported.",
+    "metadata (tooltip, category, ranges, units, bitmask, expose flags). dry_run supported." +
+    NOT_SAVED,
   input: z.object({
     blueprint_name: z.string().min(1),
     variable_name: z.string().min(1),
@@ -924,7 +1034,8 @@ const bpCreateFunction = bridgeTool({
   description:
     "Create a new function in a Blueprint. return_type defaults to 'void'; a non-void type creates a " +
     "FunctionResult node with a 'ReturnValue' output pin of that type (no separate bp_add_function_output needed). " +
-    "Returns function_name + graph_id.",
+    "Returns function_name + graph_id." +
+    NOT_SAVED,
   input: z.object({
     blueprint_name: z.string().min(1),
     function_name: z.string().min(1),
@@ -942,7 +1053,8 @@ const bpCreateDispatcher = bridgeTool({
     "delegate SIGNATURE GRAPH, exactly as the editor's 'Add Event Dispatcher' does (NOT what " +
     "bp_create_variable variable_type='MulticastDelegate' makes, which has no signature graph and can't be bound/broadcast). " +
     "Optional params[] become the dispatcher's broadcast arguments (typed input pins on the signature). " +
-    "Recompiles the Blueprint. dry_run previews without creating. Bind/call with bp_add_node once authored.",
+    "Recompiles the Blueprint. dry_run previews without creating. Bind/call with bp_add_node once authored." +
+    NOT_SAVED,
   input: z.object({
     blueprint_name: z.string().min(1).describe("Short name or full asset path of the Blueprint."),
     dispatcher_name: z.string().min(1).describe("New identifier for the dispatcher (PascalCase by convention)."),
@@ -978,7 +1090,8 @@ const bpAddFunctionInput = bridgeTool({
   domain: "bp",
   description:
     "Add an input parameter to a Blueprint function. param_type: bool, int, float, string, vector, etc. " +
-    "is_array makes it an array parameter.",
+    "is_array makes it an array parameter." +
+    NOT_SAVED,
   input: z.object({
     blueprint_name: z.string().min(1),
     function_name: z.string().min(1),
@@ -995,7 +1108,8 @@ const bpAddFunctionOutput = bridgeTool({
   domain: "bp",
   description:
     "Add an output parameter to a Blueprint function. param_type: bool, int, float, string, vector, etc. " +
-    "is_array makes it an array parameter.",
+    "is_array makes it an array parameter." +
+    NOT_SAVED,
   input: z.object({
     blueprint_name: z.string().min(1),
     function_name: z.string().min(1),
@@ -1012,7 +1126,8 @@ const bpRemoveFunctionInput = bridgeTool({
   domain: "bp",
   description:
     "Remove an input parameter from a Blueprint function (mirrors the editor 'Remove Parameter' action). " +
-    "Connections to the removed pin are dropped on next graph refresh.",
+    "Connections to the removed pin are dropped on next graph refresh." +
+    NOT_SAVED,
   input: z.object({
     blueprint_name: z.string().min(1),
     function_name: z.string().min(1),
@@ -1027,7 +1142,8 @@ const bpRemoveFunctionOutput = bridgeTool({
   domain: "bp",
   description:
     "Remove an output parameter from a Blueprint function. Removed from every FunctionResult node so the " +
-    "signature stays consistent across all return points.",
+    "signature stays consistent across all return points." +
+    NOT_SAVED,
   input: z.object({
     blueprint_name: z.string().min(1),
     function_name: z.string().min(1),
@@ -1040,7 +1156,7 @@ const bpRemoveFunctionOutput = bridgeTool({
 const bpDeleteFunction = bridgeTool({
   name: "bp_delete_function",
   domain: "bp",
-  description: "Delete a function from a Blueprint.",
+  description: "Delete a function from a Blueprint." + NOT_SAVED,
   input: z.object({
     blueprint_name: z.string().min(1),
     function_name: z.string().min(1).describe("Function to delete."),
@@ -1052,7 +1168,7 @@ const bpDeleteFunction = bridgeTool({
 const bpRenameFunction = bridgeTool({
   name: "bp_rename_function",
   domain: "bp",
-  description: "Rename a function in a Blueprint.",
+  description: "Rename a function in a Blueprint." + NOT_SAVED,
   input: z.object({
     blueprint_name: z.string().min(1),
     old_function_name: z.string().min(1),

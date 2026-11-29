@@ -14,6 +14,7 @@ import {
   withBpAliases,
   withMaterialAliases,
 } from "./registry/aliases.ts";
+import { withDryRunGates } from "./registry/dryRunGate.ts";
 import { metaTools } from "./disclosure/metatools.ts";
 import { codeTools } from "./disclosure/codemode/tools.ts";
 import { resultTools } from "./compaction/tool.ts";
@@ -96,7 +97,10 @@ const ALL_DOMAINS = [
 
 export function buildRegistry(): ToolRegistry {
   const registry = new ToolRegistry();
-  for (const domain of ALL_DOMAINS) registry.registerAll(domain);
+  // Every state-changing tool without native dry_run support is wrapped so
+  // `dry_run: true` is refused instead of being silently stripped by Zod and
+  // applied for real (see registry/dryRunGate.ts).
+  for (const domain of ALL_DOMAINS) registry.registerAll(withDryRunGates(domain));
   // Disclosure layers are registry-backed too. They reference the registry, so
   // they register last. Exposure is filtered per surface mode in server.ts;
   // catalog_search/call deliberately skip the catalog+code domains.

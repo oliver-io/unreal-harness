@@ -15,7 +15,12 @@ const mcpStatus = bridgeTool({
   domain: "core",
   description:
     "Editor readiness/liveness probe. result.ready === true once the editor is " +
-    "interactive and safe to drive. Answered even mid-boot.",
+    "interactive and safe to drive. Answered even mid-boot, and even while the " +
+    "editor's game thread is blocked. Also reports pie_active, " +
+    "live_coding_in_progress, editor_map (package path of the map loaded in the " +
+    "editor), protocol (plugin feature level), pid, and modal_dialog {active, title, " +
+    "text, buttons[], blocked_for_ms} — active:true means an engine modal dialog is " +
+    "blocking every other tool until it is closed (editor_modal_dismiss).",
   input: z.object({}),
   annotations: { readOnlyHint: true, idempotentHint: true },
 });

@@ -16,6 +16,10 @@
  * (a plugin build that predates it simply omits the key — every pre-existing
  * field is unchanged, so old pollers are unaffected).
  *
+ * `blocked` ({reason, sinceMs, title?, text?, buttons?}) appears only while the
+ * editor is ALIVE BUT BLOCKED — an engine modal dialog, or a bridge that accepts
+ * connections but does not answer. That state is never reported as phase "down".
+ *
  * Read-only over the lifecycle watchdog's cached `mcp_status` probe
  * (`bridge/lifecycle.ts`) — it never probes the editor itself, so polling is
  * free and adds zero bridge traffic. Before the first watchdog probe (the
@@ -56,6 +60,23 @@ export interface StatusView {
   lastProbeAt: number | null;
   /** Pixel Streaming state; present only when the plugin reports it. */
   stream?: StreamView;
+  /**
+   * Present ONLY while the editor is alive but cannot serve commands: an engine
+   * modal dialog is up (`reason:"modal_dialog"`, with its title/text/buttons), or
+   * the bridge is not answering (`reason:"unresponsive"` — a long command or a
+   * hang). `phase` keeps its last known value and `ready`/`editorUp` stay true:
+   * the editor is NOT down. `meta.blocked` mirrors `reason`.
+   */
+  blocked?: BlockedView;
+}
+
+export interface BlockedView {
+  reason: "modal_dialog" | "unresponsive";
+  /** Epoch ms since when the editor has been blocked. */
+  sinceMs: number;
+  title?: string;
+  text?: string;
+  buttons?: string[];
 }
 
 export interface StreamView {
@@ -116,6 +137,18 @@ export async function handleStatusHttp(
     };
     const stream = streamViewOf(snap?.status ?? null);
     if (stream) view.stream = stream;
+    // Alive-but-blocked (a modal dialog, or a bridge that is not answering). Only
+    // present while blocked, so every pre-existing field/shape is unchanged.
+    if (snap?.blocked) {
+      view.blocked = {
+        reason: snap.blocked.reason,
+        sinceMs: snap.blocked.since,
+        ...(snap.blocked.title !== undefined ? { title: snap.blocked.title } : {}),
+        ...(snap.blocked.text !== undefined ? { text: snap.blocked.text } : {}),
+        ...(snap.blocked.buttons !== undefined ? { buttons: snap.blocked.buttons } : {}),
+      };
+      view.meta.blocked = snap.blocked.reason;
+    }
     send(res, 200, view);
     return true;
   }

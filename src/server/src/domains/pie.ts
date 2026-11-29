@@ -9,18 +9,26 @@
 
 import { z } from "zod";
 import type { ToolDef, ToolContext } from "../registry/types.ts";
-import { bridgeTool, defineTool } from "./_shared.ts";
+import {
+  bridgeTool,
+  defineTool,
+  pluginTooOld,
+  pluginProtocolLevel,
+  PLUGIN_PROTOCOL,
+} from "./_shared.ts";
 import { config } from "../config.ts";
 import { type Envelope, isRecord } from "../bridge/envelope.ts";
 import {
   acquire,
   release,
+  forceRelease,
   markStarted,
   snapshot,
   type AcquireResult,
   type EvictReason,
   type PublicHolder,
 } from "../pie/lease.ts";
+import { ANONYMOUS_SESSION } from "../session/liveness.ts";
 import type { UnrealConnection } from "../bridge/connection.ts";
 import { analyzeVideoFile } from "./video.ts";
 
@@ -38,7 +46,7 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 // "wait"/"evicted" as a non-start; one that reads `result.pie_lease.state` gets
 // the precise outcome.
 const PIE_BUSY = "pie_busy"; // someone else holds the lease — wait & re-call
-const PIE_LEASE_LOST = "pie_lease_lost"; // your lease expired and was reassigned
+const PIE_LEASE_LOST = "pie_lease_lost"; // you lost the lease AND another session took it (or forced it)
 const PIE_NOT_HOLDER = "pie_not_holder"; // you never held the lease
 const PIE_TAKEOVER_FAILED = "pie_takeover_failed"; // couldn't clear a stale PIE
 
@@ -54,6 +62,9 @@ function leaseBlock(
     you_hold: state === "started" || state === "already_holding",
     position: data.acq?.position ?? null,
     queue_length: data.acq?.queue_length ?? snapshot().queue_length,
+    // The longest a holder may stay SILENT (no request at all) before the lease
+    // lapses — not a limit on how long PIE may be held. holder.idle_limit_ms is the
+    // limit that applies to the current holder.
     lease_ttl_seconds: Math.round(config.pieLeaseTtlMs / 1000),
     holder,
   };
@@ -81,6 +92,7 @@ async function takeoverAndStart(
   conn: UnrealConnection,
   mapPath: string,
   inViewport: boolean,
+  failOnBlueprintErrors: boolean,
   signal: AbortSignal | undefined,
 ): Promise<Envelope> {
   if (await editorPieRunning(conn)) {
@@ -106,16 +118,123 @@ async function takeoverAndStart(
   const params: Record<string, unknown> = {};
   if (mapPath) params.map_path = mapPath;
   if (inViewport) params.in_viewport = true;
+  if (failOnBlueprintErrors) params.fail_on_blueprint_errors = true;
   return conn.sendCommand("pie_start", params);
 }
 
 function sessionOf(ctx: ToolContext): string {
-  return ctx.sessionId ?? "_anonymous";
+  return ctx.sessionId ?? ANONYMOUS_SESSION;
 }
 
 /** Map pie_stop args → bridge params (omit empty session_id, matching Python). */
 function forwardStopParams(args: { session_id: string }): Record<string, unknown> {
   return args.session_id ? { session_id: args.session_id } : {};
+}
+
+/** What the editor reports about PIE + the map loaded in the editor. */
+async function editorPieState(conn: UnrealConnection): Promise<Record<string, unknown>> {
+  const env = await conn.sendCommand("pie_get_state", {});
+  return isRecord(env.result) ? env.result : {};
+}
+
+/**
+ * After a stop was requested: wait for PIE to end, then put the editor back on the
+ * map it had before `pie_start` loaded another one. A server-layer composite over
+ * `pie_stop`'s own result + `pie_get_state` + `level_load`.
+ *
+ * The map to go back to comes ONLY from the stop result of the session just
+ * stopped: the plugin writes a fresh record at every `pie_start`, tags it with
+ * that session, hands it over in `pie_stop` (`editor_map_record: "current"`) and
+ * clears it. A record from any other session is never used — the alternative was
+ * a process-wide value that survived across sessions and would load the WRONG
+ * map. Returns the `editor_map_restore` block; every skip says why.
+ */
+async function restoreEditorMap(
+  conn: UnrealConnection,
+  signal: AbortSignal | undefined,
+  stopResult: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const record = stopResult.editor_map_record;
+  if (typeof record !== "string") {
+    const level = await pluginProtocolLevel(conn);
+    return {
+      restored: false,
+      reason:
+        `The loaded editor plugin (protocol ${level ?? "unknown"}) does not report which PIE session ` +
+        `its recorded editor map belongs to (needs protocol ${PLUGIN_PROTOCOL.pieMapRecord}), so the ` +
+        "recorded map may be left over from an earlier session. Not restoring — load the map you " +
+        "want with level_load (pie_start reported it as editor_map_before).",
+    };
+  }
+  if (record !== "current") {
+    return {
+      restored: false,
+      reason:
+        record === "other_session"
+          ? "The recorded editor map belongs to a different PIE session than the one just stopped " +
+            "(this session was not started by that pie_start). Not restoring; the record was discarded."
+          : "No editor map is recorded for the PIE session just stopped (it was not started by " +
+            "pie_start). Nothing to restore.",
+    };
+  }
+  const target =
+    typeof stopResult.editor_map_before_pie_start === "string"
+      ? stopResult.editor_map_before_pie_start
+      : "";
+  const played = typeof stopResult.editor_map_played === "string" ? stopResult.editor_map_played : "";
+  if (!target || target === played) {
+    return {
+      restored: false,
+      editor_map: played,
+      reason: target
+        ? "pie_start did not load a different map for this session; the editor is already on the map it had."
+        : "No editor map was loaded when this session's pie_start was called.",
+    };
+  }
+
+  const deadline = Date.now() + config.pieTakeoverTimeoutMs;
+  let state = await editorPieState(conn);
+  while (state.is_running === true) {
+    if (signal?.aborted) return { restored: false, reason: "request aborted before PIE ended" };
+    if (Date.now() >= deadline) {
+      return {
+        restored: false,
+        reason:
+          `PIE did not end within ${Math.round(config.pieTakeoverTimeoutMs / 1000)}s; the ` +
+          "editor map was left as is. Load it yourself with level_load.",
+      };
+    }
+    await sleep(250);
+    state = await editorPieState(conn);
+  }
+  const current = typeof state.editor_map === "string" ? state.editor_map : "";
+  if (target === current) return { restored: false, editor_map: current, reason: "already on that map" };
+  if (played && current && current !== played) {
+    // Someone loaded another map since this session's pie_start — theirs stands.
+    return {
+      restored: false,
+      editor_map: current,
+      restore_to: target,
+      reason:
+        `The editor is no longer on the map this session played (${played}); it is on ${current}. ` +
+        "Not replacing a map this session did not load.",
+    };
+  }
+  if (state.editor_map_dirty === true) {
+    return {
+      restored: false,
+      editor_map: current,
+      restore_to: target,
+      reason:
+        "The map currently loaded in the editor has unsaved changes; loading another map " +
+        "would discard them. Save it (level_save) or load the map yourself (level_load).",
+    };
+  }
+  const load = await conn.sendCommand("level_load", { package_path: target });
+  if (load.status !== "success") {
+    return { restored: false, editor_map: current, restore_to: target, reason: load.error ?? "level_load failed" };
+  }
+  return { restored: true, editor_map: target, previous_editor_map: current };
 }
 
 const pieStart = defineTool({
@@ -128,15 +247,35 @@ const pieStart = defineTool({
     "pie_get_state for readiness). If another agent holds it you get a 'wait' " +
     "response (status:error, error_code:pie_busy) with your queue position — " +
     "CALL pie_start AGAIN to keep your place (FIFO); you are promoted when the " +
-    "holder calls pie_stop or its 10-minute lease expires. On a stale/crashed " +
+    "holder calls pie_stop or goes silent. The lease has NO time limit while its " +
+    "holder is active: every tool call the holder makes keeps it, and it lapses " +
+    "only after the holder has made no request at all for a while (10 min with its " +
+    "event stream open, 5 min without one, ~45 s after its client died). On a stale/crashed " +
     "prior session the lease stops it before starting yours. map_path optionally " +
-    "loads a map first.",
+    "loads a map first — and that map STAYS loaded in the editor after PIE ends, so " +
+    "a later pie_start without map_path plays it: the result reports " +
+    "editor_map_before (what was loaded), editor_map (what PIE will play) and " +
+    "map_loaded; pie_stop restore_editor_map:true puts the earlier map back, and " +
+    "pie_get_state / mcp_status report editor_map so you can assert it. " +
+    "Blueprints with compile errors do NOT open the engine's blocking 'Blueprint " +
+    "Compilation Errors' dialog: PIE proceeds (the engine's unattended behaviour) and " +
+    "the result lists them in blueprint_errors[] with a warning — pass " +
+    "fail_on_blueprint_errors:true to refuse the start instead (asset_compile_failed).",
   input: z.object({
     map_path: z
       .string()
       .default("")
       .describe(
-        'Optional map asset path to load before starting PIE (e.g. "/Game/Maps/TestMap").',
+        'Optional map asset path to load before starting PIE (e.g. "/Game/Maps/TestMap"). ' +
+          "The map remains the editor's loaded map afterwards (see pie_stop restore_editor_map).",
+      ),
+    fail_on_blueprint_errors: z
+      .boolean()
+      .default(false)
+      .describe(
+        "Refuse to start (asset_compile_failed, nothing started, lease released) when a loaded " +
+          "Blueprint is in the compile-error state. Default false: start anyway and list them in " +
+          "result.blueprint_errors[].",
       ),
     requester: z
       .string()
@@ -156,6 +295,15 @@ const pieStart = defineTool({
       ),
   }),
   handler: async (args, ctx: ToolContext) => {
+    if (args.fail_on_blueprint_errors) {
+      // An older plugin ignores the flag and would start PIE (and open the dialog).
+      const tooOld = await pluginTooOld(
+        ctx.conn,
+        PLUGIN_PROTOCOL.pieBlueprintErrors,
+        "pie_start fail_on_blueprint_errors",
+      );
+      if (tooOld) return tooOld;
+    }
     const sessionId = sessionOf(ctx);
     const label = args.requester.trim() || `session ${sessionId.slice(0, 8)}`;
     const acq = await acquire(sessionId, label, ctx.signal, config.pieAcquireCapMs);
@@ -177,8 +325,8 @@ const pieStart = defineTool({
           error:
             `PIE is in use by ${who}. You are queued at position ${acq.position}. ` +
             `This is NOT a failure to abort on — call pie_start again to hold your ` +
-            `place. You will be promoted when the holder stops or its lease expires ` +
-            `(in up to ~${waitS}s).`,
+            `place. You will be promoted when the holder stops, or — only if it makes ` +
+            `no further request — when its lease lapses in ~${waitS}s.`,
         },
         leaseBlock("waiting", {
           acq,
@@ -194,13 +342,19 @@ const pieStart = defineTool({
           acq,
           message:
             "You already hold the PIE lease; not restarting. Poll pie_get_state " +
-            "for readiness, or pie_stop to release it for the next agent. Lease TTL refreshed.",
+            "for readiness, or pie_stop to release it for the next agent.",
         }),
       );
     }
 
     // Fresh acquire → reconcile the editor and start a clean PIE.
-    const startEnv = await takeoverAndStart(ctx.conn, args.map_path, args.in_viewport, ctx.signal);
+    const startEnv = await takeoverAndStart(
+      ctx.conn,
+      args.map_path,
+      args.in_viewport,
+      args.fail_on_blueprint_errors,
+      ctx.signal,
+    );
     if (startEnv.status === "error") {
       // Don't hold a lease we couldn't use — release so the next agent proceeds.
       release(sessionId);
@@ -213,7 +367,13 @@ const pieStart = defineTool({
       );
     }
     // PIE is now starting for this holder — arm the keep-alive's liveness clock.
-    markStarted(sessionId);
+    // The editor's id for this PIE session pins a late stop to the session this
+    // holder started (see pie_stop's `reclaimed` path).
+    const pieSessionId =
+      isRecord(startEnv.result) && typeof startEnv.result.session_id === "string"
+        ? startEnv.result.session_id
+        : undefined;
+    markStarted(sessionId, pieSessionId);
     return withLease(
       startEnv,
       leaseBlock("started", {
@@ -231,10 +391,25 @@ const pieStop = defineTool({
   domain: "pie",
   description:
     "Release the shared PIE lease and stop your Play-In-Editor session, promoting " +
-    "the next agent in line. Only the lease holder may stop PIE: if your lease " +
-    "expired and was reassigned you get error_code:pie_lease_lost (and the current " +
-    "session is left untouched); if you never held it, pie_not_holder. session_id " +
-    "(from pie_start) is validated against the active session when provided.",
+    "the next agent in line. Only the lease holder may stop PIE: if you lost the " +
+    "lease and ANOTHER session took it (or force-released it) you get " +
+    "error_code:pie_lease_lost and the current session is left untouched; if " +
+    "another session holds it and you never did, pie_not_holder (naming the holder " +
+    "and how long it has been silent — pie_lease_release force:true is the override " +
+    "for a dead holder). If your lease merely lapsed because your session was silent " +
+    "and nobody took it since, the stop is still honoured (pie_lease.state " +
+    "'released', lease_lapsed:<reason>) and is pinned to the PIE session you " +
+    "started. session_id (from pie_start) is validated against the active session " +
+    "when provided. " +
+    "restore_editor_map:true additionally waits for PIE to end and reloads the map " +
+    "the editor had before THIS session's pie_start loaded another one " +
+    "(result.editor_map_restore {restored, editor_map, reason?}). The map comes only " +
+    "from the record of the session being stopped (result.editor_map_record " +
+    "'current' | 'other_session' | 'none', written afresh by every pie_start and " +
+    "cleared here) — a session not started by pie_start, or an older plugin, is " +
+    "skipped with the reason; it never discards unsaved changes and never replaces a " +
+    "map someone loaded since. To free a " +
+    "lease a dead agent left behind, use pie_lease_release.",
   input: z.object({
     session_id: z
       .string()
@@ -243,18 +418,76 @@ const pieStop = defineTool({
         "Optional engine session ID from pie_start; if provided, validates it " +
           "matches the active session before stopping.",
       ),
+    restore_editor_map: z
+      .boolean()
+      .default(false)
+      .describe(
+        "After PIE has ended, reload the editor map that was loaded before pie_start's map_path " +
+          "replaced it. Default false (the PIE map stays loaded). Skipped — and reported — when the " +
+          "session being stopped has no record of its own, the current map has unsaved changes, or " +
+          "the editor is no longer on the map this session played.",
+      ),
   }),
   annotations: { idempotentHint: true },
   handler: async (args, ctx: ToolContext) => {
     const sessionId = sessionOf(ctx);
     const rel = release(sessionId);
+    // Applied to a stop this call actually forwarded and that succeeded.
+    const withRestore = async (env: Envelope): Promise<Envelope> => {
+      if (!args.restore_editor_map) return env;
+      const base = isRecord(env.result) ? env.result : {};
+      if (env.status !== "success") {
+        // No session was stopped by this call (not in PIE, session-id mismatch, …):
+        // there is no record that belongs to "the session just stopped".
+        return {
+          ...env,
+          result: {
+            ...base,
+            editor_map_restore: {
+              restored: false,
+              reason: "pie_stop did not stop a PIE session, so no editor map was restored.",
+            },
+          },
+        };
+      }
+      return {
+        ...env,
+        result: {
+          ...base,
+          editor_map_restore: await restoreEditorMap(ctx.conn, ctx.signal, base),
+        },
+      };
+    };
+
+    if (rel.outcome === "reclaimed") {
+      // The caller's lease lapsed through silence but nobody has taken the lease
+      // since: whatever PIE the editor is
+      // running is still the one this caller started. Honour the stop, pinned to
+      // that session's id so it can never stop a session started by someone else.
+      const params = forwardStopParams(args);
+      if (!args.session_id && rel.pieSessionId) params.session_id = rel.pieSessionId;
+      const lateEnv = await withRestore(await ctx.conn.sendCommand("pie_stop", params));
+      const reason = rel.reason ?? "expired";
+      return withLease(lateEnv, {
+        ...leaseBlock("released", {
+          message:
+            `Your lease had lapsed (${reason}) but no other agent had taken it, so the ` +
+            "stop was forwarded for the PIE session you started. The lease is free.",
+        }),
+        lease_lapsed: reason,
+      });
+    }
 
     if (rel.outcome === "evicted") {
       const why: Record<EvictReason, string> = {
-        expired: "expired (held past the 10-minute limit while still running)",
+        expired: `lapsed (your session made no request for ${Math.round(config.pieLeaseTtlMs / 60000)} minutes)`,
         pie_ended: "was released because its PIE session stopped or crashed",
         pie_failed_start: "was released because PIE never started",
         editor_down: "was released because the editor became unreachable",
+        session_gone:
+          "was reclaimed because your MCP session's event stream closed and nothing was heard from it",
+        session_idle: "was reclaimed because your MCP session made no request for too long",
+        force_released: "was taken away by another agent with pie_lease_release force:true",
       };
       const reason = rel.reason ?? "expired";
       return withLease(
@@ -262,7 +495,9 @@ const pieStop = defineTool({
           status: "error",
           error_code: PIE_LEASE_LOST,
           error:
-            `Your PIE lease ${why[reason]}; you no longer hold it. The current ` +
+            `Your PIE lease ${why[reason]}, and ${
+              rel.holder ? `${rel.holder.label} has taken it since` : "it was taken from you"
+            }; you no longer hold it. The current ` +
             "editor state is not yours to stop — NOT forwarding pie_stop. Re-queue " +
             "with pie_start if you still need PIE.",
         },
@@ -283,8 +518,14 @@ const pieStop = defineTool({
             status: "error",
             error_code: PIE_NOT_HOLDER,
             error:
-              `You do not hold the PIE lease — it is held by ${rel.holder.label}. ` +
-              "Not stopping their session. Use pie_start to queue for your own.",
+              `You do not hold the PIE lease — it is held by ${rel.holder.label} ` +
+              `(session ${rel.holder.session_id}, last heard from ` +
+              `${Math.round(rel.holder.idle_ms / 1000)}s ago, session ${rel.holder.session_state}; ` +
+              `it lapses after ${Math.round(rel.holder.idle_limit_ms / 1000)}s of silence). ` +
+              "Not stopping their session. Use pie_start to queue for your own. The lease " +
+              "belongs to the MCP session that called pie_start: a different client process " +
+              "is a different session. If that holder is dead or was an earlier process of " +
+              "yours, pie_lease_release force:true takes the lease and stops its PIE.",
           },
           leaseBlock("not_holder", {
             holder: rel.holder,
@@ -295,7 +536,9 @@ const pieStop = defineTool({
       // Lease is FREE: forward to the bridge so an untracked/orphaned PIE (e.g.
       // one left running across a server restart, which wipes the lease) can
       // still be cleaned up. The bridge returns not_in_pie if nothing is running.
-      const orphanEnv = await ctx.conn.sendCommand("pie_stop", forwardStopParams(args));
+      const orphanEnv = await withRestore(
+        await ctx.conn.sendCommand("pie_stop", forwardStopParams(args)),
+      );
       return withLease(
         orphanEnv,
         leaseBlock("not_holder", {
@@ -307,9 +550,95 @@ const pieStop = defineTool({
     }
 
     // Holder → forward the stop to the bridge.
-    const stopEnv = await ctx.conn.sendCommand("pie_stop", forwardStopParams(args));
+    const stopEnv = await withRestore(
+      await ctx.conn.sendCommand("pie_stop", forwardStopParams(args)),
+    );
     return withLease(
       stopEnv,
+      leaseBlock("released", {
+        message: "PIE lease released; the next queued agent (if any) may now start.",
+      }),
+    );
+  },
+});
+
+// The explicit lease override. pie_stop is deliberately strict (only the holder
+// may stop PIE); this is the documented way to clear a lease whose holder is dead
+// or stuck, and it always says who held it.
+const pieLeaseRelease = defineTool({
+  name: "pie_lease_release",
+  domain: "pie",
+  description:
+    "Release the shared PIE lease and report who held it (result.previous_holder: " +
+    "session_id, label, held_ms, idle_ms, session_state 'connected'|'idle'|'gone'). " +
+    "Without force it releases only YOUR lease; if another session holds it you get " +
+    "error_code:pie_not_holder with that holder's details so you can judge whether " +
+    "it is dead. force:true takes the lease from whoever holds it — use it only for " +
+    "a holder that is gone or stuck (a live holder's next pie_stop is told " +
+    "pie_lease_lost and will not touch the next session). stop_pie (default true) " +
+    "also stops the PIE session that lease was running. Normally unnecessary: a " +
+    "holder whose MCP session dies is reclaimed automatically (its event stream " +
+    "closing + ~45s of silence, or 5 min without any request when it has no event " +
+    "stream), as is a queued session that stops re-calling pie_start (2 min). " +
+    "Read-only inspection of the lease is pie_get_state.",
+  input: z.object({
+    force: z
+      .boolean()
+      .default(false)
+      .describe("Take the lease even though another session holds it. Default false."),
+    stop_pie: z
+      .boolean()
+      .default(true)
+      .describe("Also stop the PIE session the released lease was running. Default true."),
+  }),
+  annotations: { idempotentHint: true },
+  handler: async (args, ctx: ToolContext) => {
+    const sessionId = sessionOf(ctx);
+    const snap = snapshot(sessionId);
+
+    if (!snap.holder) {
+      return withLease(
+        { status: "success", result: { released: false, previous_holder: null } },
+        leaseBlock("free", { message: "The PIE lease was not held by anyone." }),
+      );
+    }
+
+    if (!snap.you_hold && !args.force) {
+      return withLease(
+        {
+          status: "error",
+          error_code: PIE_NOT_HOLDER,
+          error:
+            `The PIE lease is held by ${snap.holder.label} (session ${snap.holder.session_id}, ` +
+            `held ${Math.round(snap.holder.held_ms / 1000)}s, last heard from ` +
+            `${Math.round(snap.holder.idle_ms / 1000)}s ago, session ${snap.holder.session_state}). ` +
+            "Nothing was released. If that holder is dead or stuck, call pie_lease_release " +
+            "with force:true.",
+          result: { released: false, previous_holder: snap.holder },
+        },
+        leaseBlock("not_holder", {
+          holder: snap.holder,
+          message: "Pass force:true to take the lease from another session.",
+        }),
+      );
+    }
+
+    const forced = forceRelease(sessionId);
+    const result: Record<string, unknown> = {
+      released: forced.released,
+      forced: !snap.you_hold,
+      previous_holder: forced.previous,
+    };
+    if (args.stop_pie) {
+      // Best-effort: not_in_pie simply means there was nothing left to stop.
+      const stop = await ctx.conn.sendCommand("pie_stop", {});
+      result.pie_stop =
+        stop.status === "success"
+          ? { stopped: true }
+          : { stopped: false, error_code: stop.error_code ?? null, error: stop.error ?? null };
+    }
+    return withLease(
+      { status: "success", result },
       leaseBlock("released", {
         message: "PIE lease released; the next queued agent (if any) may now start.",
       }),
@@ -322,8 +651,14 @@ const pieGetState = defineTool({
   domain: "pie",
   description:
     "Check if a Play-In-Editor session is running and get world info, PLUS the " +
-    "shared lease state: who holds PIE, the FIFO wait queue, and whether YOU hold " +
-    "it (result.pie_lease). Read-only — does not affect the lease.",
+    "shared lease state: who holds PIE (with idle_ms / session_state), the FIFO wait " +
+    "queue, and whether YOU hold it (result.pie_lease). Also reports the map loaded " +
+    "in the EDITOR: editor_map (package path), editor_map_dirty, and — only while " +
+    "the PIE session that is RUNNING was started by a pie_start that replaced the " +
+    "editor's map — editor_map_before_pie_start (it is never reported once PIE has " +
+    "stopped, and never carried over from an earlier session), so you can assert " +
+    "which map a pie_start without map_path would play. Read-only — does not affect " +
+    "the lease.",
   input: z.object({
     random_string: z
       .string()
@@ -406,18 +741,46 @@ const pieSendKeystrokesInput = z.object({
         "event_type ('pressed'|'released', required), delay_ms (optional, waits " +
         "before the event), modifiers (optional shift/ctrl/alt/cmd).",
     ),
+  injection: z
+    .enum(["slate", "player_controller"])
+    .optional()
+    .default("slate")
+    .describe(
+      "Where each event enters the engine during PIE. 'slate' (default): at the Slate " +
+        "application, exactly where a hardware key enters — Slate input preprocessors " +
+        "(IInputProcessor chains, e.g. a global Escape handler) see it first, then the " +
+        "focused widget (in-game UI included), then the game viewport → PlayerController → " +
+        "Enhanced Input. 'player_controller': handed straight to APlayerController::InputKey, " +
+        "bypassing Slate entirely (no preprocessor, no widget, no viewport sees it) — needs no " +
+        "focus and never moves it; use it for pure gameplay input when you must not disturb " +
+        "editor focus. Outside PIE events always go through Slate to the editor's focused widget.",
+    ),
   focus_viewport: z
+    .boolean()
+    .optional()
+    .describe(
+      "Keyboard-focus policy. With injection 'slate': omitted (default) = focus the PIE game " +
+        "viewport only when keyboard focus is currently OUTSIDE the game, so the key cannot land " +
+        "in an editor panel while an in-game menu that holds focus keeps it; true = always focus " +
+        "the viewport widget itself (takes focus away from in-game UI); false = never change focus " +
+        "(the key goes to preprocessors and whatever is focused — possibly the editor). With " +
+        "injection 'player_controller': true focuses the viewport first so a HELD key survives the " +
+        "engine's flush-on-focus-loss; default false. Focusing the viewport takes keyboard focus " +
+        "from the editor window.",
+    ),
+  game_only: z
     .boolean()
     .optional()
     .default(false)
     .describe(
-      "Opt-in (default false). When true, focuses the PIE game viewport before " +
-        "injecting each event so a HELD key reaches polled input (a pawn calling " +
-        "IsInputKeyDown each frame). Without it, the editor — not the PIE viewport — " +
-        "holds Slate keyboard focus, so the engine flushes the simulated press " +
-        "(FlushPressedKeys on viewport-focus-loss) before the pawn polls it. Enabling " +
-        "this STEALS keyboard focus from the editor window, so leave it off unless you " +
-        "specifically need sustained polled input; no-op outside PIE.",
+      "Deliver the key to the GAME without letting the editor's play-session shortcuts act on " +
+        "it. The editor binds its PIE commands to plain keys — Stop is Escape by default — and " +
+        "checks them BEFORE the game sees the key, so a Slate-injected Escape ENDS the PIE " +
+        "session. true = for this one event the matching editor play-session command is " +
+        "switched off (Slate preprocessors, focused widgets and the PlayerController still get " +
+        "the key normally). Default false = real-keyboard behaviour. Each result reports " +
+        "editor_play_command (the editor command bound to that key, if any) and " +
+        "editor_play_command_suppressed.",
     ),
 });
 
@@ -430,9 +793,31 @@ const pieSendKeystrokes = defineTool<typeof pieSendKeystrokesInput>({
     "Send one or more keyboard input events with optional delays. Each event " +
     "(key + 'pressed'/'released', optional delay_ms/modifiers) is sent in order; " +
     "delays are handled server-side so you get one response when done. " +
+    "WARNING — ESCAPE ENDS PIE: the editor's 'Stop' play-session shortcut is Escape " +
+    "by default and is evaluated before the game sees the key, so sending Escape " +
+    "with the default injection stops the PIE session (exactly as a real key press " +
+    "does). To press Escape IN the game (close a menu, open a pause screen) pass " +
+    "game_only:true; a result that carries editor_play_command:'StopPlaySession' " +
+    "with editor_play_command_suppressed:false means the key just stopped PIE. " +
+    "During PIE events are injected at the Slate application level by default (injection:'slate'), " +
+    "so input preprocessors, focused widgets and the game all see them like a real key press; " +
+    "injection:'player_controller' is the old direct-to-PlayerController path that bypasses Slate. " +
+    "Each per-event result reports injection (the path actually used — a mouse-button key or a " +
+    "viewport-less PIE world falls back to player_controller with a note), handled, focus_changed " +
+    "and focused_widget. Key events only: no character/text-entry events are generated, so this " +
+    "does not type into text boxes. A key held as 'pressed' stays down until you send 'released'. " +
     'Example single tap: [{"key":"I","event_type":"pressed"},{"key":"I","event_type":"released","delay_ms":50}].',
   input: pieSendKeystrokesInput,
   handler: async (args, ctx: ToolContext) => {
+    if (args.game_only) {
+      // An older plugin ignores game_only — an Escape would stop PIE after all.
+      const tooOld = await pluginTooOld(
+        ctx.conn,
+        PLUGIN_PROTOCOL.gameOnlyKeys,
+        "pie_send_keystrokes game_only",
+      );
+      if (tooOld) return tooOld;
+    }
     const events = args.actions;
     const results: unknown[] = [];
     for (const event of events) {
@@ -442,8 +827,10 @@ const pieSendKeystrokes = defineTool<typeof pieSendKeystrokesInput>({
         key: event.key,
         event_type: event.event_type,
         modifiers: event.modifiers ?? {},
+        injection: args.injection,
       };
-      if (args.focus_viewport) params.focus_viewport = true;
+      if (args.focus_viewport !== undefined) params.focus_viewport = args.focus_viewport;
+      if (args.game_only) params.game_only = true;
       results.push(await ctx.conn.sendCommand("pie_send_keystrokes", params));
     }
     return { success: true, events_sent: results.length, results };
@@ -454,28 +841,55 @@ const pieSendMouse = bridgeTool({
   name: "pie_send_mouse",
   domain: "pie",
   description:
-    "Send a mouse input event (move, click, release) at screen (x,y). " +
-    "event_type: 'move' (default), 'pressed', or 'released'; button: 'left' " +
-    "(default), 'right', or 'middle' (for press/release).",
+    "Send a mouse event at (x,y). Coordinates are PIE game-viewport pixels by default " +
+    "(coordinate_space:'viewport' — origin at the viewport's top-left, the same pixels as a " +
+    "game-viewport screenshot; a point outside the viewport is refused with out_of_range). " +
+    "'window' = pixels from the top-left of the window hosting the PIE viewport (title bar / " +
+    "toolbars included); 'screen' = absolute desktop pixels (the pre-GAP-076 behaviour, and the " +
+    "only space usable outside PIE). event_type: 'move' (default), 'pressed', 'released', or " +
+    "'click' (move + press + release delivered in one editor tick — the reliable way to actuate " +
+    "a UI button, since hover survives no tick in between). button: 'left' (default) / 'right' / " +
+    "'middle'. modifiers {shift,ctrl,alt,cmd} ride on the pointer event (what Slate/UMG widgets " +
+    "read, e.g. ctrl+click); gameplay code that POLLS a modifier key needs that key held via " +
+    "pie_send_keystrokes instead. Events enter at the Slate application (input preprocessors → " +
+    "mouse captor or hit-tested widget → game viewport → PlayerController). The result reports " +
+    "screen_x/screen_y, widget_under_point, over_pie_viewport, handled, viewport_button_down and, " +
+    "for a release, release_forced_to_viewport (true when the game had seen the press but Slate " +
+    "routed the release elsewhere, so it was delivered to the game viewport directly). The real OS " +
+    "cursor is not moved.",
   input: z.object({
-    x: z.number().describe("Screen X coordinate."),
-    y: z.number().describe("Screen Y coordinate."),
+    x: z.number().describe("X in coordinate_space units (default: PIE viewport pixels)."),
+    y: z.number().describe("Y in coordinate_space units (default: PIE viewport pixels)."),
     event_type: z
-      .string()
+      .enum(["move", "pressed", "released", "click"])
       .default("move")
-      .describe('"move", "pressed", or "released".'),
+      .describe('"move", "pressed", "released", or "click" (move+press+release in one tick).'),
     button: z
-      .string()
+      .enum(["left", "right", "middle"])
       .default("left")
-      .describe('"left", "right", or "middle" (for press/release events).'),
+      .describe('"left", "right", or "middle" (for pressed/released/click).'),
+    coordinate_space: z
+      .enum(["viewport", "window", "screen"])
+      .default("viewport")
+      .describe(
+        "'viewport' (default): pixels from the PIE game viewport's top-left. 'window': pixels from " +
+          "the top-left of the window hosting the PIE viewport. 'screen': absolute desktop pixels.",
+      ),
+    modifiers: KeyModifiers.optional().describe(
+      '{"shift","ctrl","alt","cmd"} booleans carried on the pointer event.',
+    ),
   }),
-  // All four keys always sent (matches Python).
-  params: (a) => ({
-    x: a.x,
-    y: a.y,
-    event_type: a.event_type,
-    button: a.button,
-  }),
+  params: (a) => {
+    const p: Record<string, unknown> = {
+      x: a.x,
+      y: a.y,
+      event_type: a.event_type,
+      button: a.button,
+      coordinate_space: a.coordinate_space,
+    };
+    if (a.modifiers) p.modifiers = a.modifiers;
+    return p;
+  },
 });
 
 // Reproduce a camera pose inside the LIVE PIE world and screenshot it. The
@@ -499,11 +913,18 @@ const pieCaptureFromPose = bridgeTool({
   description:
     "Capture a screenshot from an EXACT camera pose inside the running game (PIE), through the " +
     "real game render path — no character or camera navigation. Spawns a transient camera at the " +
-    "pose, swaps the player's view target to it (instant), waits a few frames for it to composite, " +
-    "captures the game viewport, then (by default) restores the original view and destroys the temp " +
-    "camera. Requires PIE running. Feed it location/rotation/fov/aspect from editor_viewport_get_camera " +
+    "pose, swaps the player's view target to it (instant) and, after every world tick, re-asserts " +
+    "it and writes the pose into the player's camera cache — so the rendered view does not depend " +
+    "on what the game does with the view target (a spectator following another pawn, a cinematic). " +
+    "After a few enforced frames it VERIFIES that the last rendered view was the requested pose, " +
+    "captures the game viewport, then (by default) hands the view back and destroys the temp " +
+    "camera. If the pose could not be honoured (the game overrides the camera after the world " +
+    "tick, the PIE world is not ticking, or PIE ended) the call FAILS with engine_busy and writes " +
+    "no image — it never returns a picture of some other view. Requires PIE running. Feed it " +
+    "location/rotation/fov/aspect from editor_viewport_get_camera " +
     "to reproduce a human-framed editor shot in-game. Returns result.path (status 'captured' once the " +
-    "bridge confirms the file). This is the sanctioned way to get a reproducible in-game screenshot of " +
+    "bridge confirms the file), view_target_before and view_target_was_own_pawn. An existing file " +
+    "at the output path is replaced. This is the sanctioned way to get a reproducible in-game screenshot of " +
     "a fixed view for visual validation — never hand-fly the PIE camera to a spot and screenshot.",
   input: z.object({
     location: PoseVec3.describe(
@@ -906,6 +1327,7 @@ const pieInjectInputAction = bridgeTool({
 export const pieTools: ToolDef[] = [
   pieStart,
   pieStop,
+  pieLeaseRelease,
   pieGetState,
   pieQuery,
   pieSendKeystrokes,

@@ -249,6 +249,7 @@ editorSuite("physics", (ctx) => {
     const result = await ctx.mcp.expect("physics_set_body_collision", {
       path: physicsAsset,
       collision_enabled: "QueryAndPhysics",
+      all_bodies: true, // "every body" must be asked for; an empty call is refused
       save: false,
     });
     expect(result.num_changed).toBeDefined();

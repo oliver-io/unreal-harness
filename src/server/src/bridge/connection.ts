@@ -26,10 +26,30 @@ import { buildInProgress } from "../build/lock.ts";
  * retried (re-sending a non-idempotent mutator duplicates it). See GAP-003.
  */
 class PostSendError extends Error {
-  constructor(message: string) {
+  /**
+   * `timeout` — our receive timer fired (the editor may still be working);
+   * `dropped` — the socket closed / errored before a complete reply arrived.
+   */
+  constructor(
+    message: string,
+    readonly kind: "timeout" | "dropped",
+  ) {
     super(message);
     this.name = "PostSendError";
   }
+}
+
+/** Per-call transport options. */
+export interface SendOptions {
+  /**
+   * The command is a pure read: re-sending it cannot duplicate a side effect.
+   * Set ONLY from an explicit per-tool declaration (`bridgeTool` derives it from
+   * `readOnlyHint && idempotentHint`) — never inferred from a name. Default
+   * false. When true, a connection DROPPED after the payload was sent is retried
+   * with backoff (a receive TIMEOUT is still not retried: the read may be running
+   * on the editor's game thread, and re-sending would queue a second copy).
+   */
+  idempotent?: boolean;
 }
 
 const MAX_RETRIES = 3;
@@ -46,8 +66,12 @@ const READINESS_TIMEOUT_MS = 120_000;
 const READINESS_POLL_BASE_MS = 500;
 const READINESS_POLL_MAX_MS = 3_000;
 
-/** Commands that bypass the boot gate: the probe itself + the liveness check. */
-const GATE_BYPASS = new Set(["mcp_status", "ping"]);
+/**
+ * Commands that bypass the boot gate: the probe itself, the liveness check, and
+ * the modal-dialog dismissal (answered on the bridge's network thread; a dialog
+ * raised during startup is exactly what keeps the editor from ever becoming ready).
+ */
+const GATE_BYPASS = new Set(["mcp_status", "ping", "editor_modal_dismiss"]);
 
 // Commands that need the long receive timeout (canonical wire names). A miss
 // only costs the default 30s timeout instead of 300s.
@@ -118,6 +142,7 @@ export class UnrealConnection {
   async sendCommand(
     command: string,
     params: Record<string, unknown> = {},
+    opts: SendOptions = {},
   ): Promise<Envelope> {
     if (!GATE_BYPASS.has(command)) {
       const gate = await this.awaitEditorReady();
@@ -168,7 +193,7 @@ export class UnrealConnection {
       return this.driveLiveCodingCompile(params);
     }
 
-    return this.dispatch(command, params);
+    return this.dispatch(command, params, opts);
   }
 
   /**
@@ -179,6 +204,7 @@ export class UnrealConnection {
   private async dispatch(
     command: string,
     params: Record<string, unknown>,
+    opts: SendOptions = {},
   ): Promise<Envelope> {
     let lastError = "";
     for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
@@ -193,6 +219,27 @@ export class UnrealConnection {
         // surfaces as an error envelope instead of a retry.
         if (err instanceof PostSendError) {
           this.editorReady = false;
+          // A declared-idempotent READ whose connection was dropped mid-flight is
+          // safe to re-send (nothing to duplicate) — retry it with backoff. The
+          // bridge serves one connection at a time and can drop one under load
+          // without ever running the command; a later attempt succeeds.
+          if (opts.idempotent === true && err.kind === "dropped") {
+            lastError = err.message;
+            if (attempt < MAX_RETRIES) {
+              await sleep(backoff(attempt));
+              continue;
+            }
+            return envelopeError(
+              `Read command '${command}' lost its connection ${MAX_RETRIES + 1} times ` +
+                `(${err.message}). It is read-only, so it was retried each time.`,
+              {
+                code: "engine_busy",
+                hint:
+                  "The editor bridge kept dropping the connection before replying. Check build_status / " +
+                  "mcp_status; if the editor is up, re-issue the read (it has no side effects).",
+              },
+            );
+          }
           return envelopeError(
             `Command '${command}' did not return a response in time (${err.message}). ` +
               `The payload was sent and may still be executing in the editor — it was NOT ` +
@@ -280,7 +327,7 @@ export class UnrealConnection {
 
       const decoder = new TextDecoder("utf-8", { fatal: true });
       // A recv timeout always means the payload was already sent → non-retryable.
-      const overall = setTimeout(() => fail(`recv timeout after ${recvTimeout}ms`, true), recvTimeout);
+      const overall = setTimeout(() => fail(`recv timeout after ${recvTimeout}ms`, "timeout"), recvTimeout);
       const connectTimer = setTimeout(
         () => fail(`connect timeout after ${CONNECT_TIMEOUT_MS}ms`),
         CONNECT_TIMEOUT_MS,
@@ -303,13 +350,14 @@ export class UnrealConnection {
         resolve(env);
       };
 
-      const fail = (msg: string, postSend = false) => {
+      const fail = (msg: string, kind: "timeout" | "dropped" = "dropped") => {
         if (settled) return;
         settled = true;
         cleanup();
-        // A failure after the payload was sent is non-retryable regardless of which
-        // callback reported it (recv timeout, socket error, or a post-send close).
-        reject(postSend || payloadSent ? new PostSendError(msg) : new Error(msg));
+        // A failure after the payload was sent is a PostSendError regardless of which
+        // callback reported it (recv timeout, socket error, or a post-send close) —
+        // non-retryable unless the caller declared the command an idempotent read.
+        reject(kind === "timeout" || payloadSent ? new PostSendError(msg, kind) : new Error(msg));
       };
 
       /** Try to parse everything received so far as one JSON object. */
