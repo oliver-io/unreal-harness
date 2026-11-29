@@ -32,6 +32,8 @@ DEFINE_LOG_CATEGORY(LogUnrealMCP);
 #include "UObject/UObjectIterator.h"
 #include "Engine/Selection.h"
 #include "EditorAssetLibrary.h"
+#include "EditorScriptingHelpers.h"
+#include "Editor.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Engine/BlueprintGeneratedClass.h"
 #include "Misc/PackageName.h"
@@ -309,6 +311,31 @@ bool FMCPCommonUtils::IsBlockedFromDryRun(const FString& CommandType)
     return BlockedCommands.Contains(CommandType);
 }
 
+UObject* FMCPCommonUtils::LoadAssetForRead(const FString& AnyAssetPath)
+{
+    const bool bPieActive = GEditor && (GEditor->PlayWorld != nullptr || GIsPlayInEditorWorld);
+    if (!bPieActive)
+    {
+        // Unchanged outside PIE: the editor-scripting load (registered-asset checks included).
+        return UEditorAssetLibrary::LoadAsset(AnyAssetPath);
+    }
+
+    // During PIE UEditorAssetLibrary::LoadAsset refuses unconditionally
+    // (EditorAssetSubsystem.cpp:435 → EditorScriptingHelpers.cpp:155). Reading an asset
+    // is still safe: resolve the path the same way, then find it in memory or load it.
+    FString FailureReason;
+    const FString ObjectPath = EditorScriptingHelpers::ConvertAnyPathToObjectPath(AnyAssetPath, FailureReason);
+    if (ObjectPath.IsEmpty())
+    {
+        return nullptr;
+    }
+    if (UObject* InMemory = StaticFindObject(UObject::StaticClass(), nullptr, *ObjectPath))
+    {
+        return InMemory;
+    }
+    return StaticLoadObject(UObject::StaticClass(), nullptr, *ObjectPath, nullptr, LOAD_NoWarn);
+}
+
 bool FMCPCommonUtils::IsBlockedDuringPie(const FString& CommandType)
 {
     // Asset mutate/load commands that MUST NOT run while a Play-In-Editor session
@@ -432,6 +459,10 @@ bool FMCPCommonUtils::IsBlockedDuringPie(const FString& CommandType)
 
         // ── Static mesh bake / collision / sockets ────────────────────────
         TEXT("asset_bake_dynamic_to_static_mesh"), TEXT("mesh_set_collision"),
+        // mesh_get_collision is a read, but every UStaticMeshEditorSubsystem getter it
+        // reports refuses during PIE (CheckIfInEditorAndPIE → -1 / CTF_UseDefault), so
+        // it would answer with bogus counts — refuse it honestly instead (GAP-109).
+        TEXT("mesh_get_collision"),
         TEXT("mesh_add_socket"), TEXT("mesh_modify_socket"), TEXT("mesh_remove_socket"),
 
         // ── StateTree authoring (compile/save/state/node/transition mutate) ─

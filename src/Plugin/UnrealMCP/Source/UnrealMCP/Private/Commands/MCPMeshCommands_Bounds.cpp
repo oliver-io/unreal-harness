@@ -40,7 +40,9 @@ TSharedPtr<FJsonObject> FMCPMeshCommands::HandleGetStaticMeshBounds(const TShare
 			TEXT("`static_mesh_path` is required (string, non-empty) — an object/package path to a UStaticMesh asset (e.g. /Game/Meshes/SM_Bike or /Engine/BasicShapes/Cube). Use asset_list with asset_type='StaticMesh' to discover meshes."));
 	}
 
-	UStaticMesh* Mesh = Cast<UStaticMesh>(UEditorAssetLibrary::LoadAsset(AssetPath));
+	// PIE-safe read load (GAP-109): UEditorAssetLibrary::LoadAsset returns null while PIE
+	// runs, which made this read answer asset_not_found during PIE.
+	UStaticMesh* Mesh = Cast<UStaticMesh>(FMCPCommonUtils::LoadAssetForRead(AssetPath));
 	if (!Mesh)
 	{
 		return FMCPCommonUtils::CreateErrorResponse(

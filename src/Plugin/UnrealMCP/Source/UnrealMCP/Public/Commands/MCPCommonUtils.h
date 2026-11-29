@@ -188,6 +188,17 @@ public:
      *  from this set simply keeps its prior (pre-gate) behavior during PIE. */
     static bool IsBlockedDuringPie(const FString& CommandType);
 
+    /** Load a content asset for a READ-ONLY command, also while PIE runs (GAP-109).
+     *  Outside PIE this is exactly UEditorAssetLibrary::LoadAsset. During PIE that
+     *  path returns null by design (UEditorAssetSubsystem::LoadAsset →
+     *  EditorScriptingHelpers::CheckIfInEditorAndPIE refuses while GEditor->PlayWorld
+     *  is set), which surfaced as a misleading asset_not_found; here the same path
+     *  normalisation (ConvertAnyPathToObjectPath — package path, object path or
+     *  Class'…' export text) is followed by a find of the in-memory object, else a
+     *  StaticLoadObject. Use only where the caller never edits or saves the asset —
+     *  mutators stay behind IsBlockedDuringPie. Returns null when nothing resolves. */
+    static UObject* LoadAssetForRead(const FString& AnyAssetPath);
+
     /** Domain-first naming alias resolver — see todo/14_naming_migration.md.
      *  Canonical (new) names are routed to their existing dispatched names so
      *  the rest of the bridge stays unchanged. Net-add: unrecognized inputs

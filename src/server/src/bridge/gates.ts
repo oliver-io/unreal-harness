@@ -77,7 +77,7 @@ export const PIE_BLOCKED: ReadonlySet<string> = new Set([
   "material_create", "material_create_instance", "material_delete_expression",
   "material_function_create", "material_instance_set_parameter",
   "material_reparent_instance", "material_set_expression_property",
-  "material_set_property", "mesh_add_socket", "mesh_build_bend_chain",
+  "material_set_property", "mesh_add_socket", "mesh_build_bend_chain", "mesh_get_collision",
   "mesh_modify_socket", "mesh_remove_socket", "mesh_set_collision",
   "mesh_set_mesh_material_color", "mesh_set_physics_asset",
   "mesh_set_static_mesh_material", "mesh_set_static_mesh_properties",

@@ -202,7 +202,8 @@ const meshGetCollision = bridgeTool({
   description:
     "Read an existing UStaticMesh's collision setup (non-destructive) — the investigate " +
     "step before mesh_set_collision. Returns has_body_setup, collision_complexity, and " +
-    "simple/convex/box/sphere/capsule counts.",
+    "simple/convex/box/sphere/capsule counts. Refused with pie_active while PIE runs (the " +
+    "engine's collision getters refuse during PIE).",
   input: z.object({
     asset_path: z.string().min(1).describe("Object/package path to the static mesh."),
   }),

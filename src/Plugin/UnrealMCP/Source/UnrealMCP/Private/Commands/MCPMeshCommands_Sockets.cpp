@@ -34,7 +34,10 @@ namespace
 	// ResolveStaticMesh in MCPMeshCommands_Collision.cpp (two anon-namespace fns in one TU → C2084).
 	UStaticMesh* ResolveStaticMeshForSocket(const FString& AssetPath)
 	{
-		return Cast<UStaticMesh>(UEditorAssetLibrary::LoadAsset(AssetPath));
+		// PIE-safe read load (GAP-109): UEditorAssetLibrary::LoadAsset returns null while PIE
+		// runs, which made mesh_list_sockets answer asset_not_found during PIE. The socket
+		// mutators share this resolver but never reach it during PIE (IsBlockedDuringPie).
+		return Cast<UStaticMesh>(FMCPCommonUtils::LoadAssetForRead(AssetPath));
 	}
 
 	// NAME-DISTINCT (…ForSocketList) to avoid a unity-build clash with the identically-shaped

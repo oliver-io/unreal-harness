@@ -2191,8 +2191,8 @@ done by hand against a different project's editor.
 - **Root cause (two parts):** (1) the test called `mcp.command(...)` and read
   `resp["status"]`, but since strict parameters a direct call's schema refusal carries the
   protocol `isError` flag, which `MCPClient._acall` raises as `MCPToolError`
-  (`tests/harness/mcp_client.py:119`). (2) `MCPClient._run` then re-wrapped *every* exception
-  as `MCPError` (`mcp_client.py:164`, before the fix), so the `except MCPToolError` in the
+  (`tests/harness/mcp_client.py:122`). (2) `MCPClient._run` then re-wrapped *every* exception
+  as `MCPError` (`MCPClient._run`, `mcp_client.py:160`; the new `except MCPToolError` is :166), so the `except MCPToolError` in the
   `rejected` helpers of `test_guardrails.py` and `test_navigation.py` could never fire — those
   `invalid_params` assertions were latently broken the same way (not observed live this pass;
   read from the code).
@@ -2205,3 +2205,31 @@ done by hand against a different project's editor.
   `test_pie.py` (`pie_capture_from_pose` with `location: "0,0,500"`).
 - **Verify live:** `UE_MCP_ATTACH_ANY=1 bash tests/run.sh --ue-attach --ue-mode=gui
   integration/test_unattended.py integration/test_guardrails.py integration/test_navigation.py`.
+
+## GAP-109 — `mesh_list_sockets` / `mesh_get_bounds` answered `asset_not_found` while PIE ran — FIXED 2026-11-29 (plugin rebuild + server restart; uncompiled)
+- **Symptom (verification pass 10, build 16):** `mesh_list_sockets` and `mesh_get_bounds` on
+  `/Game/Hyper/ResourcePack/Tools/Hatchet/SM_Hatchet_Iron` (package path and `.SM_Hatchet_Iron`
+  object path) returned `asset_not_found` — "Could not load a UStaticMesh at: …" / "No
+  UStaticMesh at …" — during PIE; with PIE stopped the same call succeeded (`Left_Hand` socket).
+- **Root cause:** both resolved the mesh through `UEditorAssetLibrary::LoadAsset`
+  (`MCPMeshCommands_Sockets.cpp:37`, `MCPMeshCommands_Bounds.cpp:42`, before the fix) →
+  `UEditorAssetSubsystem::LoadAsset`, which returns null whenever PIE runs
+  (EditorAssetSubsystem.cpp:435 → `EditorScriptingHelpers::CheckIfInEditorAndPIE`,
+  EditorScriptingHelpers.cpp:155: `GEditor->PlayWorld || GIsPlayInEditorWorld`). Neither is in
+  `IsBlockedDuringPie`, so the refusal surfaced as "not found". The asset was fine.
+- **Fix:** `FMCPCommonUtils::LoadAssetForRead` (`MCPCommonUtils.h:200`, `MCPCommonUtils.cpp:314`)
+  — outside PIE exactly `UEditorAssetLibrary::LoadAsset`; during PIE the same path normalisation
+  (`EditorScriptingHelpers::ConvertAnyPathToObjectPath`, no PIE check) then `StaticFindObject`,
+  else `StaticLoadObject`. Used by `mesh_get_bounds` (`MCPMeshCommands_Bounds.cpp:45`) and the
+  socket resolver (`MCPMeshCommands_Sockets.cpp:40`; the socket mutators share it but stay
+  PIE-gated). `mesh_get_collision` cannot be made to work the same way — every
+  `UStaticMeshEditorSubsystem` getter it reports also calls `CheckIfInEditorAndPIE` and returns
+  -1 / `CTF_UseDefault` — so it joins the PIE gate (`MCPCommonUtils.cpp:465`, mirrored in
+  `src/server/src/bridge/gates.ts`) and answers `pie_active` instead of a misleading error.
+- **Same family, not changed here:** ~70 other `UEditorAssetLibrary::LoadAsset` call sites;
+  the mutators among them are PIE-gated, the remaining read paths still report "not found"
+  during PIE — move a read onto `LoadAssetForRead` when it is hit.
+- **Verify live after the rebuild + server restart:** `pie_start` → `mesh_list_sockets
+  {static_mesh_path:"/Game/Hyper/ResourcePack/Tools/Hatchet/SM_Hatchet_Iron"}` lists
+  `Left_Hand`; `mesh_get_bounds` on the same path (and the `.SM_Hatchet_Iron` form) returns
+  bounds; `mesh_get_collision` → `pie_active`; `pie_stop` → all three answer as before.
