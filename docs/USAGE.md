@@ -351,7 +351,8 @@ bp_create_blueprint(parent_class=…)
   | `before`, `after` | the property now and after the write, as Unreal export text (`1.000000`, `(X=1.0,Y=2.0,Z=3.0)`, an object path) |
   | `would_change` | `before != after` |
   | `diff.properties_changed[]` | `{node, prop, before, after}` — empty when nothing would change; `diff.would_change` / `diff.would_create_override` repeat the flags |
-  | `template_path` | the template the component's defaults are read from today |
+  | `template_path` | the template the write would land on — the same object the real call reports as `template_path`. When an override would be created it is the predicted override path in **this** Blueprint's generated class (`<BP>_C:<name>`, as the engine names it) |
+  | `source_template_path` | the template the component's defaults are read from today — for an inherited component without an override, the ancestor's template, which the write never touches (GAP-110) |
 
   A write that would fail is `invalid_argument`, exactly as the real call would be. One case cannot be previewed and is refused: a dotted path that descends into an object **outside** the template — a referenced asset (`StaticMesh.SomeProperty`). The real call would change that shared asset, not this Blueprint's component defaults. Needs plugin protocol 5 (an older binary answers `dry_run_unsupported`).
 

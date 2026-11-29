@@ -450,7 +450,9 @@ const bpSetComponentProperty = bridgeTool({
     "dirtied, no object is constructed): the value is applied to a scratch copy of the property value, so the path and value type " +
     "are validated by the real setter, and the result carries origin, inherited, has_override, " +
     "would_create_override, write_target (own_template | override_template | class_default_component), " +
-    "before / after (Unreal export text), would_change, and diff.properties_changed[{node, prop, before, " +
+    "before / after (Unreal export text), would_change, template_path (the template the write would land on — " +
+    "for a would-be override, the override in THIS Blueprint's class), source_template_path (the template the " +
+    "defaults are read from today), and diff.properties_changed[{node, prop, before, " +
     "after}] (empty when the value would not change). A write that would fail is invalid_argument, as the real " +
     "call would be; a dotted path that descends into a referenced ASSET cannot be previewed (the real call " +
     "would change that asset, not this Blueprint)." +

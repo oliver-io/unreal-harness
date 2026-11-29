@@ -2233,3 +2233,27 @@ done by hand against a different project's editor.
   {static_mesh_path:"/Game/Hyper/ResourcePack/Tools/Hatchet/SM_Hatchet_Iron"}` lists
   `Left_Hand`; `mesh_get_bounds` on the same path (and the `.SM_Hatchet_Iron` form) returns
   bounds; `mesh_get_collision` → `pie_active`; `pie_stop` → all three answer as before.
+
+## GAP-110 — `bp_set_component_property dry_run` reported the PARENT's template as `template_path` when an override would be created — FIXED 2026-11-29 (plugin rebuild; uncompiled)
+- **Symptom (verification pass 10, build 16):** dry run on `BaseMesh` of
+  `/Game/MedievalCS/TreeCutting/BP_MCS_ChoppableTree_MaterialBased` (`origin:
+  "inherited_blueprint"`, `would_create_override: true`, `write_target: "override_template"`)
+  answered `template_path: "…BP_MaterialBased_ChoppableTree_Base_C:BaseMesh_GEN_VARIABLE"` — the
+  parent's template, reading as if the parent would be written.
+- **Cause:** the dry run reported `FWritePreview::EffectiveTemplatePath` (the template read
+  from today, `MCPBlueprintComponentPreview.cpp:168`), while the real call reports the template
+  it wrote — `AcquireEditableTemplate` creates the override in the child via
+  `UInheritableComponentHandler::CreateOverridenComponentTemplate`
+  (`MCPBlueprintComponentTemplates.cpp:245`). The real call was always correct (child override;
+  parent untouched); only the preview's field was misleading.
+- **Fix (dry-run reply only; the real call is unchanged):** new `FWritePreview::WriteTemplatePath`
+  (`MCPBlueprintComponentTemplates.h:106`, computed at `MCPBlueprintComponentPreview.cpp:171-189`)
+  — the effective template for own / native / existing-override writes; for a would-be override
+  `<child generated class>:<archetype name>` (`ICH-` prefixed for an inherited DefaultSceneRoot),
+  as InheritableComponentHandler.cpp names it. The dry run's `template_path` is now that path
+  (matching the real call's field) and `source_template_path` carries the read source
+  (`MCPBlueprintCommands.cpp:1609-1610`). USAGE §2 table updated.
+- **Verify live after the rebuild:** the same dry run → `template_path`
+  `…/BP_MCS_ChoppableTree_MaterialBased.BP_MCS_ChoppableTree_MaterialBased_C:BaseMesh_GEN_VARIABLE`,
+  `source_template_path` the parent's; a real write on a scratch child reports the same
+  `template_path` with `created_override: true`.

@@ -29,12 +29,20 @@
 //     value, object reference → descend into the referenced object) and its leaf dispatch
 //     (object container → SetObjectProperty's per-type conversion, now
 //     SetPropertyValueFromJson; struct container → JsonValueToUProperty).
+//   - Engine/Private/InheritableComponentHandler.cpp — CreateOverridenComponentTemplate: the
+//     override is NewObject'd in the handler's outer (the child's generated class) named after
+//     FindBestArchetype's result (the nearest ancestor override, else the original template —
+//     the same object USCS_Node::GetActualComponentTemplate returns for a child without its own
+//     override), prefixed `ICH-` when it overrides the parent's DefaultSceneRoot node.
 
 #include "Commands/MCPBlueprintComponentTemplates.h"
 #include "Commands/MCPCommonUtils.h"
 
 #include "Components/ActorComponent.h"
 #include "Engine/Blueprint.h"
+#include "Engine/BlueprintGeneratedClass.h"
+#include "Engine/SCS_Node.h"
+#include "Engine/SimpleConstructionScript.h"
 #include "JsonObjectConverter.h"
 #include "UObject/UnrealType.h"
 
@@ -160,6 +168,26 @@ namespace MCPBlueprintComponentTemplates
         OutPreview.EffectiveTemplatePath = Effective->GetPathName();
         OutPreview.bHasOverride = HasOverride(Blueprint, Resolved);
         OutPreview.bWouldCreateOverride = Resolved.Origin == EOrigin::InheritedBlueprint && !OutPreview.bHasOverride;
+        OutPreview.WriteTemplatePath = OutPreview.EffectiveTemplatePath;
+        if (OutPreview.bWouldCreateOverride)
+        {
+            // GAP-110: the source template belongs to an ancestor; the write lands on a new
+            // override in THIS Blueprint's generated class (AcquireEditableTemplate).
+            OutPreview.WriteTemplatePath.Reset();
+            if (const UBlueprintGeneratedClass* BPGC = Cast<UBlueprintGeneratedClass>(Blueprint->GeneratedClass))
+            {
+                FString OverrideName = Effective->GetName();
+                const USimpleConstructionScript* NodeSCS = Resolved.Node ? Resolved.Node->GetSCS() : nullptr;
+                const USCS_Node* RootNode = NodeSCS ? NodeSCS->GetDefaultSceneRootNode() : nullptr;
+                if (RootNode && RootNode == Resolved.Node && RootNode->ComponentTemplate == Effective)
+                {
+                    // UInheritableComponentHandler::SCSDefaultSceneRootOverrideNamePrefix is
+                    // private; its value is "ICH-" (InheritableComponentHandler.cpp:19).
+                    OverrideName = TEXT("ICH-") + OverrideName;
+                }
+                OutPreview.WriteTemplatePath = BPGC->GetPathName() + TEXT(":") + OverrideName;
+            }
+        }
 
         // Validate the path on the real template (reading changes nothing) and find out
         // whether it stays inside the template.

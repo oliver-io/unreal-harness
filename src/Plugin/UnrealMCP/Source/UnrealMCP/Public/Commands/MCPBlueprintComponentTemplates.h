@@ -95,6 +95,15 @@ namespace MCPBlueprintComponentTemplates
     {
         /** The template this Blueprint reads the component from today (never created by the preview). */
         FString EffectiveTemplatePath;
+        /**
+         * The template the real write would land on — the real call's `template_path`.
+         * Own / native / an existing override: the effective template itself. An inherited
+         * component with no override yet: the override the engine would create, named as
+         * UInheritableComponentHandler::CreateOverridenComponentTemplate names it
+         * (<this Blueprint's generated class>:<archetype name>, `ICH-` prefixed for an
+         * inherited DefaultSceneRoot). Empty when it cannot be predicted (no generated class).
+         */
+        FString WriteTemplatePath;
         /** Inherited Blueprint component: this Blueprint already holds its own override template. */
         bool bHasOverride = false;
         /** Inherited Blueprint component with no override yet: the write would create one. */

@@ -362,6 +362,10 @@ def test_component_property_dry_run_previews_and_changes_nothing(mcp):
         assert preview.get("would_create_override") is True, preview
         assert preview.get("write_target") == "override_template", preview
         assert preview.get("would_change") is True, preview
+        # GAP-110: template_path is where the write lands (this child's generated class),
+        # source_template_path the parent's template it reads from today.
+        assert preview.get("source_template_path") != preview.get("template_path"), preview
+        assert "_GEN_VARIABLE" in preview.get("source_template_path", ""), preview
         assert float(preview["before"]) == pytest.approx(1.0), preview
         assert float(preview["after"]) == pytest.approx(4.25), preview
         changed = preview["diff"]["properties_changed"]
@@ -414,6 +418,7 @@ def test_component_property_dry_run_previews_and_changes_nothing(mcp):
             "value": 4.25,
         })
         assert real.get("created_override") is True, real
+        assert real.get("template_path") == preview.get("template_path"), (preview, real)
         assert has_override(child) is True
         after = mcp.expect("bp_set_component_property", {
             "blueprint_name": child,

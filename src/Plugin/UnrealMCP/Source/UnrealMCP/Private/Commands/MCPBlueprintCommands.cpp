@@ -1602,7 +1602,12 @@ TSharedPtr<FJsonObject> FMCPBlueprintCommands::HandleSetComponentProperty(const 
         Wrapped->SetStringField(TEXT("before"), Preview.Before);
         Wrapped->SetStringField(TEXT("after"), Preview.After);
         Wrapped->SetBoolField(TEXT("would_change"), Preview.bWouldChange);
-        Wrapped->SetStringField(TEXT("template_path"), Preview.EffectiveTemplatePath);
+        // template_path = where the write would land (the real call's template_path);
+        // source_template_path = where the defaults are read from today. They differ only
+        // when an override would be created — the source is then the ancestor's template,
+        // which the write never touches (GAP-110).
+        Wrapped->SetStringField(TEXT("template_path"), Preview.WriteTemplatePath);
+        Wrapped->SetStringField(TEXT("source_template_path"), Preview.EffectiveTemplatePath);
         return Wrapped;
     }
 

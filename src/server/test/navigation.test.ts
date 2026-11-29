@@ -273,7 +273,7 @@ describe("bp_set_component_property dry_run", () => {
     expect(acquire).toBeGreaterThan(preview);
     for (const field of [
       "origin", "inherited", "has_override", "would_create_override", "write_target", "before", "after",
-      "would_change", "properties_changed",
+      "would_change", "properties_changed", "template_path", "source_template_path",
     ]) {
       expect(handler).toContain(`TEXT("${field}")`);
       expect(registry.get("bp_set_component_property")!.description).toContain(field);
