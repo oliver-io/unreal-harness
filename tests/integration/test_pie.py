@@ -272,6 +272,77 @@ def test_pie_capture_from_pose_and_inject_input_action(mcp, tmp_path):
         assert width > 0 and height > 0, (width, height)
         assert_ready(mcp)
 
+        # The pose that was RENDERED is reported, from the viewport's own draw
+        # record, and it is the pose that was asked for (not the world origin —
+        # the defect where an {x,y,z} pose was parsed as zero and still reported
+        # success).
+        assert result.get("pose_verified") is True, result
+        rendered = result.get("rendered_pose") or {}
+        assert abs(rendered["location"]["z"] - 500.0) <= 1.0, result
+        assert abs(rendered["location"]["x"]) <= 1.0 and abs(rendered["location"]["y"]) <= 1.0, result
+        assert abs(rendered["rotation"]["pitch"] - (-90.0)) <= 0.2, result
+        assert result["pose_error"]["location_units"] <= 1.0, result
+        assert result["pose_error"]["rotation_degrees"] <= 0.1, result
+        assert result.get("restored") is True and result.get("parked") is False, result
+        game_view_target = result.get("view_target_before")
+        assert game_view_target, result
+        assert result.get("view_target_restored_to") == game_view_target, result
+
+        # restore:true handed the view back: a DIFFERENT read primitive agrees.
+        def _player():
+            players = mcp.expect("pie_query", {"query": "players"}).get("players") or []
+            assert players, "pie_query returned no players"
+            return players[0]
+        assert _player().get("view_target") == game_view_target, _player()
+
+        # Park at a second, distinct pose. pie_query — which reads the player's
+        # view point, not anything the capture wrote into its own result — must
+        # report THAT pose, and a view target that is not the game's.
+        parked = mcp.expect("pie_capture_from_pose", {
+            "location": {"x": 250.0, "y": -125.0, "z": 800.0},
+            "rotation": {"pitch": -45.0, "yaw": 30.0, "roll": 0.0},
+            "restore": False,
+            "filename": "pytest_pose_capture_parked",
+            "directory": str(tmp_path),
+        })
+        assert parked.get("status") == "captured", parked
+        assert parked.get("parked") is True and parked.get("restored") is False, parked
+        assert parked.get("view_target_before") == game_view_target, parked
+        player = _player()
+        assert player.get("view_target") != game_view_target, player
+        pov = player["camera_pov"]
+        assert abs(pov["location"]["x"] - 250.0) <= 1.0, player
+        assert abs(pov["location"]["y"] - (-125.0)) <= 1.0, player
+        assert abs(pov["location"]["z"] - 800.0) <= 1.0, player
+        assert abs(pov["rotation"]["pitch"] - (-45.0)) <= 0.2, player
+        assert abs(pov["rotation"]["yaw"] - 30.0) <= 0.2, player
+        # (That the PIXELS differ between poses is the perceptual differential in
+        # tests/skills/test_capture_pose_framing.py — it needs a lit subject.)
+
+        # A later restore:true call un-parks: the view returns to the GAME's view
+        # target (not to the parked rig camera), and the rig camera is gone.
+        unparked = mcp.expect("pie_capture_from_pose", {
+            "location": {"x": 0.0, "y": 0.0, "z": 500.0},
+            "rotation": {"pitch": -90.0, "yaw": 0.0, "roll": 0.0},
+            "filename": "pytest_pose_capture_unpark",
+            "directory": str(tmp_path),
+        })
+        assert unparked.get("view_was_parked") is True, unparked
+        assert unparked.get("view_target_before") == game_view_target, unparked
+        assert unparked.get("view_target_restored_to") == game_view_target, unparked
+        assert _player().get("view_target") == game_view_target, _player()
+
+        # A pose that cannot be read is an error — never a capture from the origin.
+        # (Through the MCP server it is refused by the schema; the plugin's own
+        # parser refuses the same input with invalid_argument.)
+        bad_pose = mcp.command("pie_capture_from_pose", {
+            "location": "0,0,500",
+            "rotation": {"pitch": -90.0, "yaw": 0.0, "roll": 0.0},
+        })
+        assert bad_pose.get("status") == "error", bad_pose
+        assert bad_pose.get("error_code") in ("invalid_params", "invalid_argument"), bad_pose
+        assert_ready(mcp)
+
         # Injecting a nonexistent action inside the live session is the
         # documented asset_not_found guard (the PIE gate passed first).
         bad = mcp.command("pie_inject_input_action", {

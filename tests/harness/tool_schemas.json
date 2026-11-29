@@ -1535,6 +1535,7 @@
       "args",
       "session",
       "reset_session",
+      "timeout_ms",
       "dry_run"
     ],
     "required": []

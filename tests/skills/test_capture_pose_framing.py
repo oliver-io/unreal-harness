@@ -78,11 +78,12 @@ FRAMING_Q = "Where is the vivid RED cube in this image?"
 CHOICES = ("CENTERED", "EDGE", "ABSENT")
 
 XFAIL_REASON = (
-    "docs/BUGS.md '`pie_capture_from_pose` pixels do not track the requested "
-    "pose' — PrintWindow capture (MCPCaptureGameViewportToFile, "
-    "MCPAutomationCommands.cpp:658) returns stale fixed-viewpoint frames; the "
-    "view-target swap itself works. strict=False so this half self-unblocks "
-    "(XPASS) when the capture path is fixed."
+    "docs/BUGS.md GAP-097 — both frames showed the same fixed viewpoint because "
+    "the C++ handler parsed the {x,y,z} / {pitch,yaw,roll} pose with an "
+    "array-only reader (zero vector for an object): every capture was taken "
+    "from the world origin. Fixed in source 2026-11-29 (plugin protocol 4) but "
+    "NOT yet verified against a rendering editor; strict=False so this half "
+    "self-unblocks (XPASS) once it is — then drop the marker."
 )
 
 

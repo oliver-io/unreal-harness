@@ -187,6 +187,55 @@ def test_python_run_exposes_the_pie_world_helpers(mcp):
     assert named["stdout"].strip() == "True" and "mcp_pie_world" in named["session_names"], named
 
 
+@covers("editor_python_run", "mcp_status")
+def test_python_run_timeout_answers_the_caller_and_keeps_the_bridge_answering(mcp):
+    """GAP-098. A script that outlives timeout_ms cannot be stopped — but the caller is
+    answered, mcp_status keeps answering and names it, later tools are refused at once
+    (not queued behind it), and the bridge recovers the moment the script returns.
+    Bounded: the script sleeps 6 s in total, whatever happens."""
+    script_seconds = 6
+    started = time.time()
+    try:
+        timed_out = mcp.call("editor_python_run", {
+            "source": f"import time\ntime.sleep({script_seconds})\nprint('done')",
+            "timeout_ms": 1500,
+        })
+        waited = time.time() - started
+        assert timed_out.get("status") == "error", timed_out
+        assert timed_out.get("error_code") == "timeout", timed_out
+        assert waited < script_seconds, f"the call waited {waited:.1f}s — it was not bounded by timeout_ms"
+        result = timed_out.get("result") or {}
+        assert result.get("still_running") is True and result.get("command_executed") is True, timed_out
+
+        # mcp_status still answers, from the bridge's own thread, and says what runs.
+        status = mcp.expect("mcp_status", {})
+        assert status.get("python_in_flight") is True, status
+        running = status.get("game_thread_command") or {}
+        assert running.get("command") == "editor_python_run" and running.get("abandoned") is True, status
+
+        # A later tool is refused immediately with engine_busy — not run, not hung.
+        refused_at = time.time()
+        refused = mcp.call("pie_get_state", {})
+        assert time.time() - refused_at < 3.0, "the refusal was not immediate"
+        assert refused.get("status") == "error" and refused.get("error_code") == "engine_busy", refused
+        assert (refused.get("result") or {}).get("command_executed") is False, refused
+    finally:
+        # Self-cleaning: wait for the script to end (bounded), whatever was asserted.
+        deadline = started + script_seconds + 20
+        while time.time() < deadline:
+            status = mcp.call("mcp_status", {})
+            if (status.get("result") or {}).get("game_thread_command") is None:
+                break
+            time.sleep(0.5)
+
+    status = mcp.expect("mcp_status", {})
+    assert status.get("game_thread_command") is None and status.get("python_in_flight") is False, status
+    # ...and the bridge runs commands again.
+    again = mcp.expect("editor_python_run", {"source": "print(6 * 7)"})
+    assert again["stdout"].strip() == "42", again
+    assert_ready(mcp)
+
+
 # ── GAP-085 / GAP-088: editor map + modal state in mcp_status / pie_get_state ─
 
 @covers("pie_get_state", "level_inspect")
