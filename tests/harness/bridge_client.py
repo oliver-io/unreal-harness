@@ -7,10 +7,14 @@ C++ command handlers and removes the FastMCP/HTTP layer as a variable. The wire
 contract we mirror exactly:
 
   * one command per TCP connection: connect -> send -> recv-until-parse -> close
-  * request  framing: a single UTF-8 JSON object ``{"type": <cmd>, "params": {...}}``
-    with NO length prefix
-  * response framing: a single UTF-8 JSON object, terminated by the peer closing
-    the socket OR by the payload becoming parseable JSON, whichever comes first
+  * request  framing: ONE LINE — a single UTF-8 JSON object
+    ``{"type": <cmd>, "params": {...}}`` ended by a line feed. Plugin protocol 5
+    runs a command only once that terminator arrived and answers an unterminated
+    one with an error (``json.dumps`` never emits a raw line feed, so the
+    terminator is unambiguous). A plugin below protocol 5 reads it as whitespace.
+  * response framing: a single UTF-8 JSON object (one line ended by a line feed
+    from protocol 5; pretty-printed and unterminated before) — read until the
+    payload parses or the peer closes, whichever comes first
   * envelope: ``{"status": "success"|"error", "result": {...}, "error": ...}``
 
 (If you instead want to exercise the whole Python+HTTP stack end to end, point a
@@ -69,7 +73,7 @@ class BridgeClient:
         BridgeError on transport failure; never raises on a ``status==error``
         envelope (use :meth:`expect` for that)."""
         timeout = self.default_timeout if timeout is None else timeout
-        payload = json.dumps({"type": command_type, "params": params or {}}).encode("utf-8")
+        payload = (json.dumps({"type": command_type, "params": params or {}}) + "\n").encode("utf-8")
 
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         sock.settimeout(self.connect_timeout)

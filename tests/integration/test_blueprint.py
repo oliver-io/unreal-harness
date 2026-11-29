@@ -317,6 +317,119 @@ def test_inherited_component_property_overrides_child_not_parent(mcp):
         ensure_absent(mcp, parent)
 
 
+@covers("bp_set_component_property", "bp_list_components")
+def test_component_property_dry_run_previews_and_changes_nothing(mcp):
+    """GAP-101: dry_run on bp_set_component_property reports where the write
+    would land (own template / a NEW override on an inherited component), the
+    value before and after, and whether anything would change — and leaves no
+    override record and no changed value behind. Observed through
+    bp_list_components (has_override) and bp_read (the template's overrides)."""
+    parent = f"{NS}/BP_DryParent"
+    child = f"{NS}/BP_DryChild"
+    ensure_absent(mcp, child)
+    ensure_absent(mcp, parent)
+    try:
+        mcp.expect("bp_create_blueprint", {"name": parent, "parent_class": "Actor"})
+        mcp.expect("bp_add_component", {
+            "blueprint_name": parent,
+            "component_type": "StaticMeshComponent",
+            "component_name": "ParentMesh",
+        })
+        mcp.expect("bp_compile", {"blueprint_name": parent})
+        mcp.expect("bp_create_blueprint", {
+            "name": child,
+            "parent_class": f"{parent}.BP_DryParent_C",
+        })
+        mcp.expect("bp_compile", {"blueprint_name": child})
+
+        def has_override(bp):
+            comps = mcp.expect("bp_list_components", {"bp_path": bp})["components"]
+            return {c["name"]: c for c in comps}["ParentMesh"].get("has_override")
+
+        # Inherited component, no override yet: the write WOULD create one.
+        preview = mcp.expect("bp_set_component_property", {
+            "blueprint_name": child,
+            "component_name": "ParentMesh",
+            "property": "BoundsScale",
+            "value": 4.25,
+            "dry_run": True,
+        })
+        assert preview.get("dry_run") is True, preview
+        assert preview.get("set") is False, preview
+        assert preview.get("origin") == "inherited_blueprint", preview
+        assert preview.get("inherited") is True, preview
+        assert preview.get("has_override") is False, preview
+        assert preview.get("would_create_override") is True, preview
+        assert preview.get("write_target") == "override_template", preview
+        assert preview.get("would_change") is True, preview
+        assert float(preview["before"]) == pytest.approx(1.0), preview
+        assert float(preview["after"]) == pytest.approx(4.25), preview
+        changed = preview["diff"]["properties_changed"]
+        assert len(changed) == 1 and changed[0]["prop"] == "BoundsScale", preview
+        # ...and did not: no override record, parent template untouched.
+        assert has_override(child) is False
+        assert "BoundsScale" not in _component_overrides(mcp, parent, "ParentMesh")
+
+        # Own component: lands on the Blueprint's own template, no override involved.
+        own = mcp.expect("bp_set_component_property", {
+            "blueprint_name": parent,
+            "component_name": "ParentMesh",
+            "property": "BoundsScale",
+            "value": 2.5,
+            "dry_run": True,
+        })
+        assert own.get("origin") == "blueprint", own
+        assert own.get("would_create_override") is False, own
+        assert own.get("write_target") == "own_template", own
+        assert "BoundsScale" not in _component_overrides(mcp, parent, "ParentMesh")
+
+        # Setting the value it already has: nothing would change.
+        same = mcp.expect("bp_set_component_property", {
+            "blueprint_name": parent,
+            "component_name": "ParentMesh",
+            "property": "BoundsScale",
+            "value": 1.0,
+            "dry_run": True,
+        })
+        assert same.get("would_change") is False, same
+        assert same["diff"]["properties_changed"] == [], same
+
+        # A write that would fail is reported as the real call would report it.
+        bad = mcp.call("bp_set_component_property", {
+            "blueprint_name": child,
+            "component_name": "ParentMesh",
+            "property": "NoSuchProperty_MCP",
+            "value": 1,
+            "dry_run": True,
+        })
+        assert bad.get("status") == "error", bad
+        assert bad.get("error_code") == "invalid_argument", bad
+        assert has_override(child) is False
+
+        # The real call after the preview does what the preview said.
+        real = mcp.expect("bp_set_component_property", {
+            "blueprint_name": child,
+            "component_name": "ParentMesh",
+            "property": "BoundsScale",
+            "value": 4.25,
+        })
+        assert real.get("created_override") is True, real
+        assert has_override(child) is True
+        after = mcp.expect("bp_set_component_property", {
+            "blueprint_name": child,
+            "component_name": "ParentMesh",
+            "property": "BoundsScale",
+            "value": 4.25,
+            "dry_run": True,
+        })
+        assert after.get("has_override") is True, after
+        assert after.get("would_create_override") is False, after
+        assert after.get("would_change") is False, after
+    finally:
+        ensure_absent(mcp, child)
+        ensure_absent(mcp, parent)
+
+
 @covers("bp_set_component_transform")
 def test_set_component_transform_then_read_back(mcp):
     """Set the relative transform on a component template, then read the

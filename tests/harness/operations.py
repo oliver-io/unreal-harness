@@ -209,6 +209,9 @@ ALL_OPERATIONS = frozenset({
     "mesh_set_static_mesh_material",
     "mesh_set_static_mesh_properties",
     "mpc_create",
+    "navigation_find_path",
+    "navigation_inspect",
+    "navigation_project_point",
     "niagara_emitter_add",
     "niagara_emitter_add_renderer",
     "niagara_emitter_read",
@@ -302,4 +305,4 @@ ALL_OPERATIONS = frozenset({
     "widget_tree_read",
 })
 
-assert len(ALL_OPERATIONS) == 287
+assert len(ALL_OPERATIONS) == 290

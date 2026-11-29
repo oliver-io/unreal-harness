@@ -1280,9 +1280,9 @@
       "component_name",
       "property",
       "value",
+      "dry_run",
       "blueprint_path",
-      "bp_path",
-      "dry_run"
+      "bp_path"
     ],
     "required": [
       "component_name",
@@ -2487,6 +2487,38 @@
       "dry_run"
     ],
     "required": []
+  },
+  "navigation_find_path": {
+    "kwargs": [
+      "start",
+      "end",
+      "allow_partial",
+      "require_navigable_end",
+      "include_points",
+      "agent",
+      "world"
+    ],
+    "required": [
+      "start",
+      "end"
+    ]
+  },
+  "navigation_inspect": {
+    "kwargs": [
+      "world"
+    ],
+    "required": []
+  },
+  "navigation_project_point": {
+    "kwargs": [
+      "points",
+      "extent",
+      "agent",
+      "world"
+    ],
+    "required": [
+      "points"
+    ]
   },
   "niagara_emitter_add": {
     "kwargs": [
