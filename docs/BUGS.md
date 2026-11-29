@@ -1297,7 +1297,7 @@ advertise parameters the old plugin binary ignores (see GAP-076).
   `bp_get_variable_details {variable_name:"Speed"}` → `default_value` ≈ `123.5`,
   `default_source:"cdo"`, `defaults_differ:true`.
 
-## Live verification status of GAP-072 … GAP-096 (as of 2026-11-29, second live pass)
+## Live verification status of GAP-072 … GAP-098 (as of 2026-11-29, third live pass)
 
 The entries in this range were written before their C++ had been compiled ("uncompiled"
 / "plugin rebuild" in their headings). They have since been compiled by a consuming
@@ -1328,12 +1328,18 @@ did not:
 | 094 | Tested in Git Bash with a stand-in wrapper only (see the entry); not part of either live pass. Not tested on MSYS2 proper. |
 | 095 | **Verified with PIE running:** `mcp_pie_world()` named the PIE world and `mcp_pie_spawn_actor()` spawned into it. New defect found while using the tool → **GAP-098** (a script that outlives the caller's patience took the bridge with it). |
 | 096 | **Verified** on a scratch copy of a real tree: `statetree_transition_move` dry run lists `transitions_moved`, the real move swaps `transition_order` and `statetree_read`'s `index`; `statetree_transition_add index:1` lands at position 1 of 3; the tree compiles. |
+| 097 | **Third live pass (plugin protocol 4): capture checks 1–5 and 7 PASS, check 6 FAILS.** (1) top-down pose: `captured, pose_verified true, verified_frames 3`, `rendered_pose` = the request, `pose_error 0 / 2.8e-06`, `parked true`, `pie_query` agrees, the picture is the player from above. (2) a second pose → a different picture, `rendered_pose` follows. (3) `restore:true` → view back on the pawn, no rig camera left. (4) while spectating a bot: `view_target_reasserted_frames 3`, the requested view, the spectator view restored (16 captures). (5) `fov:60` → `rendered_pose.fov 60`. (7) same filename twice → a fresh image. **(6) PIE window minimized: answered `captured, pose_verified true, verified_frames 3` in 0.4 s and wrote a 1 x 1 pixel PNG** — expected `engine_busy` and no file → **GAP-100** (fixed in source, uncompiled). |
+| 098 | **Verified, third live pass (protocol 4), checks 1–5:** `sleep(8)` with `timeout_ms:2000` → `timeout` after 2.09 s; `mcp_status` in 0.21 s with `python_in_flight true`, `game_thread_command {abandoned true}`, other tools `engine_busy` in 0.10 s ("was NOT run"); `game_thread_command null` at +7.8 s with the "returned after 8.0s … discarded" log line; a 1 s script unchanged; `sleep(45)` in PIE → `timeout` after 2.11 s, free again at 47.9 s, lease still held by the same holder. **Check 6 (re-run the original stalling script) was not run** — the cause of that stall is still unknown. |
 
-Fixed in source after the second pass and **not yet compiled or run anywhere**: GAP-097,
-GAP-098 (plugin protocol 4).
+GAP-097 and GAP-098 (plugin protocol 4) were compiled and run in the third pass — rows
+above. **That pass also lost a live editor to the bridge itself** (a command whose read
+ended on a JSON backslash, GAP-099) and found the minimized-window capture (GAP-100).
+
+Fixed in source after the third pass and **not yet compiled or run anywhere**: GAP-099 …
+GAP-102 (plugin protocol 5).
 
 The automated suites that attach to an editor (`src/server/test/integration/*`, all of
-`tests/` pytest) have **not been run against any of GAP-067 … GAP-098**: they need the
+`tests/` pytest) have **not been run against any of GAP-067 … GAP-102**: they need the
 harness's own test-project editor (`docs/TESTING.md` §7), and the verification above was
 done by hand against a different project's editor.
 
@@ -1634,6 +1640,10 @@ done by hand against a different project's editor.
   back. (5) `fov:60` → `rendered_pose.fov` 60. (6) With the PIE window minimized →
   `engine_busy` "drew no frame", no file. (7) Capture twice to the same filename → the
   second image is fresh.
+- **Live status (third pass, protocol 4):** checks 1–5 and 7 pass. **Check 6 FAILED** —
+  a minimized window was reported `captured, pose_verified true` with a 1 x 1 PNG: the
+  premise of that check ("a minimized window draws no frame") is wrong, the engine keeps
+  recording the view as drawn → **GAP-100**.
 
 ## GAP-098 — a stalled `editor_python_run` took the whole bridge down with it — FIXED 2026-11-29 (plugin rebuild + server restart; uncompiled)
 - **Symptom (live):** during PIE, a script that called `unreal.load_asset` on a mesh not
@@ -1725,3 +1735,251 @@ done by hand against a different project's editor.
   lease is still held afterwards. (6) Re-run the original stalling script (load an
   unloaded mesh during PIE) with `timeout_ms:10000` and record what the log shows — the
   cause of that stall is still unknown.
+- **Live status (third pass, protocol 4):** checks 1–5 pass (figures in the
+  live-verification table above). Check 6 was not run.
+
+## GAP-099 — the bridge read loop parsed partial buffers; a read ending on a JSON backslash KILLED THE EDITOR — FIXED 2026-11-29 (plugin rebuild + server restart; uncompiled)
+- **Symptom (live, plugin protocol 4 — a consuming project's editor died mid-session):**
+  `Assertion failed: ReaderPos + Num <= ReaderSize [BufferReader.h:52]` on
+  `UnrealMCPServerThread`, stack `TJsonReader::ParseStringToken (JsonReader.h:647)` ←
+  `FJsonSerializer::Deserialize` ← `FMCPServerRunnable::Run (MCPServerRunnable.cpp:109)`.
+  The command was an `editor_python_run` with ~8.4 KB of inline `source`.
+- **Root cause:** there was no framing. The plugin read up to 8191 bytes at a time
+  (`MCPServerRunnable.cpp:89` at a85698a, `Recv(Buffer, sizeof(Buffer) - 1, …)`),
+  appended them to an accumulator and **handed the whole accumulator to the engine's
+  JSON parser after every read** (`:99-109`), treating "it does not parse" as "keep
+  reading". That is only sound if the parser fails cleanly on truncated text, and it
+  does not: `TJsonReader::ParseStringToken` checks `Stream->AtEnd()` before reading a
+  string character, but after a backslash it reads the escaped character with **no
+  end-of-stream check** (`JsonReader.h:645-650`), and `FBufferReaderBase::Serialize`
+  **asserts** on an over-read (`BufferReader.h:52`). So any buffer that ended inside a
+  string, directly after a `\`, was a fatal error on the bridge thread — which takes
+  the editor process with it. JSON escapes are everywhere in a multi-line Python source
+  (`\n`, `\"`, `\\`), so a command longer than one read was a dice roll per read
+  boundary; here the `\` of a `\n` was byte 8191. The comment above the old loop
+  ("a partial command will simply fail to deserialize") was the wrong assumption.
+  The dead `HandleClientConnection` / `ProcessMessage` pair in the same file parsed raw
+  lines with the same parser and no guard.
+- **Fix — explicit framing, plugin protocol 5** (USAGE §1.14). One frame = one UTF-8
+  JSON object on a single line, ended by one line feed, in **both** directions. A JSON
+  string cannot contain a raw line feed, so the terminator is unambiguous.
+  - *Plugin:* new `Private/MCPWireFraming.h` (header-only, pure functions of bytes).
+    `FFrameAccumulator` buffers and splits at line feeds (each byte scanned once, bytes
+    after a terminator kept for the next frame, 16 MB limit). `ParseFrame` is the only
+    place a command is parsed: it refuses a frame that does not start with `{` and end
+    with `}` **before** the engine parser sees it — so even a complete but malformed
+    line (`{"a":"x\`) cannot reach the unchecked read — then decodes and parses once.
+    `EncodeFrame` strips the raw CR/LF the pretty-printing writer puts between tokens and
+    appends the terminator. `FMCPServerRunnable::ServeClient` / `HandleFrame` replace the
+    old loop; the dead pair is deleted.
+  - *Server:* new `bridge/framing.ts`. Commands are sent as compact JSON + `\n`
+    (`encodeCommandFrame`; over 16 MB is refused locally). Replies from a protocol-5
+    plugin are read to the line feed and parsed once (`ResponseDecoder` `line` mode);
+    a terminated reply that does not parse is a transport error, not "keep reading".
+  - *Explicit errors instead of silence:* an oversized frame, a malformed line, a
+    command with no `type` → an `invalid_argument` envelope (the old loop dropped the
+    connection or logged and said nothing, leaving the caller to time out).
+- **Compatibility (the plugin and the server are deployed separately):**
+  - *New server, old plugin (≤ 4):* ordinary commands work as before (the trailing line
+    feed is whitespace to the old parser; its unterminated pretty-printed replies are
+    read in `legacy` mode). **A command that could hit the crash is refused before it is
+    sent** — `feature_disabled`, "was NOT sent": frame longer than 8191 bytes **and**
+    containing a backslash (`legacyPluginCrashRisk`). The plugin's level is re-read
+    (`mcp_status`) before refusing, so the refusal lifts by itself once the rebuilt
+    plugin runs. The rule is conservative on purpose: read boundaries are TCP's to
+    choose, so which backslash is dangerous cannot be predicted.
+  - *Old server, new plugin:* the old server does not terminate its commands. The
+    plugin waits 2 s for the rest of the line, then answers `invalid_argument`
+    "Unterminated command … this editor plugin speaks bridge protocol 5" and closes —
+    it never parses the unterminated bytes. The envelope carries `result.ready: true`
+    so the old server's boot gate passes and its real command receives that error
+    (otherwise it would report "editor still initializing" after 120 s).
+- **The reverse direction (plugin → server) had the same pattern** — the server
+  re-decoded and re-parsed the whole accumulated reply on every chunk. In JavaScript
+  that cannot crash, so it was only quadratic work on multi-megabyte replies; it is now
+  one parse per reply for protocol 5. One real defect was found there: the server wrote
+  the command with a single `socket.write` and ignored the return value. A Bun TCP
+  socket does not queue what the kernel does not take, so a command larger than the
+  socket buffer could be **silently truncated**; the write now continues on `drain`.
+- **Breaking:** (1) anything that writes to `:55557` directly must end its JSON with
+  `\n` — a protocol-5 plugin answers an unterminated command with the error above.
+  This repo's raw clients were updated (`scripts/bridge-call.ts`, `bridge-batch.ts`,
+  `bridge/lifecycle.ts`, `test/harness/bridge.ts`, `tests/harness/bridge_client.py`);
+  scripts in consuming projects need the one-character change (it is harmless against
+  an old plugin). (2) A protocol-5 plugin needs a protocol-5-aware server — restart the
+  MCP server after the plugin build. (3) Until the plugin is rebuilt, the new server
+  refuses long commands that contain escapes (a multi-line `editor_python_run source`
+  over ~8 KB; large `component_properties`, HLSL bodies, …) — pass a file instead.
+  (4) Replies are single-line JSON (they used to be pretty-printed); a client that read
+  until the JSON parses is unaffected.
+- **Tests:** `src/server/test/framing.test.ts` — the encoder; the reply decoder at
+  frames of 8190 / 8191 / 8192 / 8193 bytes ending on an escaped backslash across ten
+  chunk sizes, a chunk edge directly after a backslash, a multi-byte UTF-8 character cut
+  at every byte position, pretty-printed legacy replies, truncation, the size limit; a
+  **reference model of the plugin's accumulator** (a TypeScript transliteration) fed the
+  crashing payload in 8191-byte reads — the buffer that ends on the backslash exists
+  and nothing is offered to a parser — plus a backslash at every index from 8187 to
+  8194 for three escape kinds and eight read sizes; the connection end to end against a
+  protocol-5 mock (the crashing payload, a ~3.5 MB command and a multi-megabyte
+  multi-byte reply, the frame limit) and a protocol-4 mock (the refusal, what is still
+  sent, the refusal lifting after an upgrade); and a **source contract** on the C++
+  (the socket loop never references the JSON parser, one parse site fed only by
+  complete frames, the `}` guard precedes `Deserialize`, terminator / limit / protocol
+  agree with the server). There is no C++ test: the plugin has no automation-test
+  target, and the pure functions depend on engine containers.
+- **Not done:** `editor_python_run` (and the tests' raw clients) still hold a long
+  inline script entirely in one frame; the 16 MB frame limit is the only bound.
+- **Verify live** (after the plugin rebuild AND a server restart): (1)
+  `mcp_status.result.protocol` = 5. (2) Re-send the payload that crashed —
+  `editor_python_run {source: <the ~8.4 KB script>}` — and, to be sure a boundary is
+  hit, a `source` of `"#" + "a"*N + "\nprint('ok')"` for every N that puts the `\` of
+  the `\n` at wire byte 8188…8194: each returns `stdout: "ok\n"`, the editor stays up.
+  (3) A 2 MB `source` (a long comment plus one `print`) runs. (4) A raw client that
+  sends `{"type":"mcp_status","params":{}}` with **no** line feed gets, ~2 s later,
+  `invalid_argument` "Unterminated command" and the connection closes; the editor log
+  has the matching warning. (5) `curl http://127.0.0.1:55557/` is hung up on without a
+  reply (as before). (6) A reply of several megabytes (`asset_list` on a large folder)
+  arrives intact.
+
+## GAP-100 — `pie_capture_from_pose` with the PIE window minimized reported success and wrote a 1 x 1 PNG — FIXED 2026-11-29 (plugin rebuild; uncompiled)
+- **Symptom (live, protocol 4):** PIE window minimized (`IsIconic` true) → the call
+  answered in 0.4 s with `status captured, pose_verified true, verified_frames 3` and
+  wrote a **1 x 1 pixel** image. GAP-097's "Verify live" check 6 expected `engine_busy`
+  "drew no frame" and no file.
+- **Root cause:** the premise was wrong. A minimized PIE window keeps ticking, and
+  `UGameViewportClient::Draw` keeps appending to the world's rendered-view record
+  (`CachedViewInfoRenderedLastFrame`) — at the requested pose — so the pose
+  verification passed three frames in a row; nothing checked **what size** was drawn.
+  Then the grab (`MCPCaptureGameViewportToFile`, `MCPAutomationCommands.cpp`) refused
+  only a client area of `<= 0`: a minimized window still has a tiny client area and a
+  cached viewport-widget geometry, the crop clamped to 1 x 1, and that was saved. The
+  handler reported `viewport_size` but drew no conclusion from it.
+- **Fix:**
+  - A drawn frame **counts toward verification only when the viewport is usable**: the
+    PIE window is not minimized (`SWindow::IsWindowMinimized`) and the game viewport is
+    at least 64 x 64 pixels (`MCPPoseCapture::MinUsableViewportPixels`). A window
+    minimized mid-capture therefore fails after the 8 s with `engine_busy` "drew no
+    usable frame — the PIE window is minimized (viewport W x H pixels …)".
+  - The handler **refuses up front** when the viewport is already unusable — at once,
+    before the rig touches the view.
+  - The grab refuses an iconic window (`IsIconic`), a client area under the floor and a
+    cropped image under the floor, and says which; it writes to `<path>.capturing`, and
+    the image is moved to the output path only after it passed. **A failed capture
+    leaves no file at the output path** (the failure report and the file are still
+    ordered so the bridge sees the details first).
+  - Result: `viewport_size` as before, plus `window_minimized`, `viewport_usable` and
+    `image_size`.
+- **Also seen in that pass, not a harness defect:** minimizing the PIE window while
+  Pixel Streaming is loaded raises an engine ensure in the streaming plugin's
+  back-buffer hook (`CreateTexture VideoProducerViewportBaseCropped Y size too small: 0`).
+  Documented (USAGE §2.18): do not minimize the PIE window.
+- **Not covered:** `editor_screenshot` during PIE uses its own copy of the same
+  PrintWindow grab (`HandleTakeScreenshot`) and was not changed — it may still write a
+  degenerate image for a minimized window. Not reproduced; left for a decision.
+- **Tests:** `src/server/test/pose-capture.test.ts` (source contract: the usable-viewport
+  term in the frame counter, the early refusal before the view swap, grab → details →
+  move ordering, the grab's guards precede the save; the description promises the
+  fields the handler writes). Live: not run.
+- **Verify live:** (1) Minimize the PIE window, call the tool → `engine_busy` naming
+  the minimized window, `viewport_size` ~0–1, `window_minimized:true`,
+  `pose_verified:false`, **no file** at the output path and no `.capturing` file
+  beside it; `pie_query players.view_target` unchanged (the view was not touched).
+  (2) Restore the window, same call → `captured`, `image_size` = the viewport's size.
+  (3) Start a capture and minimize within the first frames → fails after ~8 s with
+  "drew no usable frame", no file, the view handed back (`restore:true`). (4) GAP-097's
+  checks 1–5 and 7 still pass.
+
+## GAP-101 — `bp_set_component_property` had no dry run; an inherited override could not be previewed — FIXED 2026-11-29 (plugin rebuild + server restart; uncompiled)
+- **Symptom:** `dry_run:true` → `dry_run_unsupported`. On an inherited component the
+  real call creates an override template on the child Blueprint (GAP-073) — exactly the
+  kind of write one wants to see before making, and the only way to find out what it
+  would do was to do it.
+- **Fix:** `MCPBlueprintComponentTemplates::PreviewPropertyWrite`
+  (`Private/Commands/MCPBlueprintComponentPreview.cpp`). It resolves the component
+  read-only (`GetEffectiveTemplate` — the child's override if one exists, else the
+  inherited template; never creates anything), duplicates that template into the
+  transient package, applies the value to the **copy** with the real setter
+  (`SetObjectPropertyByPath`), and exports the property before and after. The handler
+  runs it before `AcquireEditableTemplate` (the call that creates the override). Result:
+  `origin`, `inherited`, `has_override`, `would_create_override`, `write_target`
+  (`own_template` / `override_template` / `class_default_component`), `before`, `after`
+  (Unreal export text), `would_change`, `template_path`, and
+  `diff.properties_changed[{node, prop, before, after}]` (empty when nothing would
+  change). The command left both dry-run blocklists (`IsBlockedFromDryRun`,
+  `DRY_RUN_UNSUPPORTED`).
+- **Validation parity:** the path and the value go through the same setter as the real
+  call, so a preview that succeeds means the write would succeed; a failure is
+  `invalid_argument` with the setter's message.
+- **One case is refused rather than previewed:** a dotted path that descends into an
+  object outside the template (a referenced asset). The copy still points at that shared
+  object, so applying the value would be a real change to it; the preview detects this
+  on the real template (reading only) and stops before duplicating.
+- **Limits:** `before` / `after` are export text, not JSON; a leaf that is itself an
+  instanced sub-object prints the copy's transient path. `bp_set_default_value`'s dotted
+  `Component.Property` form shares the resolution but still has no dry run.
+- **Old plugin:** a binary below protocol 5 still lists the command in its own blocklist
+  and answers `dry_run_unsupported`; nothing is applied.
+- **Tests:** `src/server/test/navigation.test.ts` ("bp_set_component_property dry_run":
+  `dry_run` reaches the wire, both blocklists dropped it, preview precedes
+  `AcquireEditableTemplate`, the preview writes only the transient copy), the updated
+  `dry-run-gate.test.ts`. Live, not run:
+  `tests/integration/test_blueprint.py::test_component_property_dry_run_previews_and_changes_nothing`.
+- **Verify live:** on a child Blueprint with an inherited component that has no
+  override: (1) `dry_run:true` → `origin:"inherited_blueprint"`,
+  `would_create_override:true`, `write_target:"override_template"`, `before` / `after`
+  = old / new value; `bp_list_components` still shows `has_override:false`; the asset
+  is not dirty (`asset_save {all_dirty:true, dry_run:true}` does not list it). (2) The
+  real call → `created_override:true`. (3) `dry_run:true` again → `has_override:true`,
+  `would_create_override:false`, `would_change:false`. (4) An object-reference property
+  (a data asset, by path) previews as old path → new path. (5) A wrong property name →
+  `invalid_argument`, still no override.
+
+## GAP-102 — navigation could not be queried during PIE: static `unreal.NavigationSystemV1.*` calls raise an engine ensure — DOCUMENTED + `navigation_*` tools added 2026-11-29 (plugin rebuild + server restart; uncompiled)
+- **Symptom (three consumer passes):** a script that called
+  `unreal.NavigationSystemV1.project_point_to_navigation(...)` (or a path query) while
+  PIE was running logged `Ensure condition failed` at `NavigationSystem.h:297` and a
+  **crash-report window** appeared on the owner's screen. The call itself returned.
+- **Root cause (engine behaviour, not a harness defect):** while PIE runs the editor
+  binds `UEditorEngine::OnScriptExecutionStart` to script entry (`PlayLevel.cpp:2259`,
+  unbound again at PIE end) and, for every call, asks the call's context object for its
+  world (`PlayLevel.cpp:2281-2290`, `GetWorldFromContextObject`). For a **static**
+  function that object is the class default object. `UNavigationSystemV1` is declared
+  `Within=World` (`NavigationSystem.h:294-297`), and its default object is not inside a
+  world, so that lookup trips the ensure. Every navigation query the engine reflects to
+  Python is static — there is no instance route — and the hook runs before the call's
+  own world-context argument is looked at, so passing the PIE world does not help.
+  With PIE stopped the hook is not bound and the same calls are fine.
+- **Fix:**
+  - *Documented* (USAGE §2.17, *Running Python*): from Python, navigation can be queried
+    only with PIE stopped.
+  - *Three typed, read-only tools* that query the world's own navigation system
+    **instance** from C++ (`FNavigationSystem::GetCurrent<UNavigationSystemV1>(World)`),
+    in the editor world or a running PIE world (USAGE §2.24):
+    `navigation_inspect` (navigation system / nav data / agents / bounds volumes / tile
+    count / build state — presence is a result, not an error),
+    `navigation_project_point` (1–20000 points, optional extent, `on_navmesh` +
+    projected location per point), `navigation_find_path` (`complete` / `partial` /
+    `none`, length, cost, points, where a partial path stops, whether each end is on the
+    navmesh). `world: auto | editor | pie`; among several PIE worlds the one that has nav
+    data and is not a network client. They never create nav data or rebuild.
+    New module dependency `NavigationSystem`; refused below plugin protocol 5.
+- **Game-agnostic:** nothing in them names an agent, a filter class or a level; an
+  optional `agent` selects among the project's own supported agents.
+- **Limits:** queries use the nav data's default query filter — a game's custom filter
+  classes / area costs are not applied. No raycast, no random-reachable-point, no
+  hierarchical path mode. One path per call.
+- **Tests:** `src/server/test/navigation.test.ts` (registry, wire shape, protocol gate,
+  source contract: instance calls only, no static Blueprint-library entry points, no
+  creation). Live, not run: `tests/integration/test_navigation.py`.
+- **Verify live:** (1) Editor world, PIE stopped: `navigation_inspect` → the level's
+  nav data with `tile_count` > 0, `has_navmesh:true`, the bounds volumes. (2)
+  `navigation_project_point` with a point on a floor and one in the air far from any
+  floor, tight `extent` → `on_navmesh` true / false; compare a few points with the
+  Python result obtained with PIE stopped. (3) `navigation_find_path` between two
+  points with a known wall between them → `complete` with `length` > `straight_distance`;
+  to a point outside the navmesh → `partial` or `none`, `end_on_navmesh:false`. (4)
+  **During PIE:** the same three calls answer with `world_type:"pie"`, and the session
+  log has **no** `Ensure condition failed` and no crash-report window appears. (5)
+  `world:"editor"` during PIE answers from the editor world. (6) A level with no
+  NavMeshBoundsVolume → `navigation_inspect` success with `has_navmesh:false`; the query
+  tools → `feature_disabled`.

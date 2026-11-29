@@ -89,7 +89,7 @@ Most mutators accept `dry_run: true` and return `result.diff` instead of applyin
 
 The unsupported set is **large (~150 tools)** — it is the majority of mutators, not a handful: most `anim_*`, `niagara_*`, `statetree_*` node/binding/property, `pcg_*`, `gas_*`, `ik_retarget_*`, `widget_*`, `level_*`, the asset-factory creators, imports, and most `bp_*` member/function mutators. Don't enumerate from this doc. Ask the tool: `catalog_describe(name).annotations.dryRunUnsupported`. The authoritative lists are `IsBlockedFromDryRun` (C++) and its mirror `DRY_RUN_UNSUPPORTED` (plus `DRY_RUN_UNSUPPORTED_LOCAL` for server-local composites and session tools) in `src/server/src/bridge/gates.ts`. Tests keep the surface honest: `gate-error-parity.test.ts` (C++ list == TS list) and `dry-run-gate.test.ts` (every mutator is native-or-disclosed, never neither; an unsupported tool really refuses; a tool that declares `dry_run` has a C++ handler that reads it).
 
-Tools with a real preview today (~45): the `actor_*` mutators, `asset_delete` / `_rename` / `_move` / `_duplicate` / `_fixup_redirectors`, `bp_add_component`, `bp_remove_component`, `bp_set_component_transform`, `bp_connect_pins`, `bp_disconnect_pin`, `bp_delete_node`, `bp_set_node_property`, `bp_create_variable`, `bp_set_variable_properties`, `bp_create_dispatcher`, the material graph mutators, `material_instance_set_parameter`, the `eqs_option_*` / `eqs_test_*` pairs, `statetree_state_add` / `_remove`, `statetree_transition_add` / `_remove`, `anim_notify_add` / `_remove`, `anim_blend_space_add_sample` / `_remove_sample`, `anim_skeleton_add_socket`, the `mesh_*_socket` trio, `mesh_build_bend_chain`, and `tag_add` / `_remove` / `_move`.
+Tools with a real preview today (~45): the `actor_*` mutators, `asset_delete` / `_rename` / `_move` / `_duplicate` / `_fixup_redirectors`, `bp_add_component`, `bp_remove_component`, `bp_set_component_transform`, `bp_set_component_property`, `bp_connect_pins`, `bp_disconnect_pin`, `bp_delete_node`, `bp_set_node_property`, `bp_create_variable`, `bp_set_variable_properties`, `bp_create_dispatcher`, the material graph mutators, `material_instance_set_parameter`, the `eqs_option_*` / `eqs_test_*` pairs, `statetree_state_add` / `_remove`, `statetree_transition_add` / `_remove`, `anim_notify_add` / `_remove`, `anim_blend_space_add_sample` / `_remove_sample`, `anim_skeleton_add_socket`, the `mesh_*_socket` trio, `mesh_build_bend_chain`, and `tag_add` / `_remove` / `_move`.
 
 **Diff shapes per subsystem.**
 
@@ -186,7 +186,7 @@ How it works, for maintainers: `FSlateApplication::AddModalWindow` broadcasts `G
 
 ### 1.11. Server and plugin are deployed separately — plugin protocol level
 
-The MCP server restarts in a second; the plugin changes only when the consuming project rebuilds it. A new server therefore routinely talks to an older plugin binary, and a parameter the old binary has never heard of would simply be ignored by it. So the plugin reports a feature level — `mcp_status.result.protocol` (absent = 1) — and **a parameter that changes what happens is refused with `feature_disabled` when the loaded plugin is too old**, before anything is sent: `actor_spawn world:"pie"`, `pie_send_keystrokes game_only`, `pie_start fail_on_blueprint_errors`, `editor_python_run session`, `bp_inspect graph_guid` / `node_guid`, `asset_save dry_run` / `include_maps:false`, `editor_modal_dismiss` (all level 2); `statetree_transition_add index` (level 3); `pie_capture_from_pose` as a whole (level 4 — every earlier binary read the pose as the world origin and reported success, §2.18). `pie_stop restore_editor_map` degrades instead of refusing: PIE is still stopped, and the restore is skipped with the reason when the plugin is below level 3 (§2.18). Parameters that only add reporting need no check. Authors: bump `MCPEditorState::PluginProtocol` and add a `PLUGIN_PROTOCOL` entry (`src/server/src/domains/_shared.ts`) when a command gains such a parameter, and guard the tool with `pluginTooOld`.
+The MCP server restarts in a second; the plugin changes only when the consuming project rebuilds it. A new server therefore routinely talks to an older plugin binary, and a parameter the old binary has never heard of would simply be ignored by it. So the plugin reports a feature level — `mcp_status.result.protocol` (absent = 1) — and **a parameter that changes what happens is refused with `feature_disabled` when the loaded plugin is too old**, before anything is sent: `actor_spawn world:"pie"`, `pie_send_keystrokes game_only`, `pie_start fail_on_blueprint_errors`, `editor_python_run session`, `bp_inspect graph_guid` / `node_guid`, `asset_save dry_run` / `include_maps:false`, `editor_modal_dismiss` (all level 2); `statetree_transition_add index` (level 3); `pie_capture_from_pose` as a whole (level 4 — every earlier binary read the pose as the world origin and reported success, §2.18); the `navigation_*` tools (level 5 — an older binary does not know the commands, §2.24). Level 5 is also the **wire framing** level (§1.14): below it the server refuses any command that could crash the old plugin's read loop. `bp_set_component_property dry_run` needs level 5 too but is not checked by the server — an older binary refuses it itself (`dry_run_unsupported`). `pie_stop restore_editor_map` degrades instead of refusing: PIE is still stopped, and the restore is skipped with the reason when the plugin is below level 3 (§2.18). Parameters that only add reporting need no check. Authors: bump `MCPEditorState::PluginProtocol` and add a `PLUGIN_PROTOCOL` entry (`src/server/src/domains/_shared.ts`) when a command gains such a parameter, and guard the tool with `pluginTooOld`.
 
 ### 1.12. Driving the harness from a shell (Git Bash, scripts, curl)
 
@@ -238,6 +238,30 @@ Needs plugin protocol 4. Against an older plugin the key is ignored: the caller 
 
 Which commands can realistically run into the budget, and which of them still have only the default: `docs/BUGS.md` GAP-098.
 
+### 1.14. Wire framing between server and plugin — one JSON object per line
+
+The MCP server and the editor plugin talk over TCP on `127.0.0.1:55557`, one connection per command. From **plugin protocol 5** both directions are explicitly framed:
+
+> **One frame = one UTF-8 JSON object on a single line, ended by one line feed (`\n`, byte `0x0A`).**
+
+- **A receiver buffers until the line feed arrives, then decodes and parses exactly once.** Nothing is ever parsed from a partial buffer. This is not a nicety: the engine's JSON reader is not safe on truncated text — it reads the character after a backslash without checking for the end of the buffer and **asserts, which is a fatal error for the whole editor**. Up to protocol 4 the plugin re-parsed its buffer after every 8191-byte read ("read until it parses"), and a command whose read happened to end on a JSON backslash (`\n`, `\"`, `\\` inside a string — any multi-line Python source has hundreds) killed the editor ([`BUGS.md` GAP-099](BUGS.md)).
+- **The terminator is unambiguous** because a JSON string cannot contain a raw line feed (it is written as the two characters `\` `n`). The server sends compact JSON (`JSON.stringify`); the plugin strips the layout line breaks its pretty-printing writer puts *between* tokens before appending the terminator. Blank lines are ignored.
+- **Limits.** A command frame is at most **16 MB**; the server refuses a larger one before sending (`invalid_argument`, "was NOT sent"), and the plugin answers one that arrives anyway with `invalid_argument` and closes. Put large data in a file and pass the path (`editor_python_run file`). The server gives up on a reply that passes 512 MB without completing.
+- **A malformed line** (not an object, invalid JSON, no `type`) is answered with an `invalid_argument` envelope — never silently dropped, never handed to the engine parser unless it starts with `{` and ends with `}`.
+- Multi-megabyte commands are written with back-pressure handling on the server side (a Bun socket does not queue what the kernel would not take), so a large payload is no longer at risk of being cut short.
+
+**Mixed versions** (server and plugin are deployed separately, §1.11). The server learns the plugin's level from every `mcp_status` reply:
+
+| Server | Plugin | What happens |
+|---|---|---|
+| new | 5+ | Line framing both ways. |
+| new | ≤ 4 | Works as before for ordinary commands (the trailing line feed is whitespace to the old plugin; its unterminated, pretty-printed replies are still read). **A command that could hit the crash is refused before it is sent** — `feature_disabled`, "was NOT sent": any command whose encoded frame is longer than 8191 bytes **and** contains a backslash (i.e. any JSON escape). The level is re-read first, so the refusal lifts by itself once the rebuilt plugin is running. Until then keep such a command small — for Python, `editor_python_run file:` instead of `source:`. A long command with no escapes at all is still sent. |
+| old | 5+ | The old server does not terminate its commands. The plugin waits 2 s for the rest of the line, then answers `invalid_argument` — *"Unterminated command … this editor plugin speaks bridge protocol 5"* — and closes; nothing is run. (The error envelope also carries `result.ready: true` so the old server's boot gate lets its real command through to receive that error, instead of reporting "editor still initializing" for two minutes.) **Restart the MCP server after rebuilding the plugin.** |
+
+**Anything that talks to `:55557` directly must append `"\n"` to the JSON it sends.** This repo's own raw clients do (`src/server/scripts/bridge-call.ts`, `bridge-batch.ts`, the test harnesses' bridge clients, the server's readiness probe); a script of your own that writes `JSON.stringify({type, params})` with no terminator gets the "Unterminated command" error from a protocol-5 plugin. The line feed is harmless to an older plugin, so adding it is always safe. Replies can be read as before ("read until it parses") or, better, up to the line feed.
+
+Code: `src/server/src/bridge/framing.ts` (encode, reply decoder, the old-plugin risk check), `Private/MCPWireFraming.h` (accumulator, guarded parse, reply encoder), `Private/MCPServerRunnable.cpp` (the socket loop). Tests: `src/server/test/framing.test.ts`.
+
 ---
 
 ## 2. Per-domain guidance
@@ -269,7 +293,22 @@ bp_create_blueprint(parent_class=…)
   - *inherited from a parent Blueprint* — the child's **override template**. A child Blueprint never edits its parent's template (that would change the parent and every sibling); the engine keeps a per-child copy keyed to the parent's component, created on the first edit, and that copy is what this tool writes — the same thing the Blueprint editor does when you change an inherited component's default. The result carries `origin: "inherited_blueprint"` and `created_override: true` on the write that created the copy. The parent Blueprint is not modified or dirtied. A write that fails on a freshly created override removes it again.
   - *native* — the component instance on **this Blueprint's class defaults** (`origin: "native"`); the C++ class and other Blueprints are unaffected.
 
-  The tool does not recompile or save: call `bp_compile` so placed instances and child Blueprints pick the value up, and save (§1.3). `bp_set_default_value` with a dotted `Component.Property` path uses the same resolution. `bp_set_component_transform`, `physics_set_*`, `mesh_set_static_mesh_properties` and the material-on-Blueprint tools still address **own** components only.
+  **`dry_run: true` previews the write and changes nothing** — no override is created, the Blueprint is not dirtied. The value is applied to a throwaway copy of the template (so the property path and the value's type are validated by the real setter), and the result says where the write would land and what it would do:
+
+  | Field | Meaning |
+  |---|---|
+  | `origin`, `inherited` | `blueprint` / `inherited_blueprint` / `native`, as on the real call |
+  | `has_override` | inherited Blueprint component: this Blueprint already holds its own override template |
+  | `would_create_override` | the real call would create that override (inherited, none yet) — it does so even when the value would not change |
+  | `write_target` | `own_template` / `override_template` / `class_default_component` |
+  | `before`, `after` | the property now and after the write, as Unreal export text (`1.000000`, `(X=1.0,Y=2.0,Z=3.0)`, an object path) |
+  | `would_change` | `before != after` |
+  | `diff.properties_changed[]` | `{node, prop, before, after}` — empty when nothing would change; `diff.would_change` / `diff.would_create_override` repeat the flags |
+  | `template_path` | the template the component's defaults are read from today |
+
+  A write that would fail is `invalid_argument`, exactly as the real call would be. One case cannot be previewed and is refused: a dotted path that descends into an object **outside** the template — a referenced asset (`StaticMesh.SomeProperty`). The real call would change that shared asset, not this Blueprint's component defaults, and a copy of the template still points at it. Needs plugin protocol 5 (an older binary answers `dry_run_unsupported`).
+
+  The tool does not recompile or save: call `bp_compile` so placed instances and child Blueprints pick the value up, and save (§1.3). `bp_set_default_value` with a dotted `Component.Property` path uses the same resolution (it has no dry run). `bp_set_component_transform`, `physics_set_*`, `mesh_set_static_mesh_properties` and the material-on-Blueprint tools still address **own** components only.
 - **`bp_list_components`** lists all three kinds (`include_inherited: false` restores own-only). Each entry has `inherited` (bool) and `origin` (`blueprint` / `inherited_blueprint` / `native`); inherited entries add `owner_class`, Blueprint-inherited ones add `has_override` (does this Blueprint already hold its own override?), native ones add `object_name`. `count` is the total, with `own_count` / `inherited_count` alongside.
 - Physics components: `physics_set_properties`, `physics_set_body_collision`.
 - Static-mesh component properties: `mesh_set_static_mesh_properties`.
@@ -811,6 +850,8 @@ Primitive asset creators. All auto-save; all enforce path uniqueness; all use cl
 - **Never ran:** a missing file is `invalid_path`; neither or both of `file`/`source` is `invalid_argument`; a project without the Python Editor Script Plugin is `feature_disabled`.
 - **Took longer than `timeout_ms`** (1000–600000 ms, default 60000): the call returns `timeout` with `result.still_running: true` — or `engine_busy` with `command_executed: false` if the script never started. **The script is not stopped** — nothing can interrupt it — and what it prints from then on is lost. Until it returns, every other tool answers `engine_busy` immediately and `mcp_status` shows `python_in_flight: true` (§1.13). Do not re-run a timed-out script blindly; read back the state it was changing. Give a script that is legitimately slow a larger `timeout_ms` rather than letting it time out.
 - **Do not load assets from a script while PIE is running.** The editor's asset-scripting helpers refuse during play (they log `The Editor is currently in a play mode.` and return nothing), and a script that called `unreal.load_asset` on an asset not yet in memory while PIE ran has been observed not to return for over two minutes. Load what the script needs before `pie_start`, or stop PIE first. (Why that call stalled has not been established — `docs/BUGS.md` GAP-098.)
+- **Do not call `unreal.NavigationSystemV1.*` from a script while PIE is running — use the `navigation_*` tools (§2.24).** Every navigation query the engine reflects to Python is a **static** function (`project_point_to_navigation`, `find_path_to_location_synchronously`, `get_path_length`, `get_random_reachable_point_in_radius`, …) — there is no instance route. While PIE runs, the editor hooks every script call (`UEditorEngine::OnScriptExecutionStart`, `PlayLevel.cpp:2281-2290`; the hook is bound only during play) and asks the call's context object for its world; for a static call that object is the **class default object** of `UNavigationSystemV1`, whose `GetWorld` raises an engine **ensure** (`NavigationSystem.h:297`). The ensure is "handled" — the call still returns — but it writes a callstack to the log and **pops a crash-report window on the owner's screen** (an ensure reports its first hit in an editor session; later hits are silent, which makes it look intermittent). Passing `mcp_pie_world()` as the world-context argument does not help: the ensure fires on the way *into* the call, before the argument is looked at. So from Python, navigation can be queried only with PIE **stopped** (assert `mcp_pie_world() is None` first); during PIE use `navigation_inspect` / `navigation_project_point` / `navigation_find_path`, which query the world's own navigation system instance from C++ (they answer for the editor world as well, PIE running or not). The same hook applies to any other static call on a class whose default object's `GetWorld` asserts; navigation is the one that has bitten.
+- **A long inline `source` needs plugin protocol 5.** Against an older plugin the server refuses an `editor_python_run` whose wire message is over 8191 bytes and contains any escape (every multi-line script does) — that combination could crash the editor (§1.14). Use `file:` there.
 - Only `print()` / `sys.stdout` / `sys.stderr` are captured. `unreal.log()` writes to the editor log — read it with `editor_read_logs`.
 - It runs synchronously on the editor's game thread, so the editor (and every other agent's call) waits for it: keep scripts short and bounded. No `dry_run`. It is the same trusted-operator escape hatch as `editor_console_exec` — a typed tool is still preferable when one exists.
 
@@ -923,7 +964,8 @@ drawn frames** within 1 unit and 0.1° of the request (and `fov` within 0.05°, 
 | `rendered_pose` | `{location, rotation, fov, horizontal_fov}` of the drawn frame; `null` if nothing was drawn. `fov` is what the camera manager hands the renderer; `horizontal_fov` is measured from the drawn projection (differs when the player's aspect-ratio axis constraint is not "maintain X FOV") |
 | `pose_error` | `{location_units, rotation_degrees, fov_degrees}` — rendered vs requested |
 | `pose_verified`, `verified_frames` | `true` / 3 on success |
-| `viewport_size` | `{x,y}` of the game viewport in pixels |
+| `viewport_size`, `window_minimized`, `viewport_usable` | `{x,y}` of the game viewport in pixels; whether the PIE window is minimized; whether a frame drawn now would count (not minimized, at least 64 x 64) |
+| `image_size` | `{x,y}` of the image that was grabbed (success), or of what the grab found when it refused |
 | `view_target_before`, `view_target_was_own_pawn` | the **game's** view target (never a rig camera); `false` = the player was viewing something other than its own pawn, e.g. spectating |
 | `view_was_parked` | the view was already on the rig camera when the call arrived |
 | `view_target_reasserted_frames` | world ticks in which the game had moved the view away and the rig took it back |
@@ -931,10 +973,24 @@ drawn frames** within 1 unit and 0.1° of the request (and `fov` within 0.05°, 
 
 *Failure is explicit.* If three matching frames do not arrive within 8 s the call
 fails with `engine_busy` and writes **no file**; the error says which case it was —
-the PIE world did not tick, the viewport drew nothing (window minimized or hidden),
-or the frame was drawn from another pose (a `GetPlayerViewPoint` override, a locked
-FOV, a locked view, a scene view extension) — and its `result` carries the same
-fields as above. It never returns a picture of some other view.
+the PIE world did not tick, the viewport drew nothing (window hidden), the viewport
+drew no **usable** frame (window minimized, or the game viewport smaller than
+64 x 64 pixels), or the frame was drawn from another pose (a `GetPlayerViewPoint`
+override, a locked FOV, a locked view, a scene view extension) — and its `result`
+carries the same fields as above. It never returns a picture of some other view.
+
+*A frame only counts when the viewport is usable.* A **minimized** PIE window keeps
+ticking and the engine keeps recording the view as drawn at the requested pose — but
+into a viewport of about one pixel. So a drawn frame counts toward the three only
+when the PIE window is not minimized and the game viewport is at least 64 x 64
+pixels (`viewport_size`, `window_minimized`, `viewport_usable` in the result). A
+window that is already minimized or degenerate when the call arrives is refused at
+once (`engine_busy`, the view is not touched); one minimized mid-capture fails after
+the 8 s. The image itself is grabbed into a temporary file and moved to the output
+path only if it is at least 64 x 64 (`image_size`); a failed capture leaves nothing
+at the output path. Do not minimize the PIE window to "get it out of the way" — move
+it or leave it behind other windows (and with Pixel Streaming loaded, minimizing it
+also raises an engine ensure in the streaming plugin's back-buffer hook).
 
 *Restore and park.* The tool keeps one rig per PIE session. It records the game's
 view target only when the view is not already on its own camera, and keeps that
@@ -1232,6 +1288,37 @@ Foot-gun: `catalog_search` results are summaries — never guess parameters from
 **A client's tool list can still be older than the server.** An MCP client fetches `tools/list` once and keeps it. If the server is restarted with changed tool definitions while a client session is alive, the client re-initializes transparently but may go on using the list it fetched from the previous server process — its schemas then lack newly added parameters (a new `dry_run`, new pagination arguments) even though the server accepts them. Two things mitigate this: the server sends a `tools/list_changed` notification the first time a session calls a tool without having listed tools in that session (clients that honour it re-fetch), and **`catalog_describe` always reflects the running server** — when a parameter documented here is missing from a tool's schema in your session, trust `catalog_describe`, call through `catalog_call`, or reconnect the MCP client. Server-side schema changes only take effect at a server restart in the first place.
 
 Deeper internals — the surface-mode table, compaction thresholds/digests, and code mode (`code_api`/`code_run`) — live in [`src/server/README.md`](../src/server/README.md) ("Token efficiency — progressive disclosure").
+
+### 2.24. Navigation queries (`navigation_*`) — read-only, editor world or PIE
+
+Three read-only tools that ask a world's navigation system directly, from C++. They exist because the Python route is unusable while PIE runs (every reflected navigation function is static, and a static call during PIE raises an engine ensure and a crash-report window — §2.17, *Running Python*), and "is this spot on the navmesh / is there a complete path / where is the navmesh" is exactly what a deterministic AI or level test needs to observe. None of them creates nav data or rebuilds anything; none is PIE- or dry-run-gated. Plugin protocol 5.
+
+| Tool | Behavior |
+|---|---|
+| `navigation_inspect(world?)` | What navigation the world has: `has_navigation_system`, `has_navmesh`, `build_in_progress`, `default_nav_data`, `nav_data[]` `{name, class, is_default, agent_name, agent_radius, agent_height, default_query_extent, level, bounds {min,max}\|null, tile_count, has_geometry}`, `bounds_volumes[]` `{min, max, level}`, `supported_agents[]` `{name, radius, height}`. |
+| `navigation_project_point(points, extent?, agent?, world?)` | Project 1–20000 points onto the navmesh. Per point: `on_navmesh`, and when true `location`, `distance` (3D, point → location), `vertical_offset`. Totals: `on_navmesh_count` / `off_navmesh_count`; `extent_used`. |
+| `navigation_find_path(start, end, allow_partial=true, require_navigable_end=true, include_points=true, agent?, world?)` | `path`: `"complete"` / `"partial"` / `"none"`, with `path_found`, `is_complete`, `is_partial`, `length`, `cost`, `point_count`, `points[]` (first 2000, `points_truncated`), `path_end`, `path_end_to_goal_distance`, `straight_distance`, `start_on_navmesh` / `end_on_navmesh` (+ `start_projected` / `end_projected`), `query_result`, `search_reached_limit`. |
+
+**Which world.** `world: "auto"` (default) is a running PIE world if there is one, else the editor world; `"editor"` and `"pie"` force one (`"pie"` with PIE stopped is `not_in_pie`). A PIE session can hold several worlds — a dedicated server and its clients — and navigation normally exists only where the game's authority runs, so among the PIE worlds the tools pick the one that **has nav data and is not a network client**, else any with nav data, else the first. Every result says which world answered: `world_type` (`pie` / `editor`), `world_name`, `map`, `net_mode` (`standalone` / `listen_server` / `dedicated_server` / `client`). The PIE world's navmesh is its own copy — built from the same level, but a runtime-generated or dynamically modified navmesh can differ from the editor world's.
+
+**Read `navigation_inspect` first.** It never fails for "nothing here": a world with no navigation system, or with a bounds volume and nothing built, is a *success* that says so.
+
+- `has_navmesh` is "some nav data actually has geometry" — for a Recast navmesh `tile_count > 0`. A `bounds` box exists as soon as a NavMeshBoundsVolume does, built or not, so do not read `bounds` as "there is a navmesh".
+- `build_in_progress: true` — tiles are still being generated; query results describe the tiles that exist right now. Poll until it clears before trusting a survey.
+- The two query tools answer `feature_disabled` when the world has no navigation system or no nav data (rather than "off the navmesh" for every point), and `invalid_argument` for an `agent` name that has no nav data.
+
+**`extent` decides what `on_navmesh` means.** It is the half-size of the search box around each point. Omitted, the nav data's `default_query_extent` is used (commonly 50 x 50 x 250): a point is "on the navmesh" if navmesh exists within that box, which is generous vertically. To ask "is *this spot* walkable" pass a tight extent (`{x:5, y:5, z:50}`); to ask "where is the nearest navmesh" pass a large one and read `distance`. `extent_used` reports the box that was applied.
+
+**Reading a path result.**
+
+- `"complete"` — the path reaches the goal. `length` is the distance along it.
+- `"partial"` — **the goal is not reachable**; the path stops at the closest reachable point (`path_end`, `path_end_to_goal_distance`). A test that asserts reachability must check `is_complete`, not `path_found`. `allow_partial: false` reports this case as `"none"`.
+- `"none"` — no path. Look at `start_on_navmesh` / `end_on_navmesh` first: an end that is not on the navmesh (within the default query extent) is the usual reason. `require_navigable_end: false` lets the path end near an off-mesh goal.
+- Queries use the nav data's **default** query filter and agent; a game's custom filter classes and per-agent area costs are not applied, so a path here can exist where the game's own filtered query finds none.
+
+Agents: `agent` takes a supported-agent name from `navigation_inspect.supported_agents[]` and queries that agent's nav data; omitted, the navigation system's default nav data is used.
+
+Tests: `src/server/test/navigation.test.ts` (wire shape, protocol gate, source contract); live, `tests/integration/test_navigation.py`.
 
 ---
 
