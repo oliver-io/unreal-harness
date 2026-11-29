@@ -14,11 +14,14 @@
 #   scripts/launch-editor.ps1 -Project C:\path\to\MyGame
 #   scripts/launch-editor.ps1 -LogFile MyGame.log     # keep UE's default log name
 #   scripts/launch-editor.ps1 -Focus                  # foreground the editor window when it appears
+#   scripts/launch-editor.ps1 -Unattended             # unattended mode (docs/USAGE.md 1.15): never throttled,
+#                                                     # PIE window never activated; refuses -Focus
 #   scripts/launch-editor.ps1 -ExtraArgs '-MySwitch -MyKey="a b"'   # extra engine command-line arguments
 #
 # Env:
 #   UNREAL_ENGINE_ROOT   engine root (dir containing Engine/)            [required]
 #   UNREAL_PROJECT_ROOT  project root (dir containing the .uproject)     [required unless -Project]
+#   UNREAL_MCP_UNATTENDED=1  same as -Unattended (the editor plugin reads it at startup)
 
 param(
     [string]$Project = $env:UNREAL_PROJECT_ROOT,
@@ -29,6 +32,11 @@ param(
     # GUI only: block (up to 5 min) until the editor's main window exists, then bring
     # it to the foreground. Off by default so unattended/fleet launches never steal focus.
     [switch]$Focus,
+    # Unattended mode (docs/USAGE.md 1.15): the editor is launched with -MCPUnattended and
+    # UNREAL_MCP_UNATTENDED=1, so the plugin turns the mode on at startup - no background CPU
+    # throttle, PIE windows shown without activation. Also on when UNREAL_MCP_UNATTENDED is
+    # already set to a true value. Refuses -Focus (it would steal the foreground).
+    [switch]$Unattended,
     # Extra engine command-line arguments, as ONE string appended verbatim to the editor's
     # command line (after the launcher's own flags). It is a raw command-line fragment:
     # separate arguments with spaces and quote a value that contains spaces the way the
@@ -60,6 +68,12 @@ if (-not (Test-Path (Join-Path $engine "Engine"))) {
     Write-Host "error: UNREAL_ENGINE_ROOT=$engine has no Engine/ - not an engine root."; exit 1
 }
 
+$unattendedEnv = "$env:UNREAL_MCP_UNATTENDED".Trim().ToLowerInvariant()
+if ($unattendedEnv -in @("1", "true", "yes", "on")) { $Unattended = [switch]$true }
+if ($Unattended -and $Focus) {
+    Write-Host "error: -Focus brings the editor to the foreground; unattended mode never does. Drop one of them."; exit 1
+}
+
 $uproject = Resolve-UProject $Project
 $binDir = Join-Path $engine "Engine\Binaries\Win64"
 $logDir = Join-Path (Split-Path $uproject -Parent) "Saved\Logs"
@@ -84,6 +98,12 @@ if (-not (Test-Path $exe)) {
 }
 
 $launchArgs += @("-stdout", "-FullStdOutLogOutput", "-AbsLog=$logPath")
+if ($Unattended) {
+    # Both: the switch shows in the editor's command line (and its log); the variable is what
+    # survives a relaunch by a tool that does not pass switches through.
+    $env:UNREAL_MCP_UNATTENDED = "1"
+    $launchArgs += "-MCPUnattended"
+}
 # Start-Process joins -ArgumentList with single spaces and adds no quoting, so the
 # -ExtraArgs fragment reaches the engine exactly as written.
 $extra = "$ExtraArgs".Trim()
@@ -92,6 +112,7 @@ if ($extra) { $launchArgs += $extra }
 Write-Host "=== Launching $(Split-Path $exe -Leaf) ==="
 Write-Host "    project: $uproject"
 if ($extra) { Write-Host "    extra args: $extra" }
+if ($Unattended) { Write-Host "    unattended mode: no background CPU throttle, PIE windows shown without activation (the engine still shows its main window normally at launch)" }
 $proc = Start-Process -FilePath $exe -ArgumentList $launchArgs -PassThru
 Write-Host "    pid $($proc.Id); log: $logPath"
 Write-Host "    The MCP bridge accepts commands once the editor finishes booting (poll mcp_status)."
