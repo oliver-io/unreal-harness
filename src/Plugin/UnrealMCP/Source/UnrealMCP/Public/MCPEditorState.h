@@ -1,0 +1,132 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Json.h"
+
+/**
+ * Editor state the bridge must be able to report (and act on) while the game
+ * thread is NOT available to run a command.
+ *
+ * Every ordinary command is dispatched to the game thread and the bridge's single
+ * server thread waits for it. That breaks down in exactly one important case: an
+ * engine MODAL dialog. `FSlateApplication::AddModalWindow` runs its own loop on
+ * the game thread until the dialog closes; the engine tick — and with it the
+ * ticker that runs MCP commands — is paused for as long as it is up. A queued
+ * command never starts, the server thread never returns, and from outside the
+ * editor looks dead.
+ *
+ * The one hook that still fires is `FSlateApplication::GetOnModalLoopTickEvent()`,
+ * broadcast on the game thread on every iteration of that modal loop. This module
+ * subscribes to it and
+ *   - keeps a thread-safe description of the dialog (title, text, buttons) that
+ *     `mcp_status` — answered on the server thread — can report,
+ *   - lets the server thread detect "a modal is blocking" and give up on a queued
+ *     command instead of waiting forever,
+ *   - services a dismissal request (`editor_modal_dismiss`) from inside the loop.
+ *
+ * It also holds the small amount of other state `mcp_status` reports from the
+ * server thread (the editor's loaded map, the process id, the plugin protocol
+ * level) and the PIE-start bookkeeping that keeps an MCP-started PIE session from
+ * raising the blocking "Blueprint Compilation Errors" dialog in the first place.
+ *
+ * Functions are game-thread unless marked "any thread".
+ */
+namespace MCPEditorState
+{
+	/**
+	 * Feature level of this plugin binary, reported as `mcp_status.protocol`. The MCP
+	 * server refuses parameters that an older binary would silently ignore. Bump it
+	 * when a command gains a parameter that changes WHAT HAPPENS.
+	 *   1 — (implicit) binaries that predate the field.
+	 *   2 — modal dialogs, asset_save all_dirty/dry_run, actor_spawn world,
+	 *       pie_send_keystrokes game_only, pie_start fail_on_blueprint_errors,
+	 *       editor_python_run session, bp_inspect graph_guid/node_guid.
+	 *   3 — per-session editor-map record (pie_stop reports it; restore_editor_map
+	 *       relies on it), statetree_transition_add index / statetree_transition_move,
+	 *       editor_modal_dismiss settled state, pie_capture_from_pose pose check,
+	 *       editor_python_run mcp_pie_world().
+	 */
+	constexpr int32 PluginProtocol = 3;
+
+	/**
+	 * Bind whatever can be bound right now. Idempotent — call it at subsystem
+	 * initialization (Slate may not exist yet) and again once the editor is
+	 * interactive (bEditorInteractive true starts the editor-map cache refresh).
+	 */
+	void Startup(bool bEditorInteractive);
+	void Shutdown();
+
+	/** Any thread. Adds `protocol`, `pid`, `editor_map` and `modal_dialog` to an mcp_status result. */
+	void AppendStatus(const TSharedRef<FJsonObject>& Result);
+
+	// ── Modal dialogs ───────────────────────────────────────────────────────
+
+	/** Any thread. True when the game thread ran a modal-loop iteration within MaxAgeSeconds. */
+	bool IsModalDialogBlocking(double MaxAgeSeconds = 0.75);
+
+	/** Any thread. {active, title, text, buttons[], blocked_for_ms}; `active:false` alone when none. */
+	TSharedRef<FJsonObject> DescribeModalDialog();
+
+	/**
+	 * SERVER thread (never the game thread — it waits for the modal loop to act).
+	 * Params: exactly one of `button` (label), `button_index`, `close:true`.
+	 * Returns a handler-style result object: `success:false` + error fields on
+	 * failure, otherwise {dismissed, title, pressed, modal_dialog}. After acting it
+	 * waits (bounded) for the modal loop to settle, so `modal_dialog` describes the
+	 * editor AFTER the press: inactive once the dialog's loop has stopped, or the
+	 * follow-up / still-open dialog otherwise. `dismissed` is true only when the
+	 * dialog that was acted on is gone.
+	 */
+	TSharedPtr<FJsonObject> DismissModalDialog(const TSharedPtr<FJsonObject>& Params, double TimeoutSeconds = 5.0);
+
+	// ── Editor map ──────────────────────────────────────────────────────────
+
+	/** Package path of the map loaded in the editor ("" when there is none). */
+	FString GetEditorMapPackage();
+
+	/**
+	 * What an MCP pie_start found and did about the editor's map. Written afresh by
+	 * EVERY pie_start (so it can never describe an earlier session), tagged with that
+	 * start's session id, and cleared when PIE ends — by pie_stop or by the engine's
+	 * EndPIE for a session ended any other way.
+	 */
+	struct FPieMapRecord
+	{
+		/** The pie_start session id this record belongs to. */
+		FString SessionId;
+		/** Editor map loaded when that pie_start was called. */
+		FString EditorMapBefore;
+		/** The map that pie_start played (equal to EditorMapBefore when it loaded none). */
+		FString PlayedMap;
+	};
+	void RecordPieStartMap(const FPieMapRecord& Record);
+	/** False (and Out untouched) when nothing is recorded. */
+	bool GetPieStartMap(FPieMapRecord& Out);
+	void ClearPieStartMap();
+
+	// ── Deferred captures ───────────────────────────────────────────────────
+
+	/**
+	 * Any thread. A capture that writes its file from a later tick (pie_capture_from_pose)
+	 * reports here when it REFUSED to write one, so the bridge — which is polling for the
+	 * file on the server thread — returns that error instead of waiting out its budget.
+	 */
+	void ReportCaptureFailure(const FString& FilePath, const FString& Message, const FString& Hint);
+	/** Any thread. True (once) when a failure was reported for FilePath. */
+	bool ConsumeCaptureFailure(const FString& FilePath, FString& OutMessage, FString& OutHint);
+
+	// ── PIE start ───────────────────────────────────────────────────────────
+
+	/** Loaded Blueprints in the compile-error state, as [{name, path}]. */
+	void CollectErroredBlueprints(TArray<TSharedPtr<FJsonValue>>& OutBlueprints);
+
+	/**
+	 * Call immediately before GEditor->RequestPlaySession for an MCP-started
+	 * session. The request is serviced by a later engine tick, outside any MCP
+	 * command; this arms a one-shot that marks that PIE start as an unattended
+	 * script for the duration of the tick that starts it, so the engine skips its
+	 * modal "Blueprint Compilation Errors" prompt (PlayLevel.cpp,
+	 * ShowBlueprintErrorDialog) and proceeds, as it does for any unattended run.
+	 */
+	void ArmUnattendedPieStart();
+}

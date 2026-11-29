@@ -1,5 +1,8 @@
 #include "Commands/MCPAutomationCommands.h"
 #include "Commands/MCPCommonUtils.h"
+#include "Commands/MCPPieInput.h"
+#include "Commands/MCPPythonRunner.h"
+#include "MCPEditorState.h"
 #include "MCPLogCollector.h"
 #include "Editor.h"
 #include "EditorViewportClient.h"
@@ -16,6 +19,7 @@
 #include "Engine/GameViewportClient.h"
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
+#include "Camera/PlayerCameraManager.h" // pie_capture_from_pose: SetCameraCachePOV / GetCameraCacheView
 #include "InputKeyEventArgs.h"
 #include "Misc/StringOutputDevice.h"
 #include "Engine/World.h"
@@ -83,6 +87,10 @@ TSharedPtr<FJsonObject> FMCPAutomationCommands::HandleCommand(
 	else if (CommandType == TEXT("editor_console_exec"))
 	{
 		return HandleExecuteConsoleCommand(Params);
+	}
+	else if (CommandType == TEXT("editor_python_run"))
+	{
+		return MCPPythonRunner::HandleRunPython(Params);
 	}
 	else if (CommandType == TEXT("editor_focus_actor"))
 	{
@@ -329,10 +337,13 @@ TSharedPtr<FJsonObject> FMCPAutomationCommands::HandleStartPIE(
 	// requested map IS the currently-open editor level — re-loading it is
 	// pure churn and needlessly destroys/rebuilds the world.
 	FString MapToLoad;
+	// The map open in the editor right now. A map loaded for PIE REPLACES it and
+	// stays loaded after PIE ends, so report both and remember the earlier one.
+	const FString EditorMapBefore = MCPEditorState::GetEditorMapPackage();
 	if (Params.IsValid())
 	{
 		FString MapPath;
-		if (Params->TryGetStringField(TEXT("map_path"), MapPath))
+		if (Params->TryGetStringField(TEXT("map_path"), MapPath) && !MapPath.IsEmpty())
 		{
 			if (!FPackageName::DoesPackageExist(MapPath))
 			{
@@ -365,8 +376,56 @@ TSharedPtr<FJsonObject> FMCPAutomationCommands::HandleStartPIE(
 		Params->TryGetBoolField(TEXT("in_viewport"), bInViewport);
 	}
 
+	// Blueprints already in the compile-error state. The engine answers these at
+	// PIE start with a MODAL "Blueprint Compilation Errors" dialog (PlayLevel.cpp,
+	// ShowBlueprintErrorDialog) that parks the game thread until someone clicks —
+	// which, for a caller with no hands, is a hang. So: report them here, and
+	// (below) start PIE the way the engine itself does when unattended — no dialog,
+	// proceed. A caller that would rather not play broken Blueprints asks for a
+	// refusal with fail_on_blueprint_errors.
+	bool bFailOnBlueprintErrors = false;
+	if (Params.IsValid())
+	{
+		Params->TryGetBoolField(TEXT("fail_on_blueprint_errors"), bFailOnBlueprintErrors);
+	}
+	TArray<TSharedPtr<FJsonValue>> BlueprintErrors;
+	MCPEditorState::CollectErroredBlueprints(BlueprintErrors);
+	if (bFailOnBlueprintErrors && BlueprintErrors.Num() > 0)
+	{
+		TSharedPtr<FJsonObject> Err = FMCPCommonUtils::CreateErrorResponse(
+			FString::Printf(TEXT("PIE not started: %d loaded Blueprint(s) have compile errors"), BlueprintErrors.Num()),
+			EMCPErrorCode::AssetCompileFailed,
+			TEXT("`blueprint_errors` lists them. Fix and recompile each (bp_compile reports the messages), or call pie_start without fail_on_blueprint_errors to play anyway."));
+		Err->SetArrayField(TEXT("blueprint_errors"), BlueprintErrors);
+		return Err;
+	}
+
 	// Generate session ID before requesting play
 	ActiveSessionId = FGuid::NewGuid().ToString();
+	StartRequestedSeconds = FPlatformTime::Seconds();
+
+	// Which map PIE will play, and what it displaced in the editor.
+	FString PlayedMap = EditorMapBefore;
+	if (!MapToLoad.IsEmpty())
+	{
+		FString ObjectPart;
+		if (!MapToLoad.Split(TEXT("."), &PlayedMap, &ObjectPart))
+		{
+			PlayedMap = MapToLoad;
+		}
+	}
+
+	// Record the editor map for THIS session — written afresh by every pie_start
+	// (also when no map is loaded: before == played, nothing to restore), so the
+	// record can never be a leftover from an earlier session. It is cleared when
+	// the session ends (pie_stop below, or EndPIE in MCPEditorState).
+	{
+		MCPEditorState::FPieMapRecord Record;
+		Record.SessionId = ActiveSessionId;
+		Record.EditorMapBefore = EditorMapBefore;
+		Record.PlayedMap = PlayedMap;
+		MCPEditorState::RecordPieStartMap(Record);
+	}
 
 	// DEFER the load + play request to the core ticker. This handler executes
 	// from a task-graph task on the game thread, which the tick sequencer can
@@ -403,6 +462,10 @@ TSharedPtr<FJsonObject> FMCPAutomationCommands::HandleStartPIE(
 						}
 					}
 				}
+				// The request is serviced by a LATER engine tick, outside any MCP
+				// command (and so outside the bridge's unattended-script guard).
+				// Arm the one-shot guard that keeps that start non-interactive.
+				MCPEditorState::ArmUnattendedPieStart();
 				GEditor->RequestPlaySession(SessionParams);
 			}
 			return false;   // one-shot
@@ -413,6 +476,23 @@ TSharedPtr<FJsonObject> FMCPAutomationCommands::HandleStartPIE(
 	Result->SetStringField(TEXT("session_id"), ActiveSessionId);
 	Result->SetStringField(TEXT("message"),
 		TEXT("PIE session requested. Poll get_pie_state to check when ready."));
+
+	Result->SetStringField(TEXT("editor_map_before"), EditorMapBefore);
+	Result->SetStringField(TEXT("editor_map"), PlayedMap);
+	Result->SetBoolField(TEXT("map_loaded"), !MapToLoad.IsEmpty());
+	if (!MapToLoad.IsEmpty())
+	{
+		Result->SetStringField(TEXT("map_note"),
+			TEXT("The requested map replaces the editor's loaded map and stays loaded after PIE ends — a later pie_start without map_path will play it. Use pie_stop restore_editor_map:true to go back to editor_map_before."));
+	}
+
+	Result->SetArrayField(TEXT("blueprint_errors"), BlueprintErrors);
+	if (BlueprintErrors.Num() > 0)
+	{
+		Result->SetStringField(TEXT("warning"), FString::Printf(
+			TEXT("%d loaded Blueprint(s) have compile errors (blueprint_errors). PIE is starting anyway — the engine's blocking 'Blueprint Compilation Errors' dialog is suppressed for MCP-started sessions — and those Blueprints will not behave as authored."),
+			BlueprintErrors.Num()));
+	}
 	return Result;
 }
 
@@ -453,11 +533,43 @@ TSharedPtr<FJsonObject> FMCPAutomationCommands::HandleStopPIE(
 
 	FString StoppedSessionId = ActiveSessionId;
 	ActiveSessionId.Empty();
+
+	// Hand the editor-map record of the session being stopped to the caller (the
+	// server's restore_editor_map composite reads it from THIS result) and clear
+	// it: it must not outlive the session. `editor_map_record` says what it was:
+	//   "current"       — written by the pie_start of the session being stopped;
+	//   "other_session" — belongs to a different session (this PIE was not started
+	//                     by that pie_start) → reported empty, never restorable;
+	//   "none"          — nothing recorded (PIE was started outside the MCP).
+	FString RecordState = TEXT("none");
+	FString RecordedBefore;
+	FString RecordedPlayed;
+	{
+		MCPEditorState::FPieMapRecord Record;
+		if (MCPEditorState::GetPieStartMap(Record))
+		{
+			if (!StoppedSessionId.IsEmpty() && Record.SessionId == StoppedSessionId)
+			{
+				RecordState = TEXT("current");
+				RecordedBefore = Record.EditorMapBefore;
+				RecordedPlayed = Record.PlayedMap;
+			}
+			else
+			{
+				RecordState = TEXT("other_session");
+			}
+		}
+		MCPEditorState::ClearPieStartMap();
+	}
+
 	GEditor->RequestEndPlayMap();
 
 	TSharedPtr<FJsonObject> Result = MakeShared<FJsonObject>();
 	Result->SetStringField(TEXT("status"), TEXT("stopping"));
 	Result->SetStringField(TEXT("session_id"), StoppedSessionId);
+	Result->SetStringField(TEXT("editor_map_record"), RecordState);
+	Result->SetStringField(TEXT("editor_map_before_pie_start"), RecordedBefore);
+	Result->SetStringField(TEXT("editor_map_played"), RecordedPlayed);
 	Result->SetStringField(TEXT("message"),
 		TEXT("PIE stop requested. Session will end within a few frames."));
 	return Result;
@@ -478,6 +590,26 @@ TSharedPtr<FJsonObject> FMCPAutomationCommands::HandleGetPIEState(
 	bool bIsRunning = GEditor->IsPlaySessionInProgress();
 	Result->SetBoolField(TEXT("is_running"), bIsRunning);
 
+	// The map loaded in the EDITOR (what a pie_start without map_path plays) —
+	// reported whether or not PIE is running, so a caller can assert it.
+	{
+		const FString EditorMap = MCPEditorState::GetEditorMapPackage();
+		Result->SetStringField(TEXT("editor_map"), EditorMap);
+		const UWorld* EditorWorld = GEditor->GetEditorWorldContext().World();
+		Result->SetBoolField(TEXT("editor_map_dirty"),
+			EditorWorld && EditorWorld->GetOutermost() && EditorWorld->GetOutermost()->IsDirty());
+		// Reported only for the RUNNING session, from the record its own pie_start
+		// wrote, and only when that start replaced the editor's map. Never a value
+		// left over from an earlier session.
+		MCPEditorState::FPieMapRecord Record;
+		if (bIsRunning && !ActiveSessionId.IsEmpty() &&
+			MCPEditorState::GetPieStartMap(Record) && Record.SessionId == ActiveSessionId &&
+			!Record.EditorMapBefore.IsEmpty() && Record.EditorMapBefore != EditorMap)
+		{
+			Result->SetStringField(TEXT("editor_map_before_pie_start"), Record.EditorMapBefore);
+		}
+	}
+
 	if (bIsRunning)
 	{
 		Result->SetStringField(TEXT("session_id"), ActiveSessionId);
@@ -492,9 +624,13 @@ TSharedPtr<FJsonObject> FMCPAutomationCommands::HandleGetPIEState(
 			}
 		}
 	}
-	else
+	else if (FPlatformTime::Seconds() - StartRequestedSeconds > 5.0)
 	{
-		// PIE ended externally (user clicked stop) — clear stale session
+		// PIE ended externally (user clicked stop) — clear the stale session id.
+		// Not within moments of a pie_start: that handler defers the actual
+		// RequestPlaySession to the next core tick, so a state poll landing in
+		// between sees "not running" for a session that is about to exist — and
+		// clearing its id here made a later pie_stop{session_id} mismatch.
 		ActiveSessionId.Empty();
 	}
 
@@ -1099,6 +1235,9 @@ TSharedPtr<FJsonObject> FMCPAutomationCommands::HandleCaptureFromPose(
 	if (!Filename.EndsWith(TEXT(".png"))) { Filename += TEXT(".png"); }
 	FString FullPath = FPaths::ConvertRelativePathToFull(FPaths::Combine(Directory, Filename));
 	FPlatformFileManager::Get().GetPlatformFile().CreateDirectoryTree(*FPaths::GetPath(FullPath));
+	// The bridge confirms this capture by the output file APPEARING. A file left at
+	// the same path by an earlier capture would be reported as this one — remove it.
+	FPlatformFileManager::Get().GetPlatformFile().DeleteFile(*FullPath);
 
 	// Spawn a transient camera at the pose and point the player's view at it.
 	FActorSpawnParameters SpawnParams;
@@ -1124,27 +1263,161 @@ TSharedPtr<FJsonObject> FMCPAutomationCommands::HandleCaptureFromPose(
 	}
 
 	AActor* PrevViewTarget = PC->GetViewTarget();
+	const bool bViewTargetWasOwnPawn = PrevViewTarget && PrevViewTarget == PC->GetPawn();
 	PC->SetViewTargetWithBlend(Cam, 0.0f);
 
-	// Defer the grab so the swapped view target actually composites a frame before
-	// we PrintWindow the OS surface. Restore + clean up after the grab (default).
-	// Weak ptrs guard against a PIE teardown between now and the ticker firing.
-	TWeakObjectPtr<ACameraActor> WeakCam(Cam);
-	TWeakObjectPtr<APlayerController> WeakPC(PC);
-	TWeakObjectPtr<AActor> WeakPrev(PrevViewTarget);
-	TSharedPtr<int32> FramesLeft = MakeShared<int32>(3);
-	FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda(
-		[FullPath, WeakCam, WeakPC, WeakPrev, bRestore, FramesLeft](float) -> bool
+	// The view-target swap alone is NOT enough: a game that owns its camera (a
+	// spectator following another pawn, a cinematic, a custom camera manager)
+	// re-asserts its own view target during the world tick, and the frame that gets
+	// grabbed is then the game's view — a wrong image reported as success. So the
+	// pose is enforced where the renderer reads it:
+	//
+	//   UWorld::Tick  … actor ticks, timers … APlayerController::UpdateCameraManager
+	//                 (fills the camera cache from whatever the view target is NOW)
+	//                 … FWorldDelegates::OnWorldTickEnd            ← we run here
+	//   render        ULocalPlayer::GetViewPoint reads PlayerCameraManager's camera
+	//                 cache (LocalPlayer.cpp) to build the scene view.
+	//
+	// At OnWorldTickEnd — after every game-side camera decision of the frame, before
+	// the frame is rendered — the view target is put back on the capture camera if
+	// the game moved it, and the camera cache is overwritten with the capture
+	// camera's view. That makes the rendered view independent of the player
+	// controller's view target. The grab then VERIFIES the cache still holds the
+	// requested pose; if anything overrode it after us, no file is written and the
+	// call fails explicitly.
+	struct FPoseCapture
+	{
+		TWeakObjectPtr<UWorld> World;
+		TWeakObjectPtr<APlayerController> PC;
+		TWeakObjectPtr<ACameraActor> Cam;
+		TWeakObjectPtr<AActor> PrevViewTarget;
+		FDelegateHandle TickEndHandle;
+		FVector Loc = FVector::ZeroVector;
+		FRotator Rot = FRotator::ZeroRotator;
+		int32 ForcedFrames = 0;      // world ticks in which the pose was enforced
+		int32 ReassertedFrames = 0;  // …of which the game had moved the view target away
+		double StartSeconds = 0.0;
+		FString ViewTargetSeen;      // what the game last put the view target on
+	};
+	TSharedRef<FPoseCapture> Capture = MakeShared<FPoseCapture>();
+	Capture->World = PieWorld;
+	Capture->PC = PC;
+	Capture->Cam = Cam;
+	Capture->PrevViewTarget = PrevViewTarget;
+	Capture->Loc = Loc;
+	Capture->Rot = Rot;
+	Capture->StartSeconds = FPlatformTime::Seconds();
+
+	Capture->TickEndHandle = FWorldDelegates::OnWorldTickEnd.AddLambda(
+		[Capture](UWorld* TickedWorld, ELevelTick /*TickType*/, float /*DeltaSeconds*/)
 		{
-			if (--(*FramesLeft) > 0) { return true; } // let the new view render first
-			MCPCaptureGameViewportToFile(FullPath);
+			APlayerController* TickPC = Capture->PC.Get();
+			ACameraActor* TickCam = Capture->Cam.Get();
+			if (!TickPC || !TickCam || TickedWorld != Capture->World.Get() || !TickPC->PlayerCameraManager)
+			{
+				return;
+			}
+			if (TickPC->GetViewTarget() != TickCam)
+			{
+				if (const AActor* Seen = TickPC->GetViewTarget())
+				{
+					Capture->ViewTargetSeen = Seen->GetName();
+				}
+				++Capture->ReassertedFrames;
+				TickPC->SetViewTargetWithBlend(TickCam, 0.0f);
+			}
+			if (UCameraComponent* TickCamComp = TickCam->GetCameraComponent())
+			{
+				FMinimalViewInfo View;
+				TickCamComp->GetCameraView(0.0f, View);
+				TickPC->PlayerCameraManager->SetCameraCachePOV(View);
+				++Capture->ForcedFrames;
+			}
+		});
+
+	// Defer the grab until the enforced pose has composited (PrintWindow reads the
+	// OS surface, i.e. the last PRESENTED frame). The core ticker fires at the top
+	// of the engine tick — before this frame's world tick — so the camera cache it
+	// checks is exactly what the last rendered frame used.
+	FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda(
+		[FullPath, Capture, bRestore](float) -> bool
+		{
+			const int32 FramesNeeded = 3;       // enforced world ticks before the grab
+			// Give up — explicitly — if the PIE world is not ticking. Shorter than the
+			// bridge's own wait for the file (MCPAwaitScreenshotFile), so the caller
+			// gets this error rather than a generic timeout.
+			const double GiveUpSeconds = 8.0;
+			const bool bGaveUp = FPlatformTime::Seconds() - Capture->StartSeconds > GiveUpSeconds;
+
+			APlayerController* GrabPC = Capture->PC.Get();
+			ACameraActor* GrabCam = Capture->Cam.Get();
+			const bool bAlive = GrabPC && GrabCam && GrabPC->PlayerCameraManager;
+			if (bAlive && Capture->ForcedFrames < FramesNeeded && !bGaveUp)
+			{
+				return true; // keep waiting for enforced frames
+			}
+
+			FWorldDelegates::OnWorldTickEnd.Remove(Capture->TickEndHandle);
+
+			if (!bAlive)
+			{
+				MCPEditorState::ReportCaptureFailure(FullPath,
+					TEXT("pie_capture_from_pose: the PIE session (or its player controller) went away before the pose was captured. No image was written."),
+					TEXT("PIE ended or the player controller was destroyed mid-capture. Check pie_get_state and retry."));
+				if (GrabCam) { GrabCam->Destroy(); }
+				return false;
+			}
+
+			FString Failure;
+			FString FailureHint;
+			if (Capture->ForcedFrames < FramesNeeded)
+			{
+				Failure = FString::Printf(
+					TEXT("pie_capture_from_pose: the PIE world ticked only %d time(s) while waiting to render the pose. No image was written."),
+					Capture->ForcedFrames);
+				FailureHint = TEXT("The PIE world is not ticking (editor in the background with CPU throttling, a breakpoint, or a blocked game thread). Foreground the editor / resume, then retry.");
+			}
+			else
+			{
+				// What the last rendered frame was built from.
+				const FMinimalViewInfo& Rendered = GrabPC->PlayerCameraManager->GetCameraCacheView();
+				const double LocError = FVector::Dist(Rendered.Location, Capture->Loc);
+				const FRotator RotDelta = (Rendered.Rotation - Capture->Rot).GetNormalized();
+				const double RotError = FMath::Max3(
+					FMath::Abs(RotDelta.Pitch), FMath::Abs(RotDelta.Yaw), FMath::Abs(RotDelta.Roll));
+				if (LocError > 1.0 || RotError > 0.1)
+				{
+					Failure = FString::Printf(
+						TEXT("pie_capture_from_pose: the game overrode the camera — the last rendered view was at (%.1f, %.1f, %.1f) rot (P=%.2f Y=%.2f R=%.2f), not the requested pose (off by %.1f units / %.2f deg). No image was written."),
+						Rendered.Location.X, Rendered.Location.Y, Rendered.Location.Z,
+						Rendered.Rotation.Pitch, Rendered.Rotation.Yaw, Rendered.Rotation.Roll,
+						LocError, RotError);
+					FailureHint = FString::Printf(
+						TEXT("Something writes the player's camera after the world tick (a custom PlayerCameraManager, a scene view extension, or a locked view). View target seen: '%s'. The requested pose cannot be honoured in this game state — change the state (e.g. stop spectating) or capture with a tool that does not use the player camera."),
+						Capture->ViewTargetSeen.IsEmpty() ? TEXT("<capture camera>") : *Capture->ViewTargetSeen);
+				}
+			}
+
+			if (Failure.IsEmpty() && !MCPCaptureGameViewportToFile(FullPath))
+			{
+				Failure = TEXT("pie_capture_from_pose: the pose was rendered but the game viewport could not be read back. No image was written.");
+				FailureHint = TEXT("The PIE window has no native surface to read (minimized, or mid-teardown). Restore the window and retry.");
+			}
+			if (!Failure.IsEmpty())
+			{
+				MCPEditorState::ReportCaptureFailure(FullPath, Failure, FailureHint);
+			}
+
 			if (bRestore)
 			{
-				if (WeakPC.IsValid() && WeakPrev.IsValid())
+				// Hand the view back only if it is still ours to hand back: if the game
+				// has already put the view target elsewhere, that choice stands.
+				AActor* Prev = Capture->PrevViewTarget.Get();
+				if (GrabPC->GetViewTarget() == GrabCam && Prev)
 				{
-					WeakPC->SetViewTargetWithBlend(WeakPrev.Get(), 0.0f);
+					GrabPC->SetViewTargetWithBlend(Prev, 0.0f);
 				}
-				if (WeakCam.IsValid()) { WeakCam->Destroy(); }
+				GrabCam->Destroy();
 			}
 			return false; // one-shot
 		}), 0.0f);
@@ -1154,8 +1427,12 @@ TSharedPtr<FJsonObject> FMCPAutomationCommands::HandleCaptureFromPose(
 	Result->SetStringField(TEXT("path"), FullPath);
 	Result->SetStringField(TEXT("status"), TEXT("requested"));
 	Result->SetBoolField(TEXT("restored"), bRestore);
+	Result->SetStringField(TEXT("view_target_before"), PrevViewTarget ? PrevViewTarget->GetName() : FString());
+	Result->SetBoolField(TEXT("view_target_was_own_pawn"), bViewTargetWasOwnPawn);
+	Result->SetBoolField(TEXT("pose_enforced"), true);
 	Result->SetStringField(TEXT("message"),
-		TEXT("In-game capture requested: view target swapped to a transient camera at the pose; ")
+		TEXT("In-game capture requested: the pose is enforced on the player's camera after each world tick ")
+		TEXT("(independent of the game's view target) and verified before the grab; ")
 		TEXT("the bridge confirms the output file on the server thread before returning."));
 	return Result;
 }
@@ -1167,135 +1444,10 @@ TSharedPtr<FJsonObject> FMCPAutomationCommands::HandleCaptureFromPose(
 TSharedPtr<FJsonObject> FMCPAutomationCommands::HandleSendKeyInput(
 	const TSharedPtr<FJsonObject>& Params)
 {
-	if (!Params.IsValid())
-	{
-		return FMCPCommonUtils::CreateErrorResponse(
-			TEXT("Missing params"),
-			EMCPErrorCode::InvalidArgument,
-			TEXT("This handler requires a params object. Pass a JSON object with at minimum the documented required fields for this tool."));
-	}
-
-	FString KeyString;
-	if (!Params->TryGetStringField(TEXT("key"), KeyString))
-	{
-		return FMCPCommonUtils::CreateErrorResponse(
-			TEXT("Missing 'key' parameter"),
-			EMCPErrorCode::InvalidArgument,
-			TEXT("`key` is required (string, an Unreal FKey name — e.g. `W`, `Space`, `LeftShift`, `LeftMouseButton`). Use the engine's FKey string form. Check EKeys.cpp in the engine source for the full enumeration."));
-	}
-
-	FString EventTypeStr;
-	if (!Params->TryGetStringField(TEXT("event_type"), EventTypeStr))
-	{
-		return FMCPCommonUtils::CreateErrorResponse(
-			TEXT("Missing 'event_type' parameter"),
-			EMCPErrorCode::InvalidArgument,
-			TEXT("`event_type` is required (string). Valid values for send_key_input: `pressed`, `released`. A press-and-release pair requires two calls."));
-	}
-
-	if (EventTypeStr != TEXT("pressed") && EventTypeStr != TEXT("released"))
-	{
-		return FMCPCommonUtils::CreateErrorResponse(
-			FString::Printf(TEXT("Invalid event_type: %s. Expected: pressed, released"), *EventTypeStr),
-			EMCPErrorCode::InvalidArgument,
-			TEXT("`event_type` for send_key_input must be exactly `pressed` or `released` (case-sensitive). To simulate a tap, send two calls — one with `pressed`, then one with `released`."));
-	}
-
-	if (KeyString.Len() >= NAME_SIZE)
-	{
-		return FMCPCommonUtils::CreateErrorResponse(
-			FString::Printf(TEXT("Invalid key: name too long (%d chars)"), KeyString.Len()),
-			EMCPErrorCode::InvalidArgument,
-			TEXT("`key` exceeds the engine's FName length limit (1024). A valid FKey name is short (e.g. `W`, `Space`, `LeftMouseButton`); constructing an FName from a longer string is a fatal engine assert."));
-	}
-
-	FKey Key(*KeyString);
-	if (!Key.IsValid())
-	{
-		return FMCPCommonUtils::CreateErrorResponse(
-			FString::Printf(TEXT("Invalid key: %s"), *KeyString),
-			EMCPErrorCode::InvalidArgument,
-			TEXT("`key` did not resolve to a valid FKey via `FKey(*KeyString).IsValid()`. Use the canonical short-name form (`W`, `Space`, `Escape`, `LeftShift`, `F1`, `LeftMouseButton`, `Gamepad_FaceButton_Bottom`). Case-insensitive. See `EKeys` static FKey table in engine source for the complete set."));
-	}
-
-	// Parse modifiers
-	bool bShift = false, bCtrl = false, bAlt = false, bCmd = false;
-	const TSharedPtr<FJsonObject>* ModifiersObj = nullptr;
-	if (Params->TryGetObjectField(TEXT("modifiers"), ModifiersObj) && ModifiersObj)
-	{
-		(*ModifiersObj)->TryGetBoolField(TEXT("shift"), bShift);
-		(*ModifiersObj)->TryGetBoolField(TEXT("ctrl"), bCtrl);
-		(*ModifiersObj)->TryGetBoolField(TEXT("alt"), bAlt);
-		(*ModifiersObj)->TryGetBoolField(TEXT("cmd"), bCmd);
-	}
-
-	bool bPIEActive = GEditor && GEditor->IsPlaySessionInProgress();
-
-	// Opt-in (default false): focus the game viewport BEFORE injecting so a *held* key
-	// reaches polled input (APlayerController::IsInputKeyDown). When the editor — not the
-	// PIE viewport — holds Slate keyboard focus, UGameViewportClient::LostFocus calls
-	// APlayerController::FlushPressedKeys (UInputSettings::bShouldFlushPressedKeysOnViewportFocusLost
-	// defaults true), zeroing the key state before a polling pawn reads it. The engine-blessed
-	// remedy is FSlateApplication::SetAllUserFocusToGameViewport (SlateApplication.cpp:2625,
-	// as used by UGameEngine / WidgetBlueprintLibrary SetInputMode*). This STEALS keyboard focus
-	// from the editor window, so it is off by default to preserve current behavior. The call
-	// no-ops internally when no game viewport widget is valid.
-	bool bFocusViewport = false;
-	Params->TryGetBoolField(TEXT("focus_viewport"), bFocusViewport);
-	if (bFocusViewport && bPIEActive && FSlateApplication::IsInitialized())
-	{
-		FSlateApplication::Get().SetAllUserFocusToGameViewport();
-	}
-
-	// During PIE, inject via PlayerController for gameplay input fidelity
-	if (bPIEActive)
-	{
-		for (const FWorldContext& Context : GEngine->GetWorldContexts())
-		{
-			if (Context.WorldType == EWorldType::PIE && Context.World())
-			{
-				APlayerController* PC = Context.World()->GetFirstPlayerController();
-				if (PC)
-				{
-					EInputEvent InputEvent = (EventTypeStr == TEXT("pressed"))
-						? IE_Pressed : IE_Released;
-					FInputKeyEventArgs KeyArgs = FInputKeyEventArgs::CreateSimulated(Key, InputEvent, 1.0f);
-					PC->InputKey(KeyArgs);
-				}
-				break;
-			}
-		}
-	}
-	else
-	{
-		// Editor-level: inject through Slate
-		FModifierKeysState ModifierKeys(
-			bShift, bShift,  // left/right shift
-			bCtrl, bCtrl,    // left/right ctrl
-			bAlt, bAlt,      // left/right alt
-			bCmd, bCmd,       // left/right cmd
-			false             // caps lock
-		);
-
-		const uint32 CharCode = 0;
-		const uint32 KeyCode = 0;
-		FKeyEvent KeyEvent(Key, ModifierKeys, 0, false, CharCode, KeyCode);
-
-		if (EventTypeStr == TEXT("pressed"))
-		{
-			FSlateApplication::Get().ProcessKeyDownEvent(KeyEvent);
-		}
-		else
-		{
-			FSlateApplication::Get().ProcessKeyUpEvent(KeyEvent);
-		}
-	}
-
-	TSharedPtr<FJsonObject> Result = MakeShared<FJsonObject>();
-	Result->SetStringField(TEXT("key"), KeyString);
-	Result->SetStringField(TEXT("event_type"), EventTypeStr);
-	Result->SetBoolField(TEXT("pie_active"), bPIEActive);
-	return Result;
+	// GAP-075: implemented in MCPPieInput.cpp — Slate-level injection by default
+	// (input preprocessors and focused widgets see the key), with the previous
+	// PlayerController-level path kept as `injection:"player_controller"`.
+	return MCPPieInput::HandleSendKey(Params);
 }
 
 // Inject an Enhanced Input action into the live PIE player. This is the typed way to
@@ -1377,98 +1529,10 @@ TSharedPtr<FJsonObject> FMCPAutomationCommands::HandleInjectInputAction(
 TSharedPtr<FJsonObject> FMCPAutomationCommands::HandleSendMouseInput(
 	const TSharedPtr<FJsonObject>& Params)
 {
-	if (!Params.IsValid())
-	{
-		return FMCPCommonUtils::CreateErrorResponse(
-			TEXT("Missing params"),
-			EMCPErrorCode::InvalidArgument,
-			TEXT("This handler requires a params object. Pass a JSON object with at minimum the documented required fields for this tool."));
-	}
-
-	double X = 0.0, Y = 0.0;
-	if (!Params->TryGetNumberField(TEXT("x"), X) || !Params->TryGetNumberField(TEXT("y"), Y))
-	{
-		return FMCPCommonUtils::CreateErrorResponse(
-			TEXT("Missing 'x' and/or 'y' parameters"),
-			EMCPErrorCode::InvalidArgument,
-			TEXT("Both `x` and `y` are required (numeric, screen-space pixel coordinates). The origin is the top-left of the primary monitor (Slate convention). Use `take_screenshot` to verify a click target's screen position first."));
-	}
-
-	FString EventTypeStr = TEXT("move");
-	Params->TryGetStringField(TEXT("event_type"), EventTypeStr);
-
-	FString ButtonStr = TEXT("left");
-	Params->TryGetStringField(TEXT("button"), ButtonStr);
-
-	FKey MouseButton = EKeys::LeftMouseButton;
-	if (ButtonStr == TEXT("right"))
-	{
-		MouseButton = EKeys::RightMouseButton;
-	}
-	else if (ButtonStr == TEXT("middle"))
-	{
-		MouseButton = EKeys::MiddleMouseButton;
-	}
-
-	const FVector2D ScreenPos(X, Y);
-	const FModifierKeysState EmptyModifiers;
-
-	if (EventTypeStr == TEXT("move"))
-	{
-		FPointerEvent MoveEvent(
-			0,               // PointerIndex
-			ScreenPos,       // ScreenSpacePosition
-			ScreenPos,       // LastScreenSpacePosition
-			TSet<FKey>(),    // PressedButtons
-			EKeys::Invalid,  // EffectingButton
-			0.0f,            // WheelDelta
-			EmptyModifiers   // ModifierKeys
-		);
-		FSlateApplication::Get().ProcessMouseMoveEvent(MoveEvent);
-	}
-	else if (EventTypeStr == TEXT("pressed"))
-	{
-		TSet<FKey> PressedButtons;
-		PressedButtons.Add(MouseButton);
-
-		FPointerEvent DownEvent(
-			0,
-			ScreenPos,
-			ScreenPos,
-			PressedButtons,
-			MouseButton,
-			0.0f,
-			EmptyModifiers
-		);
-		FSlateApplication::Get().ProcessMouseButtonDownEvent(nullptr, DownEvent);
-	}
-	else if (EventTypeStr == TEXT("released"))
-	{
-		FPointerEvent UpEvent(
-			0,
-			ScreenPos,
-			ScreenPos,
-			TSet<FKey>(),
-			MouseButton,
-			0.0f,
-			EmptyModifiers
-		);
-		FSlateApplication::Get().ProcessMouseButtonUpEvent(UpEvent);
-	}
-	else
-	{
-		return FMCPCommonUtils::CreateErrorResponse(
-			FString::Printf(TEXT("Invalid event_type: %s. Expected: move, pressed, released"), *EventTypeStr),
-			EMCPErrorCode::InvalidArgument,
-			TEXT("`event_type` for send_mouse_input must be exactly `move`, `pressed`, or `released` (case-sensitive). To simulate a click at (x,y), send `pressed` then `released` — both at the same coordinates."));
-	}
-
-	TSharedPtr<FJsonObject> Result = MakeShared<FJsonObject>();
-	Result->SetNumberField(TEXT("x"), X);
-	Result->SetNumberField(TEXT("y"), Y);
-	Result->SetStringField(TEXT("event_type"), EventTypeStr);
-	Result->SetStringField(TEXT("button"), ButtonStr);
-	return Result;
+	// GAP-076: implemented in MCPPieInput.cpp — explicit coordinate space
+	// (viewport pixels by default), modifier keys, and hardware-faithful pointer
+	// events (cursor pointer index, tracked pressed-button set).
+	return MCPPieInput::HandleSendMouse(Params);
 }
 
 // ---------------------------------------------------------------------------
@@ -1547,18 +1611,10 @@ TSharedPtr<FJsonObject> FMCPAutomationCommands::HandleExecuteConsoleCommand(
 			TEXT("Could not resolve a UWorld to execute the console command against — checked PIE world (if active) and GEditor's editor-world context. This typically means the editor is mid-startup or shutdown. Retry after the editor is fully loaded."));
 	}
 
-	FStringOutputDevice OutputDevice;
-
-	// Python commands always go through the stdout-capture wrapper. The Python
-	// plugin redirects sys.stdout to its LogPython category, not to the
-	// caller's FStringOutputDevice — bare `GEngine->Exec(world, "py ...", od)`
-	// runs the code but `od` stays empty. Wrapping the code in our own
-	// stdout/stderr redirect + temp-file dump is the only way to surface
-	// `print()` output to the MCP caller. Cost is ~200µs/call for two
-	// temp-file writes + reads; cheap enough to apply uniformly.
-	FString TempPyFile;       // Wrapper script that captures stdout/stderr.
-	FString TempUserFile;     // User's raw Python code (referenced by the wrapper).
-	FString TempOutFile;      // File Python writes its captured stdout/stderr to.
+	// Python commands always go through the stdout-capture wrapper
+	// (MCPPythonRunner). The Python plugin redirects sys.stdout to its LogPython
+	// category, not to the caller's FStringOutputDevice — bare
+	// `GEngine->Exec(world, "py ...", od)` runs the code but `od` stays empty.
 	const bool bIsPython = Command.StartsWith(TEXT("py ")) ||
 	                       Command.StartsWith(TEXT("py\n")) ||
 	                       Command.StartsWith(TEXT("py\r"));
@@ -1566,100 +1622,90 @@ TSharedPtr<FJsonObject> FMCPAutomationCommands::HandleExecuteConsoleCommand(
 	if (bIsPython)
 	{
 		// Strip the `py` prefix and any leading whitespace/newline to get the
-		// raw user code. Works for both single-line (`py print('hi')`) and
-		// multi-line (`py\n<body>`) forms — both go through the same wrapper.
+		// raw user text. Works for both single-line (`py print('hi')`) and
+		// multi-line (`py\n<body>`) forms.
 		FString PythonCode = Command.Mid(2);  // drop "py"
 		PythonCode.TrimStartInline();         // drop the separator space/CR/LF
 
-		TempPyFile = FPaths::CreateTempFilename(
-			*FPaths::ProjectSavedDir(), TEXT("MCP_"), TEXT(".py"));
-		// Sibling files — keep them next to TempPyFile so cleanup is uniform.
-		// User code lives in TempUserFile (raw, no wrapping → no escaping concerns).
-		// Wrapper in TempPyFile redirects stdout/stderr, execs user file, dumps capture.
-		TempUserFile = TempPyFile.Replace(TEXT(".py"), TEXT(".user.py"));
-		TempOutFile  = TempPyFile.Replace(TEXT(".py"), TEXT(".out"));
-
-		// UTF-8 without BOM — Python's open(..., encoding='utf-8') rejects UTF-16
-		// and UE's default encoding for SaveStringToFile is UTF-16.
-		FFileHelper::SaveStringToFile(PythonCode, *TempUserFile,
-			FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
-
-		// Use forward slashes — valid on Windows and avoids backslash-escape
-		// hazards in the embedded Python r'...' literal.
-		FString EscapedUserPath = TempUserFile.Replace(TEXT("\\"), TEXT("/"));
-		FString EscapedOutPath  = TempOutFile .Replace(TEXT("\\"), TEXT("/"));
-
-		FString WrappedCode = FString::Printf(TEXT(
-			"import sys as _mcp_sys, io as _mcp_io, traceback as _mcp_tb\n"
-			"_mcp_stdout = _mcp_io.StringIO()\n"
-			"_mcp_stderr = _mcp_io.StringIO()\n"
-			"_mcp_orig_stdout = _mcp_sys.stdout\n"
-			"_mcp_orig_stderr = _mcp_sys.stderr\n"
-			"_mcp_sys.stdout = _mcp_stdout\n"
-			"_mcp_sys.stderr = _mcp_stderr\n"
-			"try:\n"
-			"    with open(r'%s', 'r', encoding='utf-8') as _mcp_uf:\n"
-			"        _mcp_src = _mcp_uf.read()\n"
-			"    exec(compile(_mcp_src, r'%s', 'exec'), {'__name__': '__main__'})\n"
-			"except Exception:\n"
-			"    _mcp_tb.print_exc(file=_mcp_stderr)\n"
-			"finally:\n"
-			"    _mcp_sys.stdout = _mcp_orig_stdout\n"
-			"    _mcp_sys.stderr = _mcp_orig_stderr\n"
-			"    try:\n"
-			"        with open(r'%s', 'w', encoding='utf-8') as _mcp_f:\n"
-			"            _mcp_f.write(_mcp_stdout.getvalue())\n"
-			"            _err = _mcp_stderr.getvalue()\n"
-			"            if _err:\n"
-			"                _mcp_f.write('\\n[stderr]\\n')\n"
-			"                _mcp_f.write(_err)\n"
-			"    except Exception:\n"
-			"        pass\n"),
-			*EscapedUserPath,
-			*EscapedUserPath,
-			*EscapedOutPath);
-
-		FFileHelper::SaveStringToFile(WrappedCode, *TempPyFile,
-			FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
-		FString PyExecCmd = FString::Printf(TEXT("py \"%s\""), *TempPyFile);
-		GEngine->Exec(TargetWorld, *PyExecCmd, OutputDevice);
-	}
-	else
-	{
-		// Non-Python console commands route normally through GEngine->Exec
-		// which dispatches via IConsoleManager.
-		GEngine->Exec(TargetWorld, *Command, OutputDevice);
-	}
-
-	FString Output = OutputDevice;
-
-	// If we captured Python stdout to a sibling file, append it to the output.
-	if (!TempOutFile.IsEmpty() && IFileManager::Get().FileExists(*TempOutFile))
-	{
-		FString PyCaptured;
-		if (FFileHelper::LoadFileToString(PyCaptured, *TempOutFile))
+		// GAP-074: the engine's own `py` verb runs a FILE when its argument is a
+		// .py path (`py "C:/x/tool.py" arg1`) and literal code otherwise. This
+		// handler used to treat everything as literal code, so a quoted path became
+		// a bare Python string expression — a silent no-op that reported success.
+		// Mirror the engine: a .py path runs that file (remaining tokens → sys.argv).
+		MCPPythonRunner::FRequest PyRequest;
+		bool bMissingFile = false;
+		FString PyFile;
+		if (MCPPythonRunner::ParsePyFileCommand(PythonCode, PyFile, PyRequest.Args, bMissingFile))
 		{
-			if (!PyCaptured.IsEmpty())
-			{
-				if (!Output.IsEmpty()) Output += TEXT("\n");
-				Output += PyCaptured;
-			}
+			PyRequest.File = PyFile;
 		}
-		IFileManager::Get().Delete(*TempOutFile);
+		else if (bMissingFile)
+		{
+			return FMCPCommonUtils::CreateErrorResponse(
+				FString::Printf(TEXT("Python file not found: %s"), *PyFile),
+				EMCPErrorCode::InvalidPath,
+				TEXT("`py \"<path>.py\"` runs a Python FILE, and that file does not exist for the editor process. Pass an absolute filesystem path, or one relative to the project directory. To run inline code instead, pass the code itself after `py` — or use editor_python_run, which takes `file` / `source` explicitly."));
+		}
+		else if (PythonCode.IsEmpty())
+		{
+			return FMCPCommonUtils::CreateErrorResponse(
+				TEXT("`py` was given no code or file"),
+				EMCPErrorCode::InvalidArgument,
+				TEXT("Pass `py <code>`, `py\\n<multi-line code>`, or `py \"<path>.py\" [args]`. Prefer editor_python_run."));
+		}
+		else
+		{
+			PyRequest.Source = PythonCode;
+		}
+
+		const MCPPythonRunner::FOutcome PyOutcome = MCPPythonRunner::Run(TargetWorld, PyRequest);
+		if (!PyOutcome.bRan)
+		{
+			return FMCPCommonUtils::CreateErrorResponse(PyOutcome.FailMessage, PyOutcome.FailCode, PyOutcome.FailHint);
+		}
+
+		// Legacy `output` shape: stdout, then a "[stderr]" section carrying stderr
+		// and any traceback. `python_ok` is the machine-readable verdict.
+		FString PyOutput = PyOutcome.Stdout;
+		FString PyErrors = PyOutcome.Stderr;
+		if (!PyOutcome.bOk)
+		{
+			PyErrors += PyOutcome.Traceback.IsEmpty()
+				? FString::Printf(TEXT("%s: %s\n"), *PyOutcome.ExceptionType, *PyOutcome.ExceptionMessage)
+				: PyOutcome.Traceback;
+		}
+		if (!PyErrors.IsEmpty())
+		{
+			PyOutput += TEXT("\n[stderr]\n");
+			PyOutput += PyErrors;
+		}
+
+		TSharedPtr<FJsonObject> PyResult = MakeShared<FJsonObject>();
+		PyResult->SetStringField(TEXT("command"), Command);
+		PyResult->SetStringField(TEXT("output"), PyOutput);
+		PyResult->SetBoolField(TEXT("pie_active"), bPIEActive);
+		PyResult->SetBoolField(TEXT("python_ok"), PyOutcome.bOk);
+		PyResult->SetStringField(TEXT("python_mode"), PyOutcome.Mode);
+		if (PyOutcome.Mode == TEXT("file"))
+		{
+			PyResult->SetStringField(TEXT("python_file"), PyOutcome.ScriptPath);
+		}
+		if (!PyOutcome.bOk)
+		{
+			PyResult->SetStringField(TEXT("python_exception"),
+				FString::Printf(TEXT("%s: %s"), *PyOutcome.ExceptionType, *PyOutcome.ExceptionMessage));
+		}
+		return PyResult;
 	}
 
-	// Clean up temp files
-	if (!TempPyFile.IsEmpty())
-	{
-		IFileManager::Get().Delete(*TempPyFile);
-	}
-	if (!TempUserFile.IsEmpty())
-	{
-		IFileManager::Get().Delete(*TempUserFile);
-	}
+	// Non-Python console commands route normally through GEngine->Exec
+	// which dispatches via IConsoleManager.
+	FStringOutputDevice OutputDevice;
+	GEngine->Exec(TargetWorld, *Command, OutputDevice);
 
 	TSharedPtr<FJsonObject> Result = MakeShared<FJsonObject>();
 	Result->SetStringField(TEXT("command"), Command);
+	const FString Output = OutputDevice;
 	Result->SetStringField(TEXT("output"), Output);
 	Result->SetBoolField(TEXT("pie_active"), bPIEActive);
 	return Result;

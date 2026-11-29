@@ -60,16 +60,41 @@ uint32 FMCPServerRunnable::Run()
                 // parsed each Recv in isolation and silently dropped any split/oversized command as "non-JSON",
                 // never replying -> the client saw the socket close. Now we read until the buffer parses.
                 TArray<uint8> MessageBytes;
+                // The accepted socket inherits the listener's NON-BLOCKING mode, and on a stream socket
+                // FSocketBSD::Recv reports "no data yet" (EWOULDBLOCK) as success with BytesRead == 0 — the
+                // same shape this loop used to read as "client disconnected". So a connection accepted a
+                // moment before its payload arrived (or a command split across TCP segments) was abandoned
+                // unanswered; the client then saw the socket close with no reply when the NEXT accept
+                // replaced it. Wait for readability first: only a readable socket that then fails to yield
+                // bytes is a real close. Idle budgets bound a client that connects and never sends.
+                const double FirstByteBudgetSeconds = 5.0;
+                const double PartialMessageBudgetSeconds = 30.0;
+                double LastActivitySeconds = FPlatformTime::Seconds();
                 while (bRunning)
                 {
+                    if (!ClientSocket->Wait(ESocketWaitConditions::WaitForRead, FTimespan::FromMilliseconds(50)))
+                    {
+                        const double IdleSeconds = FPlatformTime::Seconds() - LastActivitySeconds;
+                        const double BudgetSeconds = MessageBytes.Num() > 0 ? PartialMessageBudgetSeconds : FirstByteBudgetSeconds;
+                        if (IdleSeconds > BudgetSeconds)
+                        {
+                            UE_LOG(LogUnrealMCP, Warning, TEXT("MCPServerRunnable: Dropping idle client after %.1fs (%d buffered bytes, no complete command)"),
+                                   IdleSeconds, MessageBytes.Num());
+                            break;
+                        }
+                        continue;
+                    }
+
                     int32 BytesRead = 0;
                     if (ClientSocket->Recv(Buffer, sizeof(Buffer) - 1, BytesRead))
                     {
                         if (BytesRead == 0)
                         {
-                            UE_LOG(LogUnrealMCP, Verbose, TEXT("MCPServerRunnable: Client disconnected (zero bytes)"));
-                            break;
+                            // Readable but nothing delivered: a spurious wake-up, not a close (a close makes
+                            // Recv return false on a stream socket). Go back to waiting.
+                            continue;
                         }
+                        LastActivitySeconds = FPlatformTime::Seconds();
 
                         // Append this chunk and try to parse the FULL accumulated buffer.
                         MessageBytes.Append(Buffer, BytesRead);
@@ -110,7 +135,12 @@ uint32 FMCPServerRunnable::Run()
                                 int32 TotalBytesSent = 0;
                                 bool bSuccess = true;
 
-                                // Send all data in a loop (TCP may not send everything at once)
+                                // Send all data in a loop (TCP may not send everything at once). The socket is
+                                // non-blocking, so a full kernel send buffer (a multi-megabyte response the client
+                                // has not drained yet) surfaces as EWOULDBLOCK — that is back-pressure, not a
+                                // failure: wait for writability and continue, bounded by a no-progress budget.
+                                const double SendStallBudgetSeconds = 30.0;
+                                double LastSendProgressSeconds = FPlatformTime::Seconds();
                                 while (TotalBytesSent < TotalDataSize)
                                 {
                                     int32 BytesSent = 0;
@@ -120,13 +150,20 @@ uint32 FMCPServerRunnable::Run()
 
                                     if (!bSendResult)
                                     {
-                                        int32 LastError = (int32)ISocketSubsystem::Get()->GetLastErrorCode();
+                                        const ESocketErrors SendError = ISocketSubsystem::Get()->GetLastErrorCode();
+                                        if (SendError == SE_EWOULDBLOCK &&
+                                            (FPlatformTime::Seconds() - LastSendProgressSeconds) < SendStallBudgetSeconds)
+                                        {
+                                            ClientSocket->Wait(ESocketWaitConditions::WaitForWrite, FTimespan::FromMilliseconds(100));
+                                            continue;
+                                        }
                                         UE_LOG(LogUnrealMCP, Error, TEXT("MCPServerRunnable: Failed to send response after %d/%d bytes - Error code: %d"),
-                                               TotalBytesSent, TotalDataSize, LastError);
+                                               TotalBytesSent, TotalDataSize, (int32)SendError);
                                         bSuccess = false;
                                         break;
                                     }
 
+                                    LastSendProgressSeconds = FPlatformTime::Seconds();
                                     TotalBytesSent += BytesSent;
                                     UE_LOG(LogUnrealMCP, Verbose, TEXT("MCPServerRunnable: Sent %d bytes (%d/%d total)"),
                                            BytesSent, TotalBytesSent, TotalDataSize);
@@ -136,6 +173,15 @@ uint32 FMCPServerRunnable::Run()
                                 {
                                     UE_LOG(LogUnrealMCP, Verbose, TEXT("MCPServerRunnable: Response sent successfully (%d bytes)"),
                                            TotalBytesSent);
+                                }
+                                // The command may have run for a long time; restart the idle clock so the
+                                // client has a full budget to read the reply and close.
+                                LastActivitySeconds = FPlatformTime::Seconds();
+                                if (!bSuccess)
+                                {
+                                    // A truncated reply can never be completed on this connection — close it
+                                    // now so the client fails fast instead of waiting out its receive timeout.
+                                    break;
                                 }
                             }
                             else
@@ -160,40 +206,29 @@ uint32 FMCPServerRunnable::Run()
                             {
                                 UE_LOG(LogUnrealMCP, Verbose, TEXT("MCPServerRunnable: Discarding %d bytes (non-JSON probe or oversized)"), MessageBytes.Num());
                                 MessageBytes.Reset();
+                                // Not an MCP client — hang up rather than hold the (single) server thread
+                                // for the idle budget while a probe waits for a reply it will never get.
+                                break;
                             }
                         }
                     }
                     else
                     {
-                        int32 LastError = (int32)ISocketSubsystem::Get()->GetLastErrorCode();
-                        // Don't break the connection for WouldBlock error, which is normal for non-blocking sockets
-                        bool bShouldBreak = true;
-                        
-                        // Check for "would block" error which isn't a real error for non-blocking sockets
-                        if (LastError == SE_EWOULDBLOCK) 
-                        {
-                            UE_LOG(LogUnrealMCP, Verbose, TEXT("MCPServerRunnable: Socket would block, continuing..."));
-                            bShouldBreak = false;
-                            // Small sleep to prevent tight loop when no data
-                            FPlatformProcess::Sleep(0.01f);
-                        }
-                        // Check for other transient errors we might want to tolerate
-                        else if (LastError == SE_EINTR) // Interrupted system call
-                        {
-                            UE_LOG(LogUnrealMCP, Warning, TEXT("MCPServerRunnable: Socket read interrupted, continuing..."));
-                            bShouldBreak = false;
-                        }
-                        else
-                        {
-                            UE_LOG(LogUnrealMCP, Verbose, TEXT("MCPServerRunnable: Client disconnected or error. Last error code: %d"), LastError);
-                        }
-                        
-                        if (bShouldBreak)
-                        {
-                            break;
-                        }
+                        // Recv returned false on a READABLE stream socket: a graceful close (recv == 0) or a
+                        // hard error. (EWOULDBLOCK never lands here — FSocketBSD::Recv reports it as success
+                        // with zero bytes, handled above — and the error code is not reset by a graceful
+                        // close, so it must not be used to decide whether to keep reading.)
+                        UE_LOG(LogUnrealMCP, Verbose, TEXT("MCPServerRunnable: Client disconnected (last error code: %d)"),
+                               (int32)ISocketSubsystem::Get()->GetLastErrorCode());
+                        break;
                     }
                 }
+
+                // Close this connection NOW rather than leaving it open until the next accept replaces the
+                // pointer: connection-per-command clients have already closed, and anything else (a dropped
+                // idle client, a truncated reply) must see the close promptly.
+                ClientSocket->Close();
+                ClientSocket.Reset();
             }
             else
             {

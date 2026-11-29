@@ -139,6 +139,27 @@ TSharedPtr<FJsonObject> FStateTreeTransitionMgr::AddTransition(const TSharedPtr<
 			TEXT("Pass `target` (string). Valid keywords: \"Succeeded\", \"Failed\", \"NextSelectableState\", \"None\". Or a state name/GUID for explicit GotoState target."));
 	}
 
+	// Optional: index — where in the state's transition array the new transition
+	// goes. Array order is evaluation order among transitions of equal priority,
+	// so "first" is a position, not a priority. Omitted = append (the old behaviour).
+	int32 InsertIndex = State->Transitions.Num();
+	{
+		double IndexValue = 0.0;
+		if (Params->TryGetNumberField(TEXT("index"), IndexValue))
+		{
+			InsertIndex = static_cast<int32>(IndexValue);
+			if (static_cast<double>(InsertIndex) != IndexValue || InsertIndex < 0 || InsertIndex > State->Transitions.Num())
+			{
+				return FMCPCommonUtils::CreateErrorResponse(
+					FString::Printf(TEXT("index %s is out of range: state '%s' has %d transition(s)"),
+						*FString::SanitizeFloat(IndexValue), *State->Name.ToString(), State->Transitions.Num()),
+					EMCPErrorCode::OutOfRange,
+					FString::Printf(TEXT("`index` is the 0-based position the new transition takes; valid values are 0..%d (%d = append). Omit it to append."),
+						State->Transitions.Num(), State->Transitions.Num()));
+			}
+		}
+	}
+
 	// Build transition
 	FStateTreeTransition NewTrans;
 	NewTrans.ID = FGuid::NewGuid();
@@ -357,6 +378,7 @@ TSharedPtr<FJsonObject> FStateTreeTransitionMgr::AddTransition(const TSharedPtr<
 			State->ID.ToString(EGuidFormats::DigitsWithHyphens));
 		Entry->SetStringField(TEXT("source_state_name"), State->Name.ToString());
 		Entry->SetStringField(TEXT("trigger"), TriggerStr);
+		Entry->SetNumberField(TEXT("index"), InsertIndex);
 
 		TSharedPtr<FJsonObject> TargetObj = MakeShared<FJsonObject>();
 		TargetObj->SetStringField(TEXT("link_type"), LinkTypeToString(NewTrans.State.LinkType));
@@ -408,15 +430,140 @@ TSharedPtr<FJsonObject> FStateTreeTransitionMgr::AddTransition(const TSharedPtr<
 	// Add to state — Modify() the state so the package is marked dirty. Pre-fix
 	// transition adds left no package-level dirty flag; mirrors FStateTreeViewModel.
 	State->Modify();
-	State->Transitions.Add(NewTrans);
+	State->Transitions.Insert(NewTrans, InsertIndex);
 
 	TSharedPtr<FJsonObject> Result = MakeShared<FJsonObject>();
 	Result->SetBoolField(TEXT("success"), true);
 	Result->SetStringField(TEXT("transition_id"), NewTrans.ID.ToString());
+	Result->SetNumberField(TEXT("index"), InsertIndex);
+	Result->SetNumberField(TEXT("transition_count"), State->Transitions.Num());
 	if (ConditionIds.Num() > 0)
 	{
 		Result->SetField(TEXT("condition_ids"), MakeShared<FJsonValueArray>(ConditionIds));
 	}
+	return Result;
+}
+
+// ---- MoveTransition ----
+//
+// Reorder one transition within its owning state's Transitions array. Array order
+// is the order transitions of equal priority are evaluated in (and the order the
+// editor lists them), so this is how "check this one first" is expressed without
+// reaching for a priority. The transition keeps its ID, conditions and bindings —
+// only its position changes.
+
+TSharedPtr<FJsonObject> FStateTreeTransitionMgr::MoveTransition(const TSharedPtr<FJsonObject>& Params)
+{
+	TSharedPtr<FJsonObject> Error;
+	UStateTree* ST = FStateTreeTypeCache::LoadStateTreeFromParams(Params, Error);
+	if (!ST) return Error;
+	UStateTreeEditorData* EditorData = FStateTreeTypeCache::GetEditorData(ST, Error);
+	if (!EditorData) return Error;
+
+	FString TransitionId;
+	if (!Params->TryGetStringField(TEXT("transition_id"), TransitionId))
+	{
+		return FMCPCommonUtils::CreateErrorResponse(
+			TEXT("Missing 'transition_id' parameter"),
+			EMCPErrorCode::InvalidArgument,
+			TEXT("Pass `transition_id` (string GUID) — the FGuid of the transition to move. Use `statetree_read` to discover transition GUIDs and their current `index`."));
+	}
+	FGuid TransGuid;
+	if (!FGuid::Parse(TransitionId, TransGuid))
+	{
+		return FMCPCommonUtils::CreateErrorResponse(
+			TEXT("Invalid transition_id GUID format"),
+			EMCPErrorCode::InvalidArgument,
+			TEXT("`transition_id` must be a parseable FGuid string (e.g. \"12345678-1234-1234-1234-123456789012\"). Use the exact value from `statetree_read`."));
+	}
+	double IndexValue = 0.0;
+	if (!Params->TryGetNumberField(TEXT("index"), IndexValue))
+	{
+		return FMCPCommonUtils::CreateErrorResponse(
+			TEXT("Missing 'index' parameter"),
+			EMCPErrorCode::InvalidArgument,
+			TEXT("Pass `index` (integer) — the 0-based position the transition should end up at within its state's transitions (0 = first)."));
+	}
+
+	UStateTreeState* OwnerState = nullptr;
+	int32 FromIndex = INDEX_NONE;
+	TFunction<void(UStateTreeState*)> SearchOwner;
+	SearchOwner = [&](UStateTreeState* State) {
+		if (OwnerState || !State) return;
+		for (int32 i = 0; i < State->Transitions.Num(); ++i)
+		{
+			if (State->Transitions[i].ID == TransGuid)
+			{
+				OwnerState = State;
+				FromIndex = i;
+				return;
+			}
+		}
+		for (UStateTreeState* Child : State->Children)
+			SearchOwner(Child);
+	};
+	for (UStateTreeState* Root : EditorData->SubTrees)
+		SearchOwner(Root);
+
+	if (!OwnerState)
+	{
+		return FMCPCommonUtils::CreateErrorResponse(
+			FString::Printf(TEXT("Transition not found: %s"), *TransitionId),
+			EMCPErrorCode::NodeNotFound,
+			TEXT("No transition with that GUID exists in the StateTree. Use `statetree_read` to discover transition GUIDs."));
+	}
+
+	const int32 Count = OwnerState->Transitions.Num();
+	const int32 ToIndex = static_cast<int32>(IndexValue);
+	if (static_cast<double>(ToIndex) != IndexValue || ToIndex < 0 || ToIndex >= Count)
+	{
+		return FMCPCommonUtils::CreateErrorResponse(
+			FString::Printf(TEXT("index %s is out of range: state '%s' has %d transition(s)"),
+				*FString::SanitizeFloat(IndexValue), *OwnerState->Name.ToString(), Count),
+			EMCPErrorCode::OutOfRange,
+			FString::Printf(TEXT("`index` is the 0-based position the transition ends up at; valid values are 0..%d."), Count - 1));
+	}
+
+	if (FMCPCommonUtils::ParseDryRun(Params))
+	{
+		TSharedPtr<FJsonObject> Entry = MakeShared<FJsonObject>();
+		Entry->SetStringField(TEXT("transition_id"), TransGuid.ToString(EGuidFormats::DigitsWithHyphens));
+		Entry->SetStringField(TEXT("state_id"), OwnerState->ID.ToString(EGuidFormats::DigitsWithHyphens));
+		Entry->SetStringField(TEXT("state_name"), OwnerState->Name.ToString());
+		Entry->SetNumberField(TEXT("from_index"), FromIndex);
+		Entry->SetNumberField(TEXT("to_index"), ToIndex);
+		TArray<TSharedPtr<FJsonValue>> MovedArr;
+		MovedArr.Add(MakeShared<FJsonValueObject>(Entry));
+		TSharedPtr<FJsonObject> Diff = MakeShared<FJsonObject>();
+		Diff->SetArrayField(TEXT("transitions_moved"), MovedArr);
+		return FMCPCommonUtils::CreateDryRunResponse(Diff);
+	}
+
+	if (ToIndex != FromIndex)
+	{
+		OwnerState->Modify();
+		// Copy out, remove, re-insert: ToIndex is the FINAL position, so no
+		// adjustment for the removed slot is needed (0..Count-1 are all valid
+		// insert positions in the Count-1 array).
+		const FStateTreeTransition Moved = OwnerState->Transitions[FromIndex];
+		OwnerState->Transitions.RemoveAt(FromIndex);
+		OwnerState->Transitions.Insert(Moved, ToIndex);
+	}
+
+	TSharedPtr<FJsonObject> Result = MakeShared<FJsonObject>();
+	Result->SetBoolField(TEXT("success"), true);
+	Result->SetStringField(TEXT("transition_id"), TransGuid.ToString());
+	Result->SetStringField(TEXT("state"), OwnerState->Name.ToString());
+	Result->SetNumberField(TEXT("from_index"), FromIndex);
+	Result->SetNumberField(TEXT("index"), ToIndex);
+	Result->SetBoolField(TEXT("moved"), ToIndex != FromIndex);
+	// The state's transition order after the move, so the caller need not re-read.
+	TArray<TSharedPtr<FJsonValue>> Order;
+	for (const FStateTreeTransition& Trans : OwnerState->Transitions)
+	{
+		Order.Add(MakeShared<FJsonValueString>(Trans.ID.ToString()));
+	}
+	Result->SetArrayField(TEXT("transition_order"), Order);
 	return Result;
 }
 

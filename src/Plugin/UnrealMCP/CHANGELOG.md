@@ -5,6 +5,99 @@ change that alters behavior.
 
 ## Unreleased
 
+- **Plugin 1.1 / protocol 3 — fixes from the live editor pass (2026-11-29, round 3).**
+  Ledger: `docs/BUGS.md` GAP-090..096. **Uncompiled as of this entry** — every engine API
+  used was read in the 5.7 source first. Highest compile risk, in order: the new
+  UHT-processed `MCPPythonLibrary.h` (first `UBlueprintFunctionLibrary` in the module);
+  the `FWorldDelegates::OnWorldTickEnd.AddLambda` + function-local `FPoseCapture` struct
+  held by `TSharedRef` in `HandleCaptureFromPose`; `FMinimalViewInfo` /
+  `APlayerCameraManager::SetCameraCachePOV` use (new include
+  `Camera/PlayerCameraManager.h`); `TMap::RemoveAndCopyValue` with a `TPair` value in
+  `MCPEditorState.cpp`.
+  `UnrealMCP.uplugin` Version 2 / VersionName 1.1; `MCPEditorState::PluginProtocol` = 3.
+  - **Per-session editor-map record (GAP-091).** `MCPEditorState::FPieMapRecord` replaces
+    the process-wide `EditorMapBeforePieStart` string (`Get/SetEditorMapBeforePieStart`
+    removed): written by every `pie_start`, cleared by `pie_stop` and by `EndPIE`.
+    `pie_stop` returns `editor_map_record` (`current` | `other_session` | `none`),
+    `editor_map_before_pie_start`, `editor_map_played`. `pie_get_state` reports
+    `editor_map_before_pie_start` only for the running session's own record.
+  - **`pie_get_state` keeps the session id during PIE start-up (GAP-090).** It no longer
+    clears `ActiveSessionId` in the frames between `pie_start` returning and the play
+    request being queued (new member `StartRequestedSeconds`).
+  - **`pie_capture_from_pose` enforces and verifies the pose (GAP-092).** On
+    `FWorldDelegates::OnWorldTickEnd` it re-asserts the capture camera and writes its view
+    into the camera cache (`APlayerCameraManager::SetCameraCachePOV`); the grab compares
+    the cache with the request and, on mismatch / non-ticking world / PIE gone, writes no
+    file and reports via `MCPEditorState::ReportCaptureFailure` → the bridge returns
+    `engine_busy` (`MCPAwaitScreenshotFile` consumes it). Deletes a stale output file
+    first. New result fields `view_target_before`, `view_target_was_own_pawn`,
+    `pose_enforced`.
+  - **`editor_modal_dismiss` answers with the settled state (GAP-093).** Waits (≤ 1.5 s)
+    for the modal loop to stop or to run for another window (`ModalWindowSerial`); marks
+    the modal state inactive at once when it stops. New field `followup_dialog`;
+    `dismissed` is false when the pressed button left its dialog open.
+  - **New reflected class `UMCPPythonLibrary`** (`Public/MCPPythonLibrary.h`,
+    `Private/MCPPythonLibrary.cpp`): `GetPieWorld()`, `SpawnActorInPieWorld()` — exposed
+    to Python as `unreal.MCPPythonLibrary`. The Python runner pre-defines
+    `mcp_pie_world()` / `mcp_pie_spawn_actor()` in every script's globals (GAP-095).
+  - **StateTree transition order (GAP-096).** `st_add_transition` takes `index`
+    (`out_of_range` beyond the count) and returns `index` / `transition_count`; new
+    `st_move_transition` (`FStateTreeTransitionMgr::MoveTransition`, dry-run capable,
+    PIE-blocked); `statetree_read` emits each transition's `index`.
+  - New files → a full plugin build (not Live Coding): `MCPPythonLibrary.h/.cpp` (adds a
+    UHT-processed header). No `.Build.cs` change.
+
+- **Modal dialogs, explicit saves, PIE-world spawn, nested graphs (2026-11-28, round 2).**
+  Ledger: `docs/BUGS.md` GAP-080..089. Uncompiled as of this entry.
+  - New `MCPEditorState` (`Public/MCPEditorState.h`, `Private/MCPEditorState.cpp`):
+    subscribes to `FSlateApplication::GetOnModalLoopTickEvent()` to describe and dismiss a
+    blocking modal dialog; caches the editor's loaded map; reports `protocol` (= 2), `pid`,
+    `editor_map`, `modal_dialog` in `mcp_status`; marks an MCP-started PIE session as an
+    unattended script for the tick that starts it (no "Blueprint Compilation Errors" prompt).
+  - `UMCPBridge::ExecuteCommand`: the server thread polls a dispatched command's future and,
+    when a modal dialog has been blocking for 1.5 s, withdraws the command if it had not
+    started and returns `engine_modal_dialog`. New server-thread command
+    `editor_modal_dismiss`. New error codes `InvalidParams`, `EngineModalDialog`.
+  - `asset_save`: refuses a call with no paths; `all_dirty`, `include_maps`, `dry_run`.
+    Removed from `IsBlockedFromDryRun`.
+  - `asset_fixup_redirectors`: `redirectors_deleted` counts redirectors (was objects);
+    in-package redirectors are reported and, with `fix_in_package`, removed via
+    `ObjectTools::DeleteRedirector` + a resave of the owning package.
+  - `actor_spawn`: `world` (`editor` | `pie`); result carries `world_type`, `pie_running`,
+    `net_mode`, `replicates`, and a note for an editor-world spawn made during PIE.
+  - `pie_send_keystrokes`: `game_only` (unmaps the matching `FPlayWorldCommands` action for
+    one key-down); results report `editor_play_command`.
+  - `pie_start`: `fail_on_blueprint_errors`; result carries `editor_map_before`,
+    `editor_map`, `map_loaded`, `blueprint_errors`. `pie_get_state`: `editor_map`,
+    `editor_map_dirty`, `editor_map_before_pie_start`.
+  - `editor_python_run`: `unreal` pre-imported into the script's globals; `session` /
+    `reset_session`.
+  - Blueprint graphs: `FMCPCommonUtils::FindGraphByName` reaches macro, interface and
+    nested (collapsed) graphs; new `GetAllBlueprintGraphs`, `FindGraphByGuid`,
+    `FindGraphsByLooseName`. `bp_list_graphs` lists them with `graph_guid` / `category` /
+    parent; `bp_inspect` accepts `graph_guid` / `node_guid`; `bp_read` adds `macros[]` /
+    `collapsed_graphs[]`.
+  - `bp_get_variable_details`: `default_value` is the class-default-object value;
+    `description_default`, `default_source`, `defaults_differ`, `cpp_type` added.
+- **Property setter, inherited components, Python runner, Slate-level input (2026-11-28).**
+  Ledger: `docs/BUGS.md` GAP-072..076. Uncompiled as of this entry.
+  - `FMCPCommonUtils::SetObjectProperty` writes `FName`, every numeric width (incl.
+    `double`), and `TArray`/`TSet`/`TMap`/`TOptional`. Delegates, interface references and
+    `FFieldPath` remain unsupported by design.
+  - New `MCPBlueprintComponentTemplates` (`Public/Commands/…h`, `Private/Commands/…cpp`):
+    resolves a component name across the Blueprint's own construction script, parent
+    Blueprints and native components. `bp_set_component_property` and the dotted form of
+    `bp_set_default_value` write an inherited Blueprint component through the child's
+    override template (`UInheritableComponentHandler`), never the parent's template.
+    `bp_list_components` marks `inherited` / `origin` and lists inherited components.
+  - New `MCPPythonRunner`: one implementation behind the new `editor_python_run` command
+    and `editor_console_exec`'s `py` verb. `py "<file>.py" [args]` now runs the file.
+  - New `MCPPieInput`: `pie_send_keystrokes` injects at the Slate application by default
+    (`injection`), keeping the PlayerController path as an option; `pie_send_mouse` gains
+    `coordinate_space` (viewport pixels by default), `modifiers`, a one-tick `click`, and
+    hardware-shaped pointer events. `FMCPAutomationCommands::HandleSendKeyInput` /
+    `HandleSendMouseInput` are now thin delegates.
+  - `editor_python_run` added to `IsBlockedFromDryRun` and to the bridge's automation route.
 - **Synthesized PIE drag-and-drop (portable.dev#19).** New `MCP.Stream.Drag <nx0>
   <ny0> <nx1> <ny1> [seconds=0.35]` console command drives a viewer drag through the
   same synthesized-Slate path as `MCP.Stream.Tap`: press → per-frame interpolated

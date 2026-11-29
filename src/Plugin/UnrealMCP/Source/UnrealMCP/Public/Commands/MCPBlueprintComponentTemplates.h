@@ -1,0 +1,100 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Json.h"
+
+class UActorComponent;
+class UBlueprint;
+class UClass;
+class USCS_Node;
+
+/**
+ * Resolves a component NAME on a Blueprint to the template object that holds
+ * its defaults FOR THAT BLUEPRINT — including components the Blueprint only
+ * inherits.
+ *
+ * A Blueprint sees three kinds of component:
+ *
+ *   - Own        — a node in this Blueprint's SimpleConstructionScript. Its
+ *                  defaults live on `USCS_Node::ComponentTemplate`.
+ *   - Inherited  — a node in a PARENT Blueprint's SimpleConstructionScript.
+ *                  The parent's template must never be written from the child:
+ *                  that would change the parent and every sibling. A child's
+ *                  per-class defaults live in an OVERRIDE template owned by the
+ *                  child's UInheritableComponentHandler, keyed by the parent's
+ *                  node (FComponentKey) and created on first edit — exactly what
+ *                  the Blueprint editor does when you edit an inherited
+ *                  component's default (FSubobjectData::GetObjectForBlueprint).
+ *   - Native     — a C++ default subobject. Each Blueprint class's CDO owns its
+ *                  own instance of it, so the child's defaults are edited on the
+ *                  component that hangs off THIS Blueprint's class default object.
+ *
+ * Shared by `bp_set_component_property`, the dotted-component form of
+ * `bp_set_default_value`, and `bp_list_components`.
+ */
+namespace MCPBlueprintComponentTemplates
+{
+    enum class EOrigin : uint8
+    {
+        NotFound,
+        Own,
+        InheritedBlueprint,
+        Native,
+    };
+
+    /** "blueprint" | "inherited_blueprint" | "native" | "" */
+    const TCHAR* OriginToString(EOrigin Origin);
+
+    struct FResolved
+    {
+        EOrigin Origin = EOrigin::NotFound;
+        /** The SCS node (Own / InheritedBlueprint). Null for Native. */
+        USCS_Node* Node = nullptr;
+        /** Native only: the component on this Blueprint's class default object. */
+        UActorComponent* NativeTemplate = nullptr;
+        /** The class that DECLARES the component (this Blueprint's class for Own). */
+        UClass* OwnerClass = nullptr;
+
+        bool IsFound() const { return Origin != EOrigin::NotFound; }
+    };
+
+    /** Resolve `ComponentName`: own SCS → parent-Blueprint SCS → native components. */
+    FResolved Resolve(UBlueprint* Blueprint, const FString& ComponentName);
+
+    /**
+     * Read-only: the template whose values this Blueprint currently uses for the
+     * component (the child's override when one exists, else the inherited
+     * template). Never creates anything.
+     */
+    UActorComponent* GetEffectiveTemplate(UBlueprint* Blueprint, const FResolved& Resolved);
+
+    /** Does this Blueprint already hold an override template for an inherited node? */
+    bool HasOverride(UBlueprint* Blueprint, const FResolved& Resolved);
+
+    /**
+     * The template to WRITE for this Blueprint. For an inherited Blueprint
+     * component this returns the child's override template, creating it (and the
+     * Blueprint's UInheritableComponentHandler) when absent; bOutCreatedOverride
+     * reports that. Returns nullptr and fills OutError when it cannot.
+     */
+    UActorComponent* AcquireEditableTemplate(
+        UBlueprint* Blueprint,
+        const FResolved& Resolved,
+        bool& bOutCreatedOverride,
+        FString& OutError);
+
+    /**
+     * Undo AcquireEditableTemplate's creation when the write that needed it
+     * failed, so a rejected call leaves no empty override record behind.
+     * Only call when bOutCreatedOverride was true.
+     */
+    void DiscardCreatedOverride(UBlueprint* Blueprint, const FResolved& Resolved);
+
+    /**
+     * Append one JSON entry per INHERITED component (parent-Blueprint SCS nodes,
+     * then native components) to OutEntries. Each entry carries
+     * `inherited:true`, `origin`, `owner_class`, and — for Blueprint-inherited
+     * ones — `has_override`.
+     */
+    void AppendInheritedComponents(UBlueprint* Blueprint, TArray<TSharedPtr<FJsonValue>>& OutEntries);
+}

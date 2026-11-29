@@ -1,5 +1,6 @@
 #include "Commands/MCPBlueprintPolishCommands.h"
 #include "Commands/MCPCommonUtils.h"
+#include "Commands/MCPBlueprintComponentTemplates.h"
 
 #include "Engine/Blueprint.h"
 #include "Engine/SCS_Node.h"
@@ -446,14 +447,30 @@ TSharedPtr<FJsonObject> FMCPBlueprintPolishCommands::HandleGetParentClass(const 
 
     TSharedPtr<FJsonObject> ResultObj = MakeShared<FJsonObject>();
     ResultObj->SetStringField(TEXT("bp_path"), BP->GetPathName());
-    if (UClass* Parent = BP->ParentClass)
+    // The three class fields are ALWAYS present: a string, or an explicit JSON
+    // null when unresolved. An orphaned Blueprint (parent asset renamed/removed,
+    // or the parent's C++ module not loaded) has a null ParentClass; it used to
+    // return a bare success with the fields simply missing, which read as a
+    // malformed reply rather than as "this Blueprint has no parent".
+    UClass* Parent = BP->ParentClass;
+    if (Parent)
     {
         ResultObj->SetStringField(TEXT("parent_class"), Parent->GetPathName());
         ResultObj->SetStringField(TEXT("parent_class_name"), Parent->GetName());
     }
+    else
+    {
+        ResultObj->SetField(TEXT("parent_class"), MakeShared<FJsonValueNull>());
+        ResultObj->SetField(TEXT("parent_class_name"), MakeShared<FJsonValueNull>());
+    }
+    ResultObj->SetBoolField(TEXT("orphaned"), Parent == nullptr);
     if (UClass* Generated = BP->GeneratedClass)
     {
         ResultObj->SetStringField(TEXT("generated_class"), Generated->GetPathName());
+    }
+    else
+    {
+        ResultObj->SetField(TEXT("generated_class"), MakeShared<FJsonValueNull>());
     }
     ResultObj->SetBoolField(TEXT("success"), true);
     return ResultObj;
@@ -479,40 +496,51 @@ TSharedPtr<FJsonObject> FMCPBlueprintPolishCommands::HandleListComponents(const 
             EMCPErrorCode::AssetNotFound,
             TEXT("Verify the path."));
     }
-    if (!BP->SimpleConstructionScript)
-    {
-        TSharedPtr<FJsonObject> Empty = MakeShared<FJsonObject>();
-        Empty->SetStringField(TEXT("bp_path"), BP->GetPathName());
-        Empty->SetArrayField(TEXT("components"), TArray<TSharedPtr<FJsonValue>>());
-        Empty->SetNumberField(TEXT("count"), 0);
-        Empty->SetBoolField(TEXT("has_scs"), false);
-        Empty->SetBoolField(TEXT("success"), true);
-        return Empty;
-    }
+    // GAP-073: inherited components (parent-Blueprint SCS nodes + native C++
+    // components) are listed too, each marked `inherited:true` with its `origin`,
+    // so a caller can tell what bp_set_component_property will override rather
+    // than own. `include_inherited:false` restores the own-only listing.
+    bool bIncludeInherited = true;
+    Params->TryGetBoolField(TEXT("include_inherited"), bIncludeInherited);
 
     TArray<TSharedPtr<FJsonValue>> ComponentArr;
-    for (USCS_Node* Node : BP->SimpleConstructionScript->GetAllNodes())
+    const bool bHasScs = BP->SimpleConstructionScript != nullptr;
+    if (bHasScs)
     {
-        if (!Node) continue;
-        TSharedPtr<FJsonObject> Entry = MakeShared<FJsonObject>();
-        Entry->SetStringField(TEXT("name"), Node->GetVariableName().ToString());
-        if (Node->ComponentClass)
+        for (USCS_Node* Node : BP->SimpleConstructionScript->GetAllNodes())
         {
-            Entry->SetStringField(TEXT("class"), Node->ComponentClass->GetPathName());
+            if (!Node) continue;
+            TSharedPtr<FJsonObject> Entry = MakeShared<FJsonObject>();
+            Entry->SetStringField(TEXT("name"), Node->GetVariableName().ToString());
+            if (Node->ComponentClass)
+            {
+                Entry->SetStringField(TEXT("class"), Node->ComponentClass->GetPathName());
+            }
+            if (Node->ParentComponentOrVariableName != NAME_None)
+            {
+                Entry->SetStringField(TEXT("parent_component"), Node->ParentComponentOrVariableName.ToString());
+            }
+            Entry->SetNumberField(TEXT("child_count"), Node->GetChildNodes().Num());
+            Entry->SetBoolField(TEXT("inherited"), false);
+            Entry->SetStringField(TEXT("origin"),
+                MCPBlueprintComponentTemplates::OriginToString(MCPBlueprintComponentTemplates::EOrigin::Own));
+            ComponentArr.Add(MakeShared<FJsonValueObject>(Entry));
         }
-        if (Node->ParentComponentOrVariableName != NAME_None)
-        {
-            Entry->SetStringField(TEXT("parent_component"), Node->ParentComponentOrVariableName.ToString());
-        }
-        Entry->SetNumberField(TEXT("child_count"), Node->GetChildNodes().Num());
-        ComponentArr.Add(MakeShared<FJsonValueObject>(Entry));
+    }
+    const int32 OwnCount = ComponentArr.Num();
+
+    if (bIncludeInherited)
+    {
+        MCPBlueprintComponentTemplates::AppendInheritedComponents(BP, ComponentArr);
     }
 
     TSharedPtr<FJsonObject> ResultObj = MakeShared<FJsonObject>();
     ResultObj->SetStringField(TEXT("bp_path"), BP->GetPathName());
     ResultObj->SetArrayField(TEXT("components"), ComponentArr);
     ResultObj->SetNumberField(TEXT("count"), ComponentArr.Num());
-    ResultObj->SetBoolField(TEXT("has_scs"), true);
+    ResultObj->SetNumberField(TEXT("own_count"), OwnCount);
+    ResultObj->SetNumberField(TEXT("inherited_count"), ComponentArr.Num() - OwnCount);
+    ResultObj->SetBoolField(TEXT("has_scs"), bHasScs);
     ResultObj->SetBoolField(TEXT("success"), true);
     return ResultObj;
 }

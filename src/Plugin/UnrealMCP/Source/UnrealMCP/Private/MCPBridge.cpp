@@ -1,5 +1,8 @@
 #include "MCPBridge.h"
 #include "MCPServerRunnable.h"
+#include "MCPEditorState.h" // modal-dialog visibility/dismissal, editor-map cache, plugin protocol level
+#include "HAL/PlatformTime.h"
+#include <atomic> // CommandState — withdraw a queued command the game thread never started
 #include "Sockets.h"
 #include "SocketSubsystem.h"
 #include "HAL/RunnableThread.h"
@@ -185,6 +188,16 @@ namespace
         bool bFileAppeared = false;
         while (FPlatformTime::Seconds() - Start < BudgetSeconds)
         {
+            // A deferred capture that REFUSED to write its file (pie_capture_from_pose
+            // when the requested pose could not be honoured) says so here — return
+            // that error now rather than a wrong image or a generic timeout.
+            FString FailMessage;
+            FString FailHint;
+            if (MCPEditorState::ConsumeCaptureFailure(Path, FailMessage, FailHint))
+            {
+                return MCPWrapErrorEnvelope(FMCPCommonUtils::CreateErrorResponse(
+                    FailMessage, EMCPErrorCode::EngineBusy, FailHint));
+            }
             if (IFileManager::Get().FileExists(*Path))
             {
                 // The screenshot writer runs on the game thread after the render
@@ -322,6 +335,9 @@ void UMCPBridge::Initialize(FSubsystemCollectionBase& Collection)
         [this](double /*EditorStartupTime*/)
         {
             bEditorInteractive = true;
+            // Slate and the editor world exist now: (re)bind the modal-dialog hook
+            // and start the editor-map cache that mcp_status reports.
+            MCPEditorState::Startup(/*bEditorInteractive=*/true);
             UE_LOG(LogUnrealMCP, Display,
                 TEXT("MCPBridge: Editor fully initialized — MCP command gate opened"));
             if (LogCollector)
@@ -343,6 +359,11 @@ void UMCPBridge::Initialize(FSubsystemCollectionBase& Collection)
         [this](const bool /*bIsSimulating*/) { bPlayInEditorActive = true; });
     EndPIEHandle = FEditorDelegates::EndPIE.AddLambda(
         [this](const bool /*bIsSimulating*/) { bPlayInEditorActive = false; });
+
+    // Modal-dialog visibility + dismissal, the editor-map cache and the PIE-start
+    // guard (MCPEditorState.h). Binds what exists now; the OnEditorInitialized
+    // lambda above calls it again once Slate and the editor world are up.
+    MCPEditorState::Startup(/*bEditorInteractive=*/(bool)bEditorInteractive);
 
     // Initialize unified log collector (must be before StartServer so it
     // captures any log output from the server startup)
@@ -375,6 +396,9 @@ void UMCPBridge::Deinitialize()
     }
 
     StopServer();
+
+    // After the server thread is gone: nothing can be waiting on the modal hook.
+    MCPEditorState::Shutdown();
 
     // Shut down log collector after server so it captures server-stop log lines
     if (LogCollector)
@@ -570,10 +594,38 @@ FString UMCPBridge::ExecuteCommand(const FString& InCommandType, const TSharedPt
             StreamObj->SetArrayField(TEXT("streamers"), StreamerValues);
             Result->SetObjectField(TEXT("stream"), StreamObj);
         }
+        // protocol (plugin feature level), pid, editor_map and modal_dialog — all
+        // from thread-safe caches (MCPEditorState), never from the game thread.
+        // modal_dialog.active is how a caller tells "editor alive but blocked by a
+        // dialog" from "editor down": this reply still arrives in that state.
+        MCPEditorState::AppendStatus(Result);
 
         TSharedRef<FJsonObject> Envelope = MakeShared<FJsonObject>();
         Envelope->SetStringField(TEXT("status"), TEXT("success"));
         Envelope->SetObjectField(TEXT("result"), Result);
+        return MCPSerializeJson(Envelope);
+    }
+
+    // -----------------------------------------------------------------------
+    // Modal-dialog dismissal — runs on the SERVER thread, before every gate.
+    //
+    // While an engine modal dialog is up, the game thread sits in the dialog's own
+    // loop and no dispatched command can start. The request is therefore handed to
+    // that loop (its per-iteration tick event) and awaited here. It is allowed
+    // before the boot gate on purpose: a dialog raised during startup is exactly
+    // what would keep the gate from ever opening.
+    // -----------------------------------------------------------------------
+    if (CommandType == TEXT("editor_modal_dismiss"))
+    {
+        const TSharedPtr<FJsonObject> Inner = MCPEditorState::DismissModalDialog(Params);
+        bool bInnerSuccess = true;
+        if (Inner->TryGetBoolField(TEXT("success"), bInnerSuccess) && !bInnerSuccess)
+        {
+            return MCPWrapErrorEnvelope(Inner);
+        }
+        TSharedRef<FJsonObject> Envelope = MakeShared<FJsonObject>();
+        Envelope->SetStringField(TEXT("status"), TEXT("success"));
+        Envelope->SetObjectField(TEXT("result"), Inner);
         return MCPSerializeJson(Envelope);
     }
 
@@ -778,6 +830,7 @@ FString UMCPBridge::ExecuteCommand(const FString& InCommandType, const TSharedPt
                      CommandType == TEXT("bp_set_component_transform") ||
                      CommandType == TEXT("bp_set_component_property") ||
                      CommandType == TEXT("bp_set_class_replication") ||
+                     CommandType == TEXT("bp_set_event_replication") ||
                      CommandType == TEXT("physics_set_properties") ||
                      CommandType == TEXT("bp_compile") ||
                      CommandType == TEXT("mesh_set_static_mesh_properties") ||
@@ -1099,6 +1152,7 @@ FString UMCPBridge::ExecuteCommand(const FString& InCommandType, const TSharedPt
                      CommandType == TEXT("pie_send_keystrokes") ||
                      CommandType == TEXT("pie_send_mouse") ||
                      CommandType == TEXT("editor_console_exec") ||
+                     CommandType == TEXT("editor_python_run") ||
                      CommandType == TEXT("editor_viewport_get_camera") ||
                      CommandType == TEXT("pie_capture_from_pose") ||
                      CommandType == TEXT("pie_inject_input_action"))
@@ -1172,6 +1226,7 @@ FString UMCPBridge::ExecuteCommand(const FString& InCommandType, const TSharedPt
                      CommandType == TEXT("st_get_node_properties") ||
                      CommandType == TEXT("st_add_transition") ||
                      CommandType == TEXT("st_remove_transition") ||
+                     CommandType == TEXT("st_move_transition") ||
                      CommandType == TEXT("st_set_transition_properties") ||
                      CommandType == TEXT("st_add_property_binding") ||
                      CommandType == TEXT("st_remove_property_binding") ||
@@ -1319,8 +1374,85 @@ FString UMCPBridge::ExecuteCommand(const FString& InCommandType, const TSharedPt
     // FTSTicker::AddTicker is thread-safe to call from this server thread; the one-shot tick (return false)
     // runs the body once on the game thread, and the server thread keeps blocking on Future.Get() below
     // with its existing timeout. (The caller is synchronous either way, so the ≤1-frame defer is invisible.)
+    //
+    // CommandState lets this server thread WITHDRAW a command that has not started:
+    // 0 = queued, 1 = running (or finished), 2 = withdrawn. The ticker claims it
+    // with a compare-exchange before running the body, and the wait loop below
+    // claims it the same way before giving up — so a command is either run or
+    // reported as not run, never both.
+    TSharedPtr<std::atomic<int32>, ESPMode::ThreadSafe> CommandState =
+        MakeShared<std::atomic<int32>, ESPMode::ThreadSafe>(0);
+
     FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda(
-        [Body = MoveTemp(GameThreadBody)](float) mutable -> bool { Body(); return false; }), 0.f);
+        [Body = MoveTemp(GameThreadBody), CommandState](float) mutable -> bool
+        {
+            int32 Expected = 0;
+            if (CommandState->compare_exchange_strong(Expected, 1))
+            {
+                Body();
+            }
+            return false;
+        }), 0.f);
+
+    // Wait for the result — but not blindly. While an engine MODAL dialog is up the
+    // game thread is inside that dialog's own loop: the engine tick (and so the
+    // ticker above) does not run, and an unconditional Future.Get() would hold this
+    // thread — the bridge's ONLY thread — until a human clicked. Every later
+    // connection, mcp_status and editor_modal_dismiss included, would sit in the
+    // 5-slot listen backlog and then be refused: the editor looked "down" while it
+    // was alive. So: if a modal has been blocking for a sustained moment, stop
+    // waiting and say so, leaving this thread free to answer status and to dismiss.
+    {
+        const double ModalGraceSeconds = 1.5;
+        double ModalSeenSince = 0.0;
+        while (!Future.WaitFor(FTimespan::FromMilliseconds(100)))
+        {
+            if (!MCPEditorState::IsModalDialogBlocking())
+            {
+                ModalSeenSince = 0.0;
+                continue;
+            }
+            const double Now = FPlatformTime::Seconds();
+            if (ModalSeenSince == 0.0)
+            {
+                ModalSeenSince = Now;
+            }
+            if (Now - ModalSeenSince < ModalGraceSeconds)
+            {
+                continue;
+            }
+
+            // Withdraw the command if it has not started; if it is already running,
+            // it is running BEHIND the dialog and cannot be stopped from here.
+            int32 Expected = 0;
+            const bool bNotStarted = CommandState->compare_exchange_strong(Expected, 2);
+            if (bNotStarted)
+            {
+                // The body will now never run, so nothing else will fulfil the
+                // promise — and TPromise asserts on destruction if it is unset.
+                Promise->SetValue(FString());
+            }
+
+            const TSharedRef<FJsonObject> Modal = MCPEditorState::DescribeModalDialog();
+            FString Title;
+            Modal->TryGetStringField(TEXT("title"), Title);
+            TSharedPtr<FJsonObject> InnerErr = FMCPCommonUtils::CreateErrorResponse(
+                bNotStarted
+                    ? FString::Printf(TEXT("Editor is blocked by a modal dialog (\"%s\"); command '%s' was NOT run."), *Title, *CommandType)
+                    : FString::Printf(TEXT("Editor is blocked by a modal dialog (\"%s\") that opened while command '%s' was running; the command has not finished and its outcome is unknown."), *Title, *CommandType),
+                EMCPErrorCode::EngineModalDialog,
+                bNotStarted
+                    ? TEXT("The game thread is parked in an engine modal dialog, so nothing can run until it closes. `modal_dialog` has its title, text and buttons. Close it with editor_modal_dismiss ({button:\"<label>\"} or {close:true}), then retry this command — it was not executed.")
+                    : TEXT("`modal_dialog` has the dialog's title, text and buttons. Close it with editor_modal_dismiss; the command then continues with the dialog's answer. Do NOT blindly retry: read back the state it was changing first."));
+            InnerErr->SetObjectField(TEXT("modal_dialog"), Modal);
+            InnerErr->SetBoolField(TEXT("command_executed"), !bNotStarted);
+
+            UE_LOG(LogUnrealMCP, Warning,
+                TEXT("MCPBridge: '%s' %s — the editor is blocked by modal dialog \"%s\""),
+                *CommandType, bNotStarted ? TEXT("withdrawn") : TEXT("left running"), *Title);
+            return MCPWrapErrorEnvelope(InnerErr);
+        }
+    }
 
     FString FinalEnvelope = Future.Get();
 

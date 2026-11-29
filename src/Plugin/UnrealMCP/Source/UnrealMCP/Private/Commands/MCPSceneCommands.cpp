@@ -20,6 +20,43 @@ namespace
         return GEditor->GetEditorWorldContext().World();
     }
 
+    /**
+     * The PIE world an actor must be spawned into to exist for the game: the one
+     * with authority — a standalone world, or the listen/dedicated server world of
+     * a networked session hosted in this editor process. Client worlds are never
+     * returned (OutClientWorlds counts them, so the caller can explain why nothing
+     * was found). OutNetMode is "standalone" | "listen_server" | "dedicated_server".
+     */
+    UWorld* FindAuthoritativePieWorld(FString& OutNetMode, int32& OutClientWorlds)
+    {
+        OutClientWorlds = 0;
+        if (!GEngine)
+        {
+            return nullptr;
+        }
+        for (const FWorldContext& Context : GEngine->GetWorldContexts())
+        {
+            UWorld* Candidate = Context.World();
+            if (Context.WorldType != EWorldType::PIE || !Candidate)
+            {
+                continue;
+            }
+            switch (Candidate->GetNetMode())
+            {
+            case NM_Standalone:      OutNetMode = TEXT("standalone");       return Candidate;
+            case NM_ListenServer:    OutNetMode = TEXT("listen_server");    return Candidate;
+            case NM_DedicatedServer: OutNetMode = TEXT("dedicated_server"); return Candidate;
+            default:                 ++OutClientWorlds;                     break;
+            }
+        }
+        return nullptr;
+    }
+
+    FString EditorWorldDuringPieNote()
+    {
+        return TEXT("PIE is running, and this actor was spawned into the EDITOR world (the level open in the editor) — the running game does not contain it. Pass world:'pie' to spawn into the game world instead.");
+    }
+
     // Resolve a UClass for actor_spawn / class-filter inputs. Delegates to the
     // shared FMCPCommonUtils::ResolveClass resolver (native paths, /Game asset
     // paths → GeneratedClass, short names, bare Blueprint names). The caller
@@ -325,7 +362,52 @@ TSharedPtr<FJsonObject> FMCPSceneCommands::HandleActorQuery(const TSharedPtr<FJs
 
 TSharedPtr<FJsonObject> FMCPSceneCommands::HandleActorSpawn(const TSharedPtr<FJsonObject>& Params)
 {
-    UWorld* World = GetSceneEditorWorld();
+    // Which world. "editor" (the default) is the level open in the editor — also
+    // while PIE is running, where the game never sees that actor. "pie" is the
+    // running game world. The choice is explicit so a spawn during PIE can no
+    // longer land in the editor world unnoticed.
+    FString WorldSelector;
+    const bool bWorldGiven = Params->TryGetStringField(TEXT("world"), WorldSelector) && !WorldSelector.IsEmpty();
+    if (bWorldGiven && WorldSelector != TEXT("editor") && WorldSelector != TEXT("pie"))
+    {
+        return FMCPCommonUtils::CreateErrorResponse(
+            FString::Printf(TEXT("Invalid world: %s. Expected: editor, pie"), *WorldSelector),
+            EMCPErrorCode::InvalidArgument,
+            TEXT("`world` is `editor` (default — the level open in the editor) or `pie` (the running Play-In-Editor game world)."));
+    }
+    const bool bWantPie = bWorldGiven && WorldSelector == TEXT("pie");
+    const bool bPieRunning = GEditor && GEditor->IsPlaySessionInProgress();
+
+    UWorld* World = nullptr;
+    FString NetModeName;
+    if (bWantPie)
+    {
+        if (!bPieRunning)
+        {
+            return FMCPCommonUtils::CreateErrorResponse(
+                TEXT("world:'pie' requested but no Play-In-Editor session is running"),
+                EMCPErrorCode::NotInPie,
+                TEXT("Start PIE (pie_start) and wait until pie_get_state reports is_running, or omit `world` to spawn into the editor's level."));
+        }
+        int32 ClientWorlds = 0;
+        World = FindAuthoritativePieWorld(NetModeName, ClientWorlds);
+        if (!World)
+        {
+            return FMCPCommonUtils::CreateErrorResponse(
+                ClientWorlds > 0
+                    ? TEXT("world:'pie': this editor process only hosts PIE CLIENT worlds — the server runs in another process")
+                    : TEXT("world:'pie': the PIE world is not up yet"),
+                ClientWorlds > 0 ? EMCPErrorCode::FeatureDisabled : EMCPErrorCode::NotInPie,
+                ClientWorlds > 0
+                    ? TEXT("An actor must be spawned on the authority to exist for the game; a spawn into a client world would be a local-only, non-replicated actor, so it is refused. Run PIE with the server in the editor process (Play settings: 'Run Under One Process', net mode Standalone or Listen Server) to use world:'pie'.")
+                    : TEXT("PIE has been requested but its world has not been created yet. Poll pie_get_state until is_running is true and world_name is present, then retry."));
+        }
+    }
+    else
+    {
+        World = GetSceneEditorWorld();
+    }
+
     if (!World)
     {
         return FMCPCommonUtils::CreateErrorResponse(
@@ -430,6 +512,12 @@ TSharedPtr<FJsonObject> FMCPSceneCommands::HandleActorSpawn(const TSharedPtr<FJs
         Diff->SetArrayField(TEXT("actors_added"), AddedArr);
         TSharedPtr<FJsonObject> Wrapped = FMCPCommonUtils::CreateDryRunResponse(Diff);
         Wrapped->SetStringField(TEXT("world"), World->GetPathName());
+        Wrapped->SetStringField(TEXT("world_type"), bWantPie ? TEXT("pie") : TEXT("editor"));
+        Wrapped->SetBoolField(TEXT("pie_running"), bPieRunning);
+        if (bPieRunning && !bWorldGiven)
+        {
+            Wrapped->SetStringField(TEXT("note"), EditorWorldDuringPieNote());
+        }
         return Wrapped;
     }
 
@@ -469,6 +557,30 @@ TSharedPtr<FJsonObject> FMCPSceneCommands::HandleActorSpawn(const TSharedPtr<FJs
     TSharedPtr<FJsonObject> ResultObj = MakeShared<FJsonObject>();
     ResultObj->SetObjectField(TEXT("actor"), ActorToBriefJson(Spawned));
     ResultObj->SetStringField(TEXT("world"), World->GetPathName());
+    ResultObj->SetStringField(TEXT("world_type"), bWantPie ? TEXT("pie") : TEXT("editor"));
+    ResultObj->SetBoolField(TEXT("pie_running"), bPieRunning);
+    if (bWantPie)
+    {
+        // What the rest of a networked session will see of this actor.
+        ResultObj->SetStringField(TEXT("net_mode"), NetModeName);
+        ResultObj->SetBoolField(TEXT("replicates"), Spawned->GetIsReplicated());
+        if (NetModeName != TEXT("standalone") && !Spawned->GetIsReplicated())
+        {
+            ResultObj->SetStringField(TEXT("note"),
+                TEXT("Spawned on the server, but this actor class does not replicate: PIE clients will not see it. It is destroyed when PIE ends."));
+        }
+        else
+        {
+            ResultObj->SetStringField(TEXT("note"),
+                TEXT("Spawned into the running PIE game world; it is destroyed when PIE ends."));
+        }
+    }
+    else if (bPieRunning && !bWorldGiven)
+    {
+        // The silent failure this parameter exists to end: a spawn during PIE that
+        // quietly landed in the editor's level instead of the game.
+        ResultObj->SetStringField(TEXT("note"), EditorWorldDuringPieNote());
+    }
     ResultObj->SetBoolField(TEXT("success"), true);
     return ResultObj;
 }

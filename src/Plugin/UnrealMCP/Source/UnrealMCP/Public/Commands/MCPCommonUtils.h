@@ -94,6 +94,18 @@ enum class EMCPErrorCode : uint8
     // by stopping PIE. See docs/bugs/mcp.md "An active PIE session silently blocks
     // asset-mutation / asset-load commands".
     PieActive,
+
+    // Input shape, server-side — the call's arguments do not fit the tool's schema
+    // (an unknown parameter, a wrong type, a missing required one). Raised by the
+    // MCP SERVER before anything is sent here; listed so the two taxonomies stay
+    // mirrored. Handlers keep using InvalidArgument for their own rejections.
+    InvalidParams,
+
+    // Editor lifecycle — the game thread is parked inside a Slate modal dialog, so
+    // the command was not run (or cannot finish). Returned by ExecuteCommand on the
+    // server thread with the dialog's title/text/buttons; `mcp_status` reports the
+    // same under `modal_dialog`, and `editor_modal_dismiss` closes it.
+    EngineModalDialog,
 };
 
 /**
@@ -213,7 +225,26 @@ public:
      *  the source and target state names. */
     static UEdGraph* FindGraphByName(UBlueprint* Blueprint, const FString& GraphName,
         const FString& TransFromState = TEXT(""), const FString& TransToState = TEXT(""));
-    
+
+    /** Every graph a Blueprint owns, at any nesting depth: UBlueprint::GetAllGraphs
+     *  (ubergraph pages, function / macro / delegate / interface graphs and their
+     *  SubGraphs — which is where collapsed/composite nodes' bound graphs and anim
+     *  state-machine graphs live). No duplicates, nulls removed. */
+    static void GetAllBlueprintGraphs(UBlueprint* Blueprint, TArray<UEdGraph*>& OutGraphs);
+
+    /** Resolve a graph by identity rather than name. GraphGuid matches
+     *  UEdGraph::GraphGuid. NodeGuid names a node and yields the graph that node
+     *  CONTAINS: a collapsed (UK2Node_Composite) node's BoundGraph, or the macro
+     *  graph a UK2Node_MacroInstance points at. Either string may be empty; a
+     *  non-empty GraphGuid wins. Returns nullptr when nothing matches. */
+    static UEdGraph* FindGraphByGuid(UBlueprint* Blueprint, const FString& GraphGuid, const FString& NodeGuid);
+
+    /** Graphs whose name equals GraphName once both are trimmed and compared
+     *  case-insensitively — the candidates for a name that did not match exactly
+     *  (collapsed graphs are named after their node title and can carry trailing
+     *  whitespace). */
+    static void FindGraphsByLooseName(UBlueprint* Blueprint, const FString& GraphName, TArray<UEdGraph*>& OutGraphs);
+
     // Blueprint node utilities
     static UK2Node_Event* CreateEventNode(UEdGraph* Graph, const FString& EventName, const FVector2D& Position);
     static UK2Node_CallFunction* CreateFunctionCallNode(UEdGraph* Graph, UFunction* Function, const FVector2D& Position);

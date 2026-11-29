@@ -1,0 +1,445 @@
+#include "Commands/MCPPythonRunner.h"
+
+#include "Dom/JsonObject.h"
+#include "Dom/JsonValue.h"
+#include "Editor.h"
+#include "Engine/Engine.h"
+#include "Engine/World.h"
+#include "HAL/FileManager.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Parse.h"
+#include "Misc/Paths.h"
+#include "Misc/StringOutputDevice.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
+#include "Serialization/JsonWriter.h"
+
+namespace
+{
+    /** A filesystem path as the body of a single-quoted Python string literal. */
+    FString ToPythonPathLiteral(const FString& Path)
+    {
+        // Forward slashes are valid on every platform and need no escaping; only a
+        // quote in a directory name could still terminate the literal.
+        return Path.Replace(TEXT("\\"), TEXT("/")).Replace(TEXT("'"), TEXT("\\'"));
+    }
+
+    /**
+     * The wrapper script. It reads a JOB file (script path, argv, result path) so
+     * no caller-supplied text is ever spliced into Python source — only the job
+     * file's own path is, and the runner generates that.
+     */
+    FString BuildWrapperSource(const FString& JobPath)
+    {
+        static const TCHAR* Lines[] = {
+            TEXT("import sys as _mcp_sys, io as _mcp_io, json as _mcp_json, traceback as _mcp_tb"),
+            TEXT("with open('%JOB%', 'r', encoding='utf-8') as _mcp_f:"),
+            TEXT("    _mcp_job = _mcp_json.load(_mcp_f)"),
+            TEXT("_mcp_res = {'ok': True, 'stdout': '', 'stderr': '', 'exception': None}"),
+            TEXT("_mcp_out = _mcp_io.StringIO()"),
+            TEXT("_mcp_err = _mcp_io.StringIO()"),
+            TEXT("_mcp_saved = (_mcp_sys.stdout, _mcp_sys.stderr, list(getattr(_mcp_sys, 'argv', [])))"),
+            TEXT("_mcp_sys.stdout = _mcp_out"),
+            TEXT("_mcp_sys.stderr = _mcp_err"),
+            TEXT("_mcp_sys.argv = [_mcp_job['script']] + list(_mcp_job['argv'])"),
+            // The script's globals. Fresh for every call by default, so nothing one
+            // call defines leaks into the next. A named session instead reuses one
+            // dict kept on the `sys` module (which lives as long as the editor's
+            // interpreter): variables, imports and functions persist across calls
+            // that pass the same name.
+            TEXT("_mcp_session = _mcp_job.get('session') or None"),
+            TEXT("if _mcp_session:"),
+            TEXT("    _mcp_store = _mcp_sys.__dict__.setdefault('_mcp_python_sessions', {})"),
+            TEXT("    if _mcp_job.get('reset_session'):"),
+            TEXT("        _mcp_store.pop(_mcp_session, None)"),
+            TEXT("    _mcp_globals = _mcp_store.setdefault(_mcp_session, {})"),
+            TEXT("else:"),
+            TEXT("    _mcp_globals = {}"),
+            TEXT("_mcp_globals['__name__'] = '__main__'"),
+            TEXT("_mcp_globals['__file__'] = _mcp_job['script']"),
+            // `unreal` is pre-imported into those globals: a bare exec() namespace
+            // has no names at all, so a script that used `unreal.…` without an import
+            // line used to die with NameError. An explicit `import unreal` still works.
+            //
+            // Two helpers are pre-defined next to it, because editor Python has no
+            // name for the world the running GAME lives in (EditorLevelLibrary and
+            // UnrealEditorSubsystem.get_editor_world() are the editor world) and no
+            // reflected call that spawns into a given world:
+            //   mcp_pie_world()                       -> the authoritative PIE world, or None
+            //   mcp_pie_spawn_actor(cls, loc, rot)    -> actor spawned into that world
+            // Both forward to UMCPPythonLibrary (MCPPythonLibrary.h). They are
+            // (re)defined on every run — also in a named session — so they always
+            // reflect the CURRENT PIE session, never a world captured earlier.
+            TEXT("def _mcp_make_helpers(_u):"),
+            TEXT("    def mcp_pie_world():"),
+            TEXT("        '''The authoritative Play-In-Editor game world (standalone, or the listen/dedicated server world), or None when PIE is not running. unreal.EditorLevelLibrary and get_editor_world() return the EDITOR world instead.'''"),
+            TEXT("        return _u.MCPPythonLibrary.get_pie_world()"),
+            TEXT("    def mcp_pie_spawn_actor(actor_class, location=None, rotation=None):"),
+            TEXT("        '''Spawn actor_class into the authoritative PIE world at location (unreal.Vector) / rotation (unreal.Rotator) and return the actor. Raises RuntimeError when PIE is not running or the spawn fails.'''"),
+            TEXT("        if _u.MCPPythonLibrary.get_pie_world() is None:"),
+            TEXT("            raise RuntimeError('mcp_pie_spawn_actor: PIE is not running (no authoritative PIE world)')"),
+            TEXT("        _a = _u.MCPPythonLibrary.spawn_actor_in_pie_world(actor_class, location if location is not None else _u.Vector(0.0, 0.0, 0.0), rotation if rotation is not None else _u.Rotator(0.0, 0.0, 0.0))"),
+            TEXT("        if _a is None:"),
+            TEXT("            raise RuntimeError('mcp_pie_spawn_actor: the PIE world refused to spawn %r (abstract class, or the spawn failed)' % (actor_class,))"),
+            TEXT("        return _a"),
+            TEXT("    return mcp_pie_world, mcp_pie_spawn_actor"),
+            TEXT("try:"),
+            TEXT("    import unreal as _mcp_unreal"),
+            TEXT("    _mcp_globals.setdefault('unreal', _mcp_unreal)"),
+            TEXT("    _mcp_globals['mcp_pie_world'], _mcp_globals['mcp_pie_spawn_actor'] = _mcp_make_helpers(_mcp_unreal)"),
+            TEXT("except ImportError:"),
+            TEXT("    pass"),
+            TEXT("try:"),
+            TEXT("    with open(_mcp_job['script'], 'r', encoding='utf-8-sig') as _mcp_f:"),
+            TEXT("        _mcp_src = _mcp_f.read()"),
+            TEXT("    exec(compile(_mcp_src, _mcp_job['script'], 'exec'), _mcp_globals)"),
+            TEXT("except SystemExit as _mcp_x:"),
+            TEXT("    if _mcp_x.code not in (None, 0):"),
+            TEXT("        _mcp_res['ok'] = False"),
+            TEXT("        _mcp_res['exception'] = {'type': 'SystemExit', 'message': str(_mcp_x.code), 'traceback': ''}"),
+            TEXT("except BaseException as _mcp_x:"),
+            TEXT("    _mcp_res['ok'] = False"),
+            TEXT("    _mcp_res['exception'] = {'type': type(_mcp_x).__name__, 'message': str(_mcp_x), 'traceback': _mcp_tb.format_exc()}"),
+            TEXT("finally:"),
+            TEXT("    _mcp_sys.stdout = _mcp_saved[0]"),
+            TEXT("    _mcp_sys.stderr = _mcp_saved[1]"),
+            TEXT("    _mcp_sys.argv = _mcp_saved[2]"),
+            TEXT("    _mcp_res['stdout'] = _mcp_out.getvalue()"),
+            TEXT("    _mcp_res['stderr'] = _mcp_err.getvalue()"),
+            TEXT("    _mcp_res['session'] = _mcp_session"),
+            TEXT("    _mcp_res['session_names'] = sorted(k for k in _mcp_globals if not k.startswith('__')) if _mcp_session else []"),
+            // json.dump defaults to ensure_ascii=True: the result file is pure ASCII
+            // (non-ASCII output arrives as \uXXXX escapes), so reading it back never
+            // depends on an encoding guess.
+            TEXT("    with open(_mcp_job['result'], 'w', encoding='utf-8') as _mcp_f:"),
+            TEXT("        _mcp_json.dump(_mcp_res, _mcp_f)"),
+        };
+
+        FString Source;
+        for (const TCHAR* Line : Lines)
+        {
+            Source += Line;
+            Source += TEXT("\n");
+        }
+        return Source.Replace(TEXT("%JOB%"), *ToPythonPathLiteral(JobPath));
+    }
+
+    UWorld* ResolveExecWorld()
+    {
+        if (GEditor && GEditor->IsPlaySessionInProgress() && GEngine)
+        {
+            for (const FWorldContext& Context : GEngine->GetWorldContexts())
+            {
+                if (Context.WorldType == EWorldType::PIE && Context.World())
+                {
+                    return Context.World();
+                }
+            }
+        }
+        return GEditor ? GEditor->GetEditorWorldContext().World() : nullptr;
+    }
+
+    bool SaveUtf8(const FString& Text, const FString& Path)
+    {
+        return FFileHelper::SaveStringToFile(Text, *Path, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+    }
+}
+
+namespace MCPPythonRunner
+{
+    FString ResolveScriptPath(const FString& File)
+    {
+        FString Path = File.TrimStartAndEnd();
+        FPaths::NormalizeFilename(Path);
+        if (FPaths::IsRelative(Path))
+        {
+            Path = FPaths::Combine(FPaths::ProjectDir(), Path);
+        }
+        return FPaths::ConvertRelativePathToFull(Path);
+    }
+
+    bool ParsePyFileCommand(const FString& AfterPy, FString& OutFile, TArray<FString>& OutArgs, bool& bOutMissingFile)
+    {
+        bOutMissingFile = false;
+        OutFile.Reset();
+        OutArgs.Reset();
+
+        const FString Text = AfterPy.TrimStartAndEnd();
+        if (Text.IsEmpty() || Text.Contains(TEXT("\n")) || Text.Contains(TEXT("\r")))
+        {
+            return false; // multi-line is always literal code
+        }
+
+        const bool bQuoted = Text.StartsWith(TEXT("\""));
+        const TCHAR* Cursor = *Text;
+        FString First;
+        // bUseEscape=false: a Windows path's backslashes are path separators, not escapes.
+        if (!FParse::Token(Cursor, First, /*bUseEscape=*/false) || !First.EndsWith(TEXT(".py"), ESearchCase::IgnoreCase))
+        {
+            return false;
+        }
+
+        const FString Resolved = ResolveScriptPath(First);
+        if (!IFileManager::Get().FileExists(*Resolved))
+        {
+            // `py "…/x.py"` can only mean a file. Unquoted `foo.py` is also a legal
+            // Python expression (attribute access), so only the quoted form is
+            // reported as a missing file; the unquoted one stays literal code.
+            if (bQuoted)
+            {
+                OutFile = Resolved;
+                bOutMissingFile = true;
+            }
+            return false;
+        }
+
+        OutFile = Resolved;
+        FString Arg;
+        while (FParse::Token(Cursor, Arg, /*bUseEscape=*/false))
+        {
+            OutArgs.Add(Arg);
+        }
+        return true;
+    }
+
+    FOutcome Run(UWorld* World, const FRequest& Request)
+    {
+        FOutcome Out;
+
+        const bool bHasFile = !Request.File.IsEmpty();
+        const bool bHasSource = !Request.Source.IsEmpty();
+        if (bHasFile == bHasSource)
+        {
+            Out.FailCode = EMCPErrorCode::InvalidArgument;
+            Out.FailMessage = TEXT("Pass exactly one of `file` or `source`");
+            Out.FailHint = TEXT("`file` is the path of a .py file (absolute, or relative to the project directory); `source` is inline Python.");
+            return Out;
+        }
+        if (!World || !GEngine)
+        {
+            Out.FailCode = EMCPErrorCode::Internal;
+            Out.FailMessage = TEXT("No world available to execute Python against");
+            Out.FailHint = TEXT("The editor is mid-startup or shutting down. Retry once it has finished loading.");
+            return Out;
+        }
+
+        const FString TempBase = FPaths::ConvertRelativePathToFull(
+            FPaths::CreateTempFilename(*FPaths::ProjectSavedDir(), TEXT("MCP_py_"), TEXT("")));
+        const FString WrapperPath = TempBase + TEXT(".py");
+        const FString JobPath     = TempBase + TEXT(".job.json");
+        const FString ResultPath  = TempBase + TEXT(".result.json");
+        FString TempSourcePath;
+
+        if (bHasFile)
+        {
+            Out.Mode = TEXT("file");
+            Out.ScriptPath = ResolveScriptPath(Request.File);
+            if (!IFileManager::Get().FileExists(*Out.ScriptPath))
+            {
+                Out.FailCode = EMCPErrorCode::InvalidPath;
+                Out.FailMessage = FString::Printf(TEXT("Python file not found: %s"), *Out.ScriptPath);
+                Out.FailHint = TEXT("`file` must be an existing .py file readable by the editor process — an absolute filesystem path, or one relative to the project directory (the folder holding the .uproject). Content paths (/Game/…) are not filesystem paths.");
+                return Out;
+            }
+        }
+        else
+        {
+            Out.Mode = TEXT("source");
+            TempSourcePath = TempBase + TEXT(".source.py");
+            Out.ScriptPath = TempSourcePath;
+            if (!SaveUtf8(Request.Source, TempSourcePath))
+            {
+                Out.FailCode = EMCPErrorCode::Internal;
+                Out.FailMessage = FString::Printf(TEXT("Could not write the temporary script: %s"), *TempSourcePath);
+                Out.FailHint = TEXT("The project's Saved/ directory is not writable by the editor process.");
+                return Out;
+            }
+        }
+
+        // Job file: everything caller-supplied travels as JSON data, never as code.
+        {
+            TSharedRef<FJsonObject> Job = MakeShared<FJsonObject>();
+            Job->SetStringField(TEXT("script"), Out.ScriptPath.Replace(TEXT("\\"), TEXT("/")));
+            Job->SetStringField(TEXT("result"), ResultPath.Replace(TEXT("\\"), TEXT("/")));
+            TArray<TSharedPtr<FJsonValue>> Argv;
+            for (const FString& Arg : Request.Args)
+            {
+                Argv.Add(MakeShared<FJsonValueString>(Arg));
+            }
+            Job->SetArrayField(TEXT("argv"), Argv);
+            if (!Request.Session.IsEmpty())
+            {
+                Job->SetStringField(TEXT("session"), Request.Session);
+                Job->SetBoolField(TEXT("reset_session"), Request.bResetSession);
+            }
+
+            FString JobText;
+            const TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&JobText);
+            FJsonSerializer::Serialize(Job, Writer);
+
+            if (!SaveUtf8(JobText, JobPath) || !SaveUtf8(BuildWrapperSource(JobPath), WrapperPath))
+            {
+                IFileManager::Get().Delete(*JobPath, false, true, true);
+                IFileManager::Get().Delete(*WrapperPath, false, true, true);
+                if (!TempSourcePath.IsEmpty()) { IFileManager::Get().Delete(*TempSourcePath, false, true, true); }
+                Out.FailCode = EMCPErrorCode::Internal;
+                Out.FailMessage = TEXT("Could not write the Python wrapper files");
+                Out.FailHint = TEXT("The project's Saved/ directory is not writable by the editor process.");
+                return Out;
+            }
+        }
+
+        // The engine's `py <file>` console command runs the file synchronously.
+        FStringOutputDevice ExecOutput;
+        const FString ExecCommand = FString::Printf(TEXT("py \"%s\""), *WrapperPath);
+        GEngine->Exec(World, *ExecCommand, ExecOutput);
+
+        FString ResultText;
+        const bool bHaveResult = IFileManager::Get().FileExists(*ResultPath) &&
+            FFileHelper::LoadFileToString(ResultText, *ResultPath);
+
+        IFileManager::Get().Delete(*ResultPath, false, true, true);
+        IFileManager::Get().Delete(*JobPath, false, true, true);
+        IFileManager::Get().Delete(*WrapperPath, false, true, true);
+        if (!TempSourcePath.IsEmpty())
+        {
+            IFileManager::Get().Delete(*TempSourcePath, false, true, true);
+        }
+
+        TSharedPtr<FJsonObject> ResultObj;
+        if (bHaveResult)
+        {
+            const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(ResultText);
+            FJsonSerializer::Deserialize(Reader, ResultObj);
+        }
+        if (!ResultObj.IsValid())
+        {
+            // The wrapper always writes its result file, even when the script raises.
+            // No file means the `py` command itself never executed our wrapper.
+            Out.FailCode = EMCPErrorCode::FeatureDisabled;
+            Out.FailMessage = TEXT("Python did not run: the editor's `py` console command produced no result");
+            Out.FailHint = FString::Printf(
+                TEXT("Enable the Python Editor Script Plugin (PythonScriptPlugin) for the project and restart the editor. Console output: %s"),
+                ExecOutput.IsEmpty() ? TEXT("<none>") : *ExecOutput);
+            return Out;
+        }
+
+        Out.bRan = true;
+        ResultObj->TryGetBoolField(TEXT("ok"), Out.bOk);
+        ResultObj->TryGetStringField(TEXT("stdout"), Out.Stdout);
+        ResultObj->TryGetStringField(TEXT("stderr"), Out.Stderr);
+        const TArray<TSharedPtr<FJsonValue>>* SessionNames = nullptr;
+        if (ResultObj->TryGetArrayField(TEXT("session_names"), SessionNames) && SessionNames)
+        {
+            for (const TSharedPtr<FJsonValue>& Name : *SessionNames)
+            {
+                FString NameStr;
+                if (Name.IsValid() && Name->TryGetString(NameStr))
+                {
+                    Out.SessionNames.Add(NameStr);
+                }
+            }
+        }
+        const TSharedPtr<FJsonObject>* Exception = nullptr;
+        if (ResultObj->TryGetObjectField(TEXT("exception"), Exception) && Exception && Exception->IsValid())
+        {
+            (*Exception)->TryGetStringField(TEXT("type"), Out.ExceptionType);
+            (*Exception)->TryGetStringField(TEXT("message"), Out.ExceptionMessage);
+            (*Exception)->TryGetStringField(TEXT("traceback"), Out.Traceback);
+        }
+        return Out;
+    }
+
+    TSharedPtr<FJsonObject> HandleRunPython(const TSharedPtr<FJsonObject>& Params)
+    {
+        if (!Params.IsValid())
+        {
+            return FMCPCommonUtils::CreateErrorResponse(
+                TEXT("Missing params"), EMCPErrorCode::InvalidArgument,
+                TEXT("Pass { file: \"path/to/script.py\" } or { source: \"print('hi')\" }."));
+        }
+
+        FRequest Request;
+        Params->TryGetStringField(TEXT("file"), Request.File);
+        Params->TryGetStringField(TEXT("source"), Request.Source);
+        Params->TryGetStringField(TEXT("session"), Request.Session);
+        Params->TryGetBoolField(TEXT("reset_session"), Request.bResetSession);
+        // The name travels to Python as JSON data (never spliced into source), but
+        // keep it a plain identifier-like token so it is safe to log and to key on.
+        for (const TCHAR Ch : Request.Session)
+        {
+            if (!(FChar::IsAlnum(Ch) || Ch == TEXT('_') || Ch == TEXT('.') || Ch == TEXT('-')) || Request.Session.Len() > 64)
+            {
+                return FMCPCommonUtils::CreateErrorResponse(
+                    FString::Printf(TEXT("Invalid session name: %s"), *Request.Session),
+                    EMCPErrorCode::InvalidArgument,
+                    TEXT("`session` is 1-64 characters: letters, digits, '_', '.', '-'. Omit it for an isolated namespace."));
+            }
+        }
+        const TArray<TSharedPtr<FJsonValue>>* ArgsArray = nullptr;
+        if (Params->TryGetArrayField(TEXT("args"), ArgsArray) && ArgsArray)
+        {
+            for (const TSharedPtr<FJsonValue>& Arg : *ArgsArray)
+            {
+                FString ArgStr;
+                if (Arg.IsValid() && Arg->TryGetString(ArgStr))
+                {
+                    Request.Args.Add(ArgStr);
+                }
+            }
+        }
+
+        const FOutcome Outcome = Run(ResolveExecWorld(), Request);
+        if (!Outcome.bRan)
+        {
+            return FMCPCommonUtils::CreateErrorResponse(Outcome.FailMessage, Outcome.FailCode, Outcome.FailHint);
+        }
+
+        // A script that raised is an ERROR envelope (never a quiet success), but it
+        // still carries everything the script printed: the bridge forwards this
+        // whole object as the envelope's `result`.
+        TSharedPtr<FJsonObject> Result = Outcome.bOk
+            ? MakeShared<FJsonObject>()
+            : FMCPCommonUtils::CreateErrorResponse(
+                FString::Printf(TEXT("Python raised %s: %s"), *Outcome.ExceptionType, *Outcome.ExceptionMessage),
+                EMCPErrorCode::Internal,
+                TEXT("The script ran and raised. result.exception.traceback has the full traceback; result.stdout / result.stderr hold what it printed before failing. Fix the script and re-run — nothing is retried automatically."));
+
+        Result->SetBoolField(TEXT("ok"), Outcome.bOk);
+        Result->SetStringField(TEXT("mode"), Outcome.Mode);
+        if (Outcome.Mode == TEXT("file"))
+        {
+            Result->SetStringField(TEXT("file"), Outcome.ScriptPath);
+        }
+        Result->SetStringField(TEXT("stdout"), Outcome.Stdout);
+        Result->SetStringField(TEXT("stderr"), Outcome.Stderr);
+        if (Request.Session.IsEmpty())
+        {
+            Result->SetField(TEXT("session"), MakeShared<FJsonValueNull>());
+        }
+        else
+        {
+            // What the named namespace holds after this run (top-level names).
+            Result->SetStringField(TEXT("session"), Request.Session);
+            TArray<TSharedPtr<FJsonValue>> Names;
+            for (const FString& Name : Outcome.SessionNames)
+            {
+                Names.Add(MakeShared<FJsonValueString>(Name));
+            }
+            Result->SetArrayField(TEXT("session_names"), Names);
+        }
+        if (Outcome.bOk)
+        {
+            Result->SetField(TEXT("exception"), MakeShared<FJsonValueNull>());
+        }
+        else
+        {
+            TSharedPtr<FJsonObject> Exception = MakeShared<FJsonObject>();
+            Exception->SetStringField(TEXT("type"), Outcome.ExceptionType);
+            Exception->SetStringField(TEXT("message"), Outcome.ExceptionMessage);
+            Exception->SetStringField(TEXT("traceback"), Outcome.Traceback);
+            Result->SetObjectField(TEXT("exception"), Exception);
+        }
+        return Result;
+    }
+}

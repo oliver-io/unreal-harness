@@ -55,6 +55,9 @@ private:
 
 	// Session tracking — GUID generated per start_pie call
 	FString ActiveSessionId;
+	// FPlatformTime::Seconds() of the last pie_start (0 = never). pie_get_state keeps
+	// ActiveSessionId through the few frames between that call and PIE existing.
+	double StartRequestedSeconds = 0.0;
 };
 
 /**

@@ -770,80 +770,8 @@ TSharedPtr<FJsonObject> FMCPEditorCommands::HandleSpawnBlueprintActor(const TSha
 // ReadDataTable
 // ---------------------------------------------------------------------------
 
-TSharedPtr<FJsonObject> FMCPEditorCommands::HandleReadDataTable(
-    const TSharedPtr<FJsonObject>& Params)
-{
-    FString TablePath;
-    if (!Params->TryGetStringField(TEXT("table_path"), TablePath))
-        return FMCPCommonUtils::CreateErrorResponse(
-            TEXT("Missing 'table_path'"),
-            EMCPErrorCode::InvalidArgument,
-            TEXT("`table_path` is required and must be the full asset path to a UDataTable, e.g. `/Game/Data/DT_Items`. Use `list_assets` with `asset_type='DataTable'` to discover existing data tables."));
-
-    UDataTable* Table = LoadObject<UDataTable>(nullptr, *TablePath);
-    if (!Table)
-        return FMCPCommonUtils::CreateErrorResponse(
-            FString::Printf(TEXT("DataTable not found: %s"), *TablePath),
-            EMCPErrorCode::AssetNotFound,
-            TEXT("`table_path` did not resolve to a UDataTable via LoadObject. Verify the path with `list_assets` (asset_type='DataTable'). Paths are case-sensitive and must include `/Game/` prefix and the .AssetName suffix is auto-handled by LoadObject."));
-
-    const UScriptStruct* RowStruct = Table->GetRowStruct();
-    if (!RowStruct)
-        return FMCPCommonUtils::CreateErrorResponse(
-            TEXT("DataTable has no row struct"),
-            EMCPErrorCode::InvalidArgument,
-            TEXT("The DataTable's RowStruct is null — typically means the table was created without a row struct or its row struct was deleted. Open the table in the editor and assign a valid UScriptStruct subclass before reading."));
-
-    TSharedPtr<FJsonObject> Result = MakeShared<FJsonObject>();
-    Result->SetStringField(TEXT("table_name"), Table->GetName());
-    Result->SetStringField(TEXT("table_path"), Table->GetPathName());
-    Result->SetStringField(TEXT("row_struct"), RowStruct->GetName());
-
-    // Column definitions from the struct
-    TArray<TSharedPtr<FJsonValue>> ColArr;
-    for (TFieldIterator<FProperty> PropIt(RowStruct); PropIt; ++PropIt)
-    {
-        FProperty* Prop = *PropIt;
-        TSharedPtr<FJsonObject> ColObj = MakeShared<FJsonObject>();
-        ColObj->SetStringField(TEXT("name"), Prop->GetName());
-        ColObj->SetStringField(TEXT("type"), Prop->GetCPPType());
-        ColArr.Add(MakeShared<FJsonValueObject>(ColObj));
-    }
-    Result->SetArrayField(TEXT("columns"), ColArr);
-
-    // Rows
-    TArray<TSharedPtr<FJsonValue>> RowArr;
-    const TMap<FName, uint8*>& RowMap = Table->GetRowMap();
-    for (auto It = RowMap.CreateConstIterator(); It; ++It)
-    {
-        FName RowName = It.Key();
-        const uint8* RowData = It.Value();
-        if (!RowData) continue;
-
-        TSharedPtr<FJsonObject> RowObj = MakeShared<FJsonObject>();
-        RowObj->SetStringField(TEXT("row_name"), RowName.ToString());
-
-        TArray<TSharedPtr<FJsonValue>> FieldArr;
-        for (TFieldIterator<FProperty> PropIt(RowStruct); PropIt; ++PropIt)
-        {
-            FProperty* Prop = *PropIt;
-            TSharedPtr<FJsonObject> FieldObj = MakeShared<FJsonObject>();
-            FieldObj->SetStringField(TEXT("name"), Prop->GetName());
-
-            FString Value;
-            const uint8* ValuePtr = RowData + Prop->GetOffset_ForInternal();
-            Prop->ExportTextItem_Direct(Value, ValuePtr, nullptr, nullptr, PPF_None);
-            FieldObj->SetStringField(TEXT("value"), Value);
-            FieldArr.Add(MakeShared<FJsonValueObject>(FieldObj));
-        }
-        RowObj->SetArrayField(TEXT("fields"), FieldArr);
-        RowArr.Add(MakeShared<FJsonValueObject>(RowObj));
-    }
-    Result->SetArrayField(TEXT("rows"), RowArr);
-    Result->SetNumberField(TEXT("row_count"), RowArr.Num());
-    Result->SetBoolField(TEXT("success"), true);
-    return Result;
-}
+// FMCPEditorCommands::HandleReadDataTable lives in MCPEditorCommands_DataTable.cpp
+// (paginated read; split out to keep this file from growing further).
 
 // ---------------------------------------------------------------------------
 // SetWorldGameModeOverride

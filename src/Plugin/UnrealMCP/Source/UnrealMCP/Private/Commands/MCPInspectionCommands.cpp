@@ -361,10 +361,17 @@ TSharedPtr<FJsonObject> FMCPInspectionCommands::HandleBpBrief(const TSharedPtr<F
     TSharedPtr<FJsonObject> ResultObj = MakeShared<FJsonObject>();
     ResultObj->SetStringField(TEXT("bp_path"), BP->GetPathName());
 
+    // parent_class is always present: the class path, or an explicit JSON null
+    // for an orphaned Blueprint (unresolved parent) — mirrors bp_get_parent_class.
     if (UClass* ParentClass = BP->ParentClass)
     {
         ResultObj->SetStringField(TEXT("parent_class"), ParentClass->GetPathName());
     }
+    else
+    {
+        ResultObj->SetField(TEXT("parent_class"), MakeShared<FJsonValueNull>());
+    }
+    ResultObj->SetBoolField(TEXT("orphaned"), BP->ParentClass == nullptr);
 
     // Variable count — BP-declared (NewVariables); inherited C++ properties
     // are not counted here (use class_inspect / get_class_properties for those).

@@ -22,6 +22,7 @@ DEFINE_LOG_CATEGORY(LogUnrealMCP);
 #include "K2Node_VariableSet.h"
 #include "K2Node_InputAction.h"
 #include "K2Node_Self.h"
+#include "K2Node_MacroInstance.h" // FindGraphByGuid: a macro-instance node → its macro graph
 #include "EdGraphSchema_K2.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Components/StaticMeshComponent.h"
@@ -38,6 +39,7 @@ DEFINE_LOG_CATEGORY(LogUnrealMCP);
 #include "BlueprintActionDatabase.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
+#include "UObject/PropertyOptional.h"
 
 // JSON Utilities
 TSharedPtr<FJsonObject> FMCPCommonUtils::CreateErrorResponse(const FString& Message)
@@ -89,7 +91,7 @@ TSharedPtr<FJsonObject> FMCPCommonUtils::CreateDryRunUnsupportedResponse(const F
     return CreateErrorResponse(
         FString::Printf(TEXT("Tool '%s' does not yet support dry_run"), *ToolName),
         EMCPErrorCode::DryRunUnsupported,
-        TEXT("Re-run without dry_run, or wait for handler-side support to land. See mcp/docs/todo/13_dry_run_plumbing.md for the rollout phase order."));
+        TEXT("Nothing was applied. This tool has no preview path — re-run without dry_run to apply, or inspect the target with a read tool first. The authoritative list is FMCPCommonUtils::IsBlockedFromDryRun (mirrored in catalog_describe's dryRunUnsupported)."));
 }
 
 bool FMCPCommonUtils::IsBlockedFromDryRun(const FString& CommandType)
@@ -139,8 +141,8 @@ bool FMCPCommonUtils::IsBlockedFromDryRun(const FString& CommandType)
         TEXT("anim_anchor_feet_to_floor"),                          // FK-composes foot world Z, shifts pelvis to anchor feet at floor
 
         // ── doc-10 GAS asset authoring (mutators) ─────────────────────────
-        // gas_effect_apply intentionally NOT listed — runtime tool, per
-        // doc-13 DEFERRED ("dry-run for runtime tools, semantics don't translate").
+        // (gas_effect_apply — a runtime tool — is listed in the 2026-11-27 audit
+        // block below: no preview semantics, so dry_run is refused, not ignored.)
         TEXT("gas_ability_create"),
         TEXT("gas_ability_set_cost"),
         TEXT("gas_ability_set_cooldown"),
@@ -186,6 +188,121 @@ bool FMCPCommonUtils::IsBlockedFromDryRun(const FString& CommandType)
         // blocklist: streaming must keep working during PIE (AutoStreamPIE).
         TEXT("stream_start"),
         TEXT("stream_stop"),
+
+        // ── 2026-11-27 audit: every remaining mutator with no handler-side ──
+        // ── ParseDryRun call. Before this, a `dry_run:true` sent to any of  ──
+        // ── these was dispatched and APPLIED (the handler never read the    ──
+        // ── flag). Listed by wire command; grouped by handler family.       ──
+        // Runtime / session tools are listed too (gas_effect_apply, pie_*
+        // input, editor_console_exec, pcg_component_generate): they have no
+        // preview either, and "dry_run is never silently ignored" is the
+        // contract. Shipping real dry-run support for one means removing it
+        // here AND from DRY_RUN_UNSUPPORTED in src/server/src/bridge/gates.ts.
+        TEXT("anim_blend_space_create"),
+        TEXT("anim_blueprint_create"),
+        TEXT("anim_blueprint_set_skeleton"),
+        TEXT("anim_extract_between_notifies"),
+        TEXT("anim_montage_add_section"),
+        TEXT("anim_montage_create"),
+        TEXT("anim_montage_set_blend"),
+        TEXT("anim_montage_set_section_link"),
+        TEXT("anim_node_bind_property"),
+        TEXT("anim_sequence_set_property"),
+        TEXT("anim_skeletal_mesh_set_section_disabled"),
+        TEXT("anim_skeleton_modify_socket"),
+        TEXT("anim_skeleton_remove_socket"),
+        TEXT("anim_state_machine_create"),
+        TEXT("anim_state_machine_modify_transition"),
+        TEXT("anim_state_machine_set_entry"),
+        TEXT("anim_state_machine_state_add"),
+        TEXT("anim_state_machine_state_remove"),
+        TEXT("anim_state_machine_transition_add"),
+        TEXT("anim_state_machine_transition_remove"),
+        TEXT("asset_bake_dynamic_to_static_mesh"),
+        TEXT("asset_dataasset_create"),
+        TEXT("asset_dataasset_set_property"),
+        TEXT("asset_import_audio"),
+        TEXT("asset_import_font"),
+        TEXT("asset_open"),
+        // asset_save left this list: it now has a native dry_run preview
+        // (FAssetManager::SaveAsset → diff.would_save).
+        TEXT("asset_textures_import"),
+        TEXT("bp_add_custom_event"),
+        TEXT("bp_add_event_node"),
+        TEXT("bp_add_function_input"),
+        TEXT("bp_add_function_output"),
+        TEXT("bp_compile"),
+        TEXT("bp_create_blueprint"),
+        TEXT("bp_create_function"),
+        TEXT("bp_delete_function"),
+        TEXT("bp_delete_variable"),
+        TEXT("bp_remove_function_input"),
+        TEXT("bp_remove_function_output"),
+        TEXT("bp_rename_function"),
+        TEXT("bp_reparent"),
+        TEXT("bp_set_class_replication"),
+        TEXT("bp_set_component_property"),
+        TEXT("bp_set_default_value"),
+        TEXT("bp_set_event_replication"),
+        TEXT("bp_set_inner_node_property"),
+        TEXT("editor_console_exec"),
+        TEXT("editor_python_run"),
+        TEXT("editor_modal_dismiss"),
+        TEXT("editor_content_browser_refresh"),
+        TEXT("eqs_create"),
+        TEXT("eqs_set_property"),
+        TEXT("gas_effect_apply"),
+        TEXT("level_set_gamemode_override"),
+        TEXT("material_apply_to_actor"),
+        TEXT("material_apply_to_blueprint"),
+        TEXT("material_compile"),
+        TEXT("material_create_instance"),
+        TEXT("material_reparent_instance"),
+        TEXT("material_set_property"),
+        TEXT("mesh_set_collision"),
+        TEXT("mesh_set_physics_asset"),
+        TEXT("mesh_set_static_mesh_material"),
+        TEXT("mesh_set_static_mesh_properties"),
+        TEXT("niagara_emitter_add"),
+        TEXT("niagara_emitter_add_renderer"),
+        TEXT("niagara_emitter_set_enabled"),
+        TEXT("niagara_emitter_set_local_space"),
+        TEXT("niagara_mesh_renderer_set_mesh"),
+        TEXT("niagara_module_add"),
+        TEXT("niagara_module_set_input"),
+        TEXT("niagara_renderer_set_alignment"),
+        TEXT("niagara_renderer_set_enabled"),
+        TEXT("niagara_renderer_set_material"),
+        TEXT("niagara_renderer_set_material_binding"),
+        TEXT("niagara_scratch_pad_module_add"),
+        TEXT("niagara_system_create"),
+        TEXT("niagara_user_parameter_add"),
+        TEXT("niagara_user_parameter_remove"),
+        TEXT("niagara_user_parameter_set"),
+        TEXT("pcg_component_add"),
+        TEXT("pcg_component_generate"),
+        TEXT("pcg_graph_create"),
+        TEXT("pcg_node_add"),
+        TEXT("pcg_node_connect"),
+        TEXT("pcg_node_set_property"),
+        TEXT("physics_set_body_collision"),
+        TEXT("physics_set_constraint_motion"),
+        TEXT("physics_set_properties"),
+        TEXT("pie_inject_input_action"),
+        TEXT("pie_send_mouse"),
+        TEXT("st_add_property_binding"),
+        TEXT("st_remove_property_binding"),
+        TEXT("statetree_compile"),
+        TEXT("statetree_create"),
+        TEXT("st_add_node"),
+        TEXT("st_remove_node"),
+        TEXT("st_set_node_property"),
+        TEXT("statetree_save"),
+        TEXT("st_duplicate_state"),
+        TEXT("st_move_state"),
+        TEXT("st_rename_state"),
+        TEXT("st_set_state_properties"),
+        TEXT("st_set_transition_properties"),
     };
     return BlockedCommands.Contains(CommandType);
 }
@@ -320,7 +437,7 @@ bool FMCPCommonUtils::IsBlockedDuringPie(const FString& CommandType)
         TEXT("st_add_state"), TEXT("st_remove_state"), TEXT("st_rename_state"),
         TEXT("st_move_state"), TEXT("st_duplicate_state"), TEXT("st_set_state_properties"),
         TEXT("st_add_node"), TEXT("st_remove_node"), TEXT("st_set_node_property"),
-        TEXT("st_add_transition"), TEXT("st_remove_transition"),
+        TEXT("st_add_transition"), TEXT("st_remove_transition"), TEXT("st_move_transition"),
         TEXT("st_set_transition_properties"), TEXT("st_add_property_binding"),
         TEXT("st_remove_property_binding"),
 
@@ -373,6 +490,9 @@ FString FMCPCommonUtils::MCPErrorCodeToString(EMCPErrorCode Code)
 
     case EMCPErrorCode::EditorNotReady:          return TEXT("editor_not_ready");
     case EMCPErrorCode::PieActive:               return TEXT("pie_active");
+
+    case EMCPErrorCode::InvalidParams:           return TEXT("invalid_params");
+    case EMCPErrorCode::EngineModalDialog:       return TEXT("engine_modal_dialog");
 
     default:                                     return TEXT("internal");
     }
@@ -794,7 +914,109 @@ UEdGraph* FMCPCommonUtils::FindGraphByName(UBlueprint* Blueprint, const FString&
     if (UEdGraph* Found = SearchStateMachines(Blueprint->UbergraphPages)) return Found;
     if (UEdGraph* Found = SearchStateMachines(Blueprint->FunctionGraphs)) return Found;
 
+    // Everything the searches above do not reach: macro graphs, interface graphs,
+    // and nested graphs at any depth — above all the bound graph of a COLLAPSED
+    // (composite) node, which lives in its parent graph's SubGraphs and is in none
+    // of the Blueprint's top-level arrays. Exact name first; then, because a
+    // collapsed graph is named after its node title and can carry stray whitespace
+    // or differ in case from what a caller typed, a trimmed case-insensitive match
+    // — but only when it is unique (an ambiguous name resolves to nothing rather
+    // than to an arbitrary graph; FindGraphsByLooseName lists the candidates).
+    if (!GraphName.IsEmpty())
+    {
+        TArray<UEdGraph*> AllGraphs;
+        GetAllBlueprintGraphs(Blueprint, AllGraphs);
+        for (UEdGraph* G : AllGraphs)
+        {
+            if (G->GetName() == GraphName) return G;
+        }
+
+        TArray<UEdGraph*> Loose;
+        FindGraphsByLooseName(Blueprint, GraphName, Loose);
+        if (Loose.Num() == 1) return Loose[0];
+    }
+
     return nullptr;
+}
+
+void FMCPCommonUtils::GetAllBlueprintGraphs(UBlueprint* Blueprint, TArray<UEdGraph*>& OutGraphs)
+{
+    OutGraphs.Reset();
+    if (!Blueprint) return;
+
+    TArray<UEdGraph*> Raw;
+    Blueprint->GetAllGraphs(Raw);
+    TSet<UEdGraph*> Seen;
+    for (UEdGraph* G : Raw)
+    {
+        if (G && !Seen.Contains(G))
+        {
+            Seen.Add(G);
+            OutGraphs.Add(G);
+        }
+    }
+}
+
+UEdGraph* FMCPCommonUtils::FindGraphByGuid(UBlueprint* Blueprint, const FString& GraphGuid, const FString& NodeGuid)
+{
+    if (!Blueprint) return nullptr;
+
+    TArray<UEdGraph*> AllGraphs;
+    GetAllBlueprintGraphs(Blueprint, AllGraphs);
+
+    FGuid Parsed;
+    if (!GraphGuid.IsEmpty())
+    {
+        if (!FGuid::Parse(GraphGuid, Parsed) || !Parsed.IsValid()) return nullptr;
+        for (UEdGraph* G : AllGraphs)
+        {
+            if (G->GraphGuid == Parsed) return G;
+        }
+        return nullptr;
+    }
+
+    if (!NodeGuid.IsEmpty())
+    {
+        if (!FGuid::Parse(NodeGuid, Parsed) || !Parsed.IsValid()) return nullptr;
+        for (UEdGraph* G : AllGraphs)
+        {
+            for (UEdGraphNode* Node : G->Nodes)
+            {
+                if (!Node || Node->NodeGuid != Parsed) continue;
+
+                // A macro instance "contains" the macro graph it expands to.
+                if (const UK2Node_MacroInstance* Macro = Cast<UK2Node_MacroInstance>(Node))
+                {
+                    return Macro->GetMacroGraph();
+                }
+                // Collapsed (composite) nodes, anim state / state-machine nodes and any
+                // other node that owns graphs report them through GetSubGraphs().
+                for (UEdGraph* Sub : Node->GetSubGraphs())
+                {
+                    if (Sub) return Sub;
+                }
+                return nullptr; // the node exists but contains no graph
+            }
+        }
+    }
+    return nullptr;
+}
+
+void FMCPCommonUtils::FindGraphsByLooseName(UBlueprint* Blueprint, const FString& GraphName, TArray<UEdGraph*>& OutGraphs)
+{
+    OutGraphs.Reset();
+    const FString Wanted = GraphName.TrimStartAndEnd();
+    if (!Blueprint || Wanted.IsEmpty()) return;
+
+    TArray<UEdGraph*> AllGraphs;
+    GetAllBlueprintGraphs(Blueprint, AllGraphs);
+    for (UEdGraph* G : AllGraphs)
+    {
+        if (G->GetName().TrimStartAndEnd().Equals(Wanted, ESearchCase::IgnoreCase))
+        {
+            OutGraphs.Add(G);
+        }
+    }
 }
 
 // Blueprint node utilities
@@ -1202,6 +1424,35 @@ bool FMCPCommonUtils::SetObjectProperty(UObject* Object, const FString& Property
         TextProp->SetPropertyValue(PropertyAddr, FText::FromString(TextStr));
         return true;
     }
+    else if (FNameProperty* NameProp = CastField<FNameProperty>(Property))
+    {
+        // GAP-072: FName was unsupported ("Unsupported property type: NameProperty"),
+        // so bp_add_component.component_properties / bp_set_component_property /
+        // widget_set_property / pcg_node_set_property could not write a socket name,
+        // a collision profile name, a tag, or any other FName UPROPERTY.
+        // A JSON string is the name; JSON null / "None" is NAME_None.
+        if (Value->Type == EJson::Null)
+        {
+            NameProp->SetPropertyValue(PropertyAddr, NAME_None);
+            return true;
+        }
+        if (Value->Type != EJson::String)
+        {
+            OutErrorMessage = FString::Printf(
+                TEXT("Name property '%s' requires a JSON string (or null for None)"), *PropertyName);
+            return false;
+        }
+        const FString NameStr = Value->AsString();
+        if (NameStr.Len() >= NAME_SIZE)
+        {
+            OutErrorMessage = FString::Printf(
+                TEXT("Name property '%s': value is %d characters, the FName limit is %d"),
+                *PropertyName, NameStr.Len(), NAME_SIZE - 1);
+            return false;
+        }
+        NameProp->SetPropertyValue(PropertyAddr, FName(*NameStr));
+        return true;
+    }
     else if (Property->IsA<FByteProperty>())
     {
         FByteProperty* ByteProp = CastField<FByteProperty>(Property);
@@ -1443,7 +1694,35 @@ bool FMCPCommonUtils::SetObjectProperty(UObject* Object, const FString& Property
                 : *FailReason.ToString());
         return false;
     }
+    else if (Property->IsA<FNumericProperty>() || Property->IsA<FArrayProperty>() ||
+             Property->IsA<FSetProperty>() || Property->IsA<FMapProperty>() ||
+             Property->IsA<FOptionalProperty>())
+    {
+        // GAP-072: the remaining value types the engine's JSON converter handles
+        // natively and the branches above do not — the other numeric widths
+        // (double, int8/16/64, uint16/32/64; int32, float and byte are handled
+        // above), and the containers (TArray → JSON array, TSet → JSON array,
+        // TMap → JSON object, TOptional → the inner value). Before this they all
+        // hit the "Unsupported property type" bail; `double` in particular is the
+        // type of every Blueprint-declared "Float" variable.
+        // Containers are REPLACED wholesale by the value passed.
+        FText FailReason;
+        if (FJsonObjectConverter::JsonValueToUProperty(Value, Property, PropertyAddr, 0, 0, false, &FailReason))
+        {
+            return true;
+        }
+        OutErrorMessage = FString::Printf(
+            TEXT("Failed to convert value for property '%s' (%s): %s"),
+            *PropertyName, *Property->GetCPPType(),
+            FailReason.IsEmpty()
+                ? TEXT("the JSON value's shape does not match the property type (number for numerics, array for TArray/TSet, object for TMap)")
+                : *FailReason.ToString());
+        return false;
+    }
 
+    // Deliberately unsupported: delegates (single/multicast), interface
+    // references, FFieldPath, and a byte/enum property handed a JSON value that is
+    // neither a number nor a string. See docs/USAGE.md §2.1 "Property value types".
     OutErrorMessage = FString::Printf(TEXT("Unsupported property type: %s for property %s"),
                                     *Property->GetClass()->GetName(), *PropertyName);
     return false;

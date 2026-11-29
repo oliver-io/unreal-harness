@@ -86,6 +86,7 @@ TSharedPtr<FJsonObject> FMCPStateTreeCommands::HandleCommand(const FString& Comm
 	// Category 4: Transitions (delegate to FStateTreeTransitionMgr)
 	if (CommandType == TEXT("st_add_transition"))        return FStateTreeTransitionMgr::AddTransition(Params);
 	if (CommandType == TEXT("st_remove_transition"))     return FStateTreeTransitionMgr::RemoveTransition(Params);
+	if (CommandType == TEXT("st_move_transition"))       return FStateTreeTransitionMgr::MoveTransition(Params);
 	if (CommandType == TEXT("st_set_transition_properties")) return FStateTreeTransitionMgr::SetTransitionProperties(Params);
 
 	// Category 5: Property Bindings (delegate to FStateTreeBindingMgr)
@@ -101,7 +102,7 @@ TSharedPtr<FJsonObject> FMCPStateTreeCommands::HandleCommand(const FString& Comm
 	return FMCPCommonUtils::CreateErrorResponse(
 		FString::Printf(TEXT("Unknown StateTree command: %s"), *CommandType),
 		EMCPErrorCode::InvalidArgument,
-		TEXT("`command` must be one of: create_state_tree, read_state_tree, compile_state_tree, save_state_tree, verify_state_tree, st_add_state, st_remove_state, st_rename_state, st_move_state, st_duplicate_state, st_set_state_properties, st_list_states, st_add_node, st_remove_node, st_set_node_property, st_get_node_properties, st_add_transition, st_remove_transition, st_set_transition_properties, st_add_property_binding, st_remove_property_binding, st_list_property_bindings, st_list_bindable_properties, list_state_tree_node_types, list_state_tree_schemas."));
+		TEXT("`command` must be one of: create_state_tree, read_state_tree, compile_state_tree, save_state_tree, verify_state_tree, st_add_state, st_remove_state, st_rename_state, st_move_state, st_duplicate_state, st_set_state_properties, st_list_states, st_add_node, st_remove_node, st_set_node_property, st_get_node_properties, st_add_transition, st_remove_transition, st_move_transition, st_set_transition_properties, st_add_property_binding, st_remove_property_binding, st_list_property_bindings, st_list_bindable_properties, list_state_tree_node_types, list_state_tree_schemas."));
 }
 
 // ---- Category 1: Asset Lifecycle ----
@@ -410,6 +411,10 @@ TSharedPtr<FJsonObject> FMCPStateTreeCommands::HandleReadStateTree(const TShared
 		{
 			TSharedPtr<FJsonObject> TransObj = MakeShared<FJsonObject>();
 			TransObj->SetStringField(TEXT("id"), Trans.ID.ToString());
+			// Position in the state's transition array — the order transitions of equal
+			// priority are evaluated in. statetree_transition_add `index` and
+			// statetree_transition_move write it.
+			TransObj->SetNumberField(TEXT("index"), TransArr.Num());
 			TransObj->SetStringField(TEXT("trigger"), StaticEnum<EStateTreeTransitionTrigger>()->GetNameStringByValue(static_cast<int64>(Trans.Trigger)));
 			// `enabled` mirrors FStateTreeTransition::bTransitionEnabled — the same field
 			// FStateTreeTransitionMgr::SetTransitionProperties writes from the `enabled`

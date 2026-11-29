@@ -1,5 +1,7 @@
 #include "Commands/MCPBlueprintCommands.h"
 #include "Commands/MCPCommonUtils.h"
+#include "Commands/MCPBlueprintComponentPreflight.h"
+#include "Commands/MCPBlueprintComponentTemplates.h"
 #include "JsonObjectConverter.h"
 #include "Engine/Blueprint.h"
 #include "Engine/BlueprintGeneratedClass.h"
@@ -44,6 +46,7 @@
 #include "K2Node_CallFunction.h"
 #include "K2Node_DynamicCast.h"
 #include "K2Node_MacroInstance.h"
+#include "K2Node_Composite.h" // collapsed sub-graphs (bp_list_graphs / bp_read)
 #include "K2Node_ComponentBoundEvent.h"
 #include "K2Node_CustomEvent.h"
 #include "K2Node_Timeline.h"
@@ -581,18 +584,18 @@ TSharedPtr<FJsonObject> FMCPBlueprintCommands::HandleAddComponentToBlueprint(con
     if (!Params->TryGetStringField(TEXT("component_type"), ComponentType))
     {
         return FMCPCommonUtils::CreateErrorResponse(
-            TEXT("Missing 'type' parameter"),
+            TEXT("Missing 'component_type' parameter"),
             EMCPErrorCode::InvalidArgument,
-            TEXT("`type` is required (string, the component class short-name — e.g. `StaticMeshComponent`, `BoxComponent`, `SkeletalMeshComponent`). The U-prefix is auto-handled. Use `list_node_pins` or `get_class_properties` on a candidate to verify."));
+            TEXT("`component_type` is required (string, the component class — e.g. `StaticMeshComponent`, `BoxComponent`, or a full class path). The U-prefix is optional. class_query(parent='ActorComponent') lists candidates."));
     }
 
     FString ComponentName;
     if (!Params->TryGetStringField(TEXT("component_name"), ComponentName))
     {
         return FMCPCommonUtils::CreateErrorResponse(
-            TEXT("Missing 'name' parameter"),
+            TEXT("Missing 'component_name' parameter"),
             EMCPErrorCode::InvalidArgument,
-            TEXT("`name` is required (string). The semantics depend on the handler — typically the new asset's short name (`MyBP`) or full asset path (`/Game/Folder/MyBP`). Path-form auto-creates intermediate folders."));
+            TEXT("`component_name` is required (string): the new component's variable name on the Blueprint, e.g. `BodyMesh`."));
     }
 
     // Find the blueprint
@@ -605,120 +608,50 @@ TSharedPtr<FJsonObject> FMCPBlueprintCommands::HandleAddComponentToBlueprint(con
             TEXT("`blueprint_name` did not resolve to a Blueprint via the usual lookup (short name against `/Game/Blueprints/`, then full asset path). Use `list_assets` with `asset_type='Blueprint'` to discover existing Blueprints. Names are case-sensitive."));
     }
 
-    // Resolve the component class. Pre-fix, this used FindObject<UClass>(nullptr, Name)
-    // which only searched the transient package — engine built-ins (StaticMeshComponent,
-    // etc.) worked because their UClass objects happen to be findable that way, but
-    // project-module classes (e.g. a UMyComponent defined in the project's game module)
-    // were never discovered and always returned "Unknown component type".
-    //
-    // Two-strategy resolver: full path first (accepts /Script/Module.Class and
-    // /Game/BP_Foo.BP_Foo_C), then UClass iteration for short names. Names are
-    // matched against GetName() with a 'U' prefix optionally stripped, and against
-    // the same with a "Component" suffix appended (so "StaticMesh" → "StaticMeshComponent").
-    UClass* ComponentClass = nullptr;
-
-    if (ComponentType.Contains(TEXT("/")) || ComponentType.Contains(TEXT(".")))
+    // ── validate (shared by dry_run and commit — see MCPBlueprintComponentPreflight.h) ──
+    // Every engine precondition is checked BEFORE the first mutation, so no call
+    // reaches a check()/null-deref inside USimpleConstructionScript::CreateNode
+    // (orphaned Blueprint, missing generated class, abstract class, invalid name).
+    bool bMissingScs = false;
+    if (TSharedPtr<FJsonObject> HostError = MCPBlueprintComponentPreflight::ValidateHost(Blueprint, BlueprintName, bMissingScs))
     {
-        ComponentClass = LoadClass<UActorComponent>(nullptr, *ComponentType);
+        return HostError;
     }
-    else
+    if (TSharedPtr<FJsonObject> NameError = MCPBlueprintComponentPreflight::ValidateComponentName(ComponentName))
     {
-        // Build the set of candidate short-name matches to test against UClass::GetName().
-        // UClass::GetName() stores names WITHOUT the 'U' prefix, so "UHerdMembershipComponent"
-        // → GetName() == "HerdMembershipComponent".
-        TArray<FString> Candidates;
-        Candidates.Add(ComponentType);
-
-        FString Stripped = ComponentType;
-        if (Stripped.Len() > 1 && Stripped[0] == TEXT('U') && FChar::IsUpper(Stripped[1]))
-        {
-            Stripped = Stripped.RightChop(1);
-            Candidates.Add(Stripped);
-        }
-
-        if (!ComponentType.EndsWith(TEXT("Component")))
-        {
-            Candidates.Add(ComponentType + TEXT("Component"));
-            if (Stripped != ComponentType)
-            {
-                Candidates.Add(Stripped + TEXT("Component"));
-            }
-        }
-
-        for (TObjectIterator<UClass> It; It; ++It)
-        {
-            UClass* Cls = *It;
-            if (!Cls->IsChildOf(UActorComponent::StaticClass())) continue;
-            if (Cls->HasAnyClassFlags(CLASS_Abstract | CLASS_Deprecated | CLASS_NewerVersionExists)) continue;
-
-            const FString CName = Cls->GetName();
-            for (const FString& Candidate : Candidates)
-            {
-                if (CName == Candidate)
-                {
-                    ComponentClass = Cls;
-                    break;
-                }
-            }
-            if (ComponentClass) break;
-        }
+        return NameError;
     }
 
-    // Verify that the class is a valid component type
-    if (!ComponentClass || !ComponentClass->IsChildOf(UActorComponent::StaticClass()))
+    // Component class: full path (/Script/Module.Class, /Game/BP_Foo.BP_Foo_C) or a
+    // short name (U prefix / "Component" suffix optional). Must be concrete.
+    TSharedPtr<FJsonObject> ClassError;
+    UClass* ComponentClass = MCPBlueprintComponentPreflight::ResolveComponentClass(ComponentType, ClassError);
+    if (!ComponentClass)
     {
-        return FMCPCommonUtils::CreateErrorResponse(
-            FString::Printf(
-                TEXT("Unknown component type: '%s'. Pass a class name (e.g. 'StaticMeshComponent', "
-                     "'HerdMembershipComponent') or a fully-qualified path "
-                     "(e.g. '/Script/MyGame.MyComponent')."),
-                *ComponentType),
-            EMCPErrorCode::ClassNotLoaded,
-            TEXT("`component_type` did not resolve to a UActorComponent subclass. Accepts short name (`StaticMeshComponent`), U-prefixed (`UStaticMeshComponent`), or FQN path. For custom game-module components, ensure the module is loaded."));
-    }
-
-    // Guard the SimpleConstructionScript before dereferencing it. A Blueprint
-    // whose SCS is null (some non-Actor / data-only Blueprint kinds) would
-    // null-deref on ->CreateNode below → EXCEPTION_ACCESS_VIOLATION. Refuse
-    // cleanly instead. (Actor Blueprints normally have a valid SCS.)
-    if (!Blueprint->SimpleConstructionScript)
-    {
-        return FMCPCommonUtils::CreateErrorResponse(
-            FString::Printf(TEXT("Blueprint '%s' has no SimpleConstructionScript — cannot add components"), *BlueprintName),
-            EMCPErrorCode::UnsupportedClass,
-            TEXT("This Blueprint has a null SimpleConstructionScript (it is not an Actor/Component-hosting Blueprint, e.g. a data-only or function-library Blueprint). Components can only be added to Blueprints with a construction script — verify the Blueprint is an Actor subclass."));
-    }
-
-    // GAP-014: optional parent_component nesting. Resolve the parent SCS node up front
-    // so we can attach under it instead of always parenting to the root.
-    FString ParentComponentName;
-    Params->TryGetStringField(TEXT("parent_component"), ParentComponentName);
-    USCS_Node* ParentNode = nullptr;
-    if (!ParentComponentName.IsEmpty())
-    {
-        for (USCS_Node* Node : Blueprint->SimpleConstructionScript->GetAllNodes())
-        {
-            if (Node && Node->GetVariableName().ToString() == ParentComponentName)
-            {
-                ParentNode = Node;
-                break;
-            }
-        }
-        if (!ParentNode)
-        {
-            return FMCPCommonUtils::CreateErrorResponse(
-                FString::Printf(TEXT("Parent component not found: %s"), *ParentComponentName),
-                EMCPErrorCode::NodeNotFound,
-                TEXT("`parent_component` did not match any existing component on this Blueprint. Add the parent first, or omit `parent_component` to attach at the root. Use `bp_list_components` to enumerate."));
-        }
+        return ClassError;
     }
 
     // GAP-020: a re-add with the SAME `component_name` must UPDATE the existing
     // component, not silently spawn a disambiguated duplicate. CreateNode →
-    // GenerateNewComponentName auto-renames on ANY name collision (Foo → Foo1)
-    // (Engine/Source/Runtime/Engine/Private/SimpleConstructionScript.cpp:1356),
+    // GenerateNewComponentName auto-renames on ANY name collision (Foo → Foo1),
     // so we detect the collision ourselves first and decide add-vs-update.
-    USCS_Node* ExistingNode = Blueprint->SimpleConstructionScript->FindSCSNode(FName(*ComponentName));
+    USCS_Node* ExistingNode = bMissingScs
+        ? nullptr
+        : Blueprint->SimpleConstructionScript->FindSCSNode(FName(*ComponentName));
+
+    // GAP-014: optional parent_component nesting — this Blueprint's own components,
+    // a parent Blueprint's, or a native component of the parent class.
+    FString ParentComponentName;
+    Params->TryGetStringField(TEXT("parent_component"), ParentComponentName);
+    const MCPBlueprintComponentPreflight::FParentTarget ParentTarget =
+        MCPBlueprintComponentPreflight::ResolveParent(Blueprint, ParentComponentName);
+    if (TSharedPtr<FJsonObject> AttachError = MCPBlueprintComponentPreflight::ValidateAttachment(
+            ComponentClass, ParentTarget, ExistingNode, ComponentName, ParentComponentName))
+    {
+        return AttachError;
+    }
+    USCS_Node* ParentNode = ParentTarget.OwnNode;
+
     bool bUpdated = false;
     USCS_Node* NewNode = nullptr;
 
@@ -744,36 +677,106 @@ TSharedPtr<FJsonObject> FMCPBlueprintCommands::HandleAddComponentToBlueprint(con
         NewNode = ExistingNode;
         bUpdated = true;
     }
-    else
+
+    // ── dry_run: every validation above ran; report what WOULD happen, apply nothing ──
+    if (FMCPCommonUtils::ParseDryRun(Params))
     {
-        NewNode = Blueprint->SimpleConstructionScript->CreateNode(ComponentClass, *ComponentName);
+        // The engine disambiguates a name that collides with a variable, function
+        // or inherited component (Foo → Foo1); predict the name it would assign.
+        FString PredictedName = ComponentName;
+        if (!bUpdated && !bMissingScs)
+        {
+            PredictedName = Blueprint->SimpleConstructionScript
+                ->GenerateNewComponentName(ComponentClass, FName(*ComponentName)).ToString();
+        }
+
+        TSharedPtr<FJsonObject> Entry = MakeShared<FJsonObject>();
+        Entry->SetStringField(TEXT("name"), PredictedName);
+        if (PredictedName != ComponentName)
+        {
+            Entry->SetStringField(TEXT("requested_name"), ComponentName);
+        }
+        Entry->SetStringField(TEXT("class"), ComponentClass->GetPathName());
+        Entry->SetBoolField(TEXT("is_scene_component"), ComponentClass->IsChildOf(USceneComponent::StaticClass()));
+        if (ParentTarget.IsFound())
+        {
+            Entry->SetStringField(TEXT("parent_component"), ParentComponentName);
+            Entry->SetStringField(TEXT("parent_origin"), ParentTarget.Origin());
+        }
+
+        TArray<TSharedPtr<FJsonValue>> Entries;
+        Entries.Add(MakeShared<FJsonValueObject>(Entry));
+        TSharedPtr<FJsonObject> Diff = MakeShared<FJsonObject>();
+        Diff->SetArrayField(bUpdated ? TEXT("components_updated") : TEXT("components_added"), Entries);
+
+        TSharedPtr<FJsonObject> Wrapped = FMCPCommonUtils::CreateDryRunResponse(Diff);
+        Wrapped->SetStringField(TEXT("bp_path"), Blueprint->GetPathName());
+        Wrapped->SetBoolField(TEXT("updated"), bUpdated);
+        // True when the Blueprint supports components but has no construction
+        // script yet — the commit creates one first (as the engine does on load).
+        Wrapped->SetBoolField(TEXT("would_create_construction_script"), bMissingScs);
+        // The commit recompiles the Blueprint but does NOT save it to disk.
+        Wrapped->SetBoolField(TEXT("would_compile"), true);
+        Wrapped->SetBoolField(TEXT("would_save"), false);
+        const TSharedPtr<FJsonObject>* DryProps = nullptr;
+        if (Params->TryGetObjectField(TEXT("component_properties"), DryProps) && DryProps && DryProps->IsValid() && (*DryProps)->Values.Num() > 0)
+        {
+            // Property overrides are applied to the template, which a dry run does
+            // not create — they are NOT validated here. On commit a bad entry is
+            // reported in `property_errors` without failing the add.
+            Wrapped->SetBoolField(TEXT("component_properties_validated"), false);
+        }
+        return Wrapped;
+    }
+
+    // ── commit ──
+    Blueprint->Modify();
+    USimpleConstructionScript* SCS = bMissingScs
+        ? MCPBlueprintComponentPreflight::EnsureConstructionScript(Blueprint)
+        : ToRawPtr(Blueprint->SimpleConstructionScript);
+    if (!SCS)
+    {
+        return FMCPCommonUtils::CreateErrorResponse(
+            FString::Printf(TEXT("Could not create a construction script for Blueprint '%s'"), *BlueprintName),
+            EMCPErrorCode::Internal,
+            TEXT("The Blueprint supports components but has no SimpleConstructionScript and one could not be created (no generated class). Run bp_compile on it, then retry."));
+    }
+    if (!bUpdated)
+    {
+        NewNode = SCS->CreateNode(ComponentClass, *ComponentName);
     }
 
     if (NewNode)
     {
-        if (bUpdated)
+        NewNode->Modify();
+        if (NewNode->ComponentTemplate)
         {
-            // Transaction-safety for the in-place mutation of an existing template.
-            Blueprint->Modify();
-            if (NewNode->ComponentTemplate)
-            {
-                NewNode->ComponentTemplate->Modify();
-            }
+            // Transaction-safety for the in-place mutation of the template.
+            NewNode->ComponentTemplate->Modify();
         }
 
         // Set transform if provided
         USceneComponent* SceneComponent = Cast<USceneComponent>(NewNode->ComponentTemplate);
         if (SceneComponent)
         {
-            if (Params->HasField(TEXT("location")))
+            // A transform field counts as PROVIDED only when it is a 3-number array.
+            // The server tool defaults these to [] and used to forward them always;
+            // keying on mere presence then wrote the helper's zero fallback — a
+            // (0,0,0) SCALE on every add, and a transform reset on every update.
+            auto HasVec3 = [&Params](const TCHAR* Field)
+            {
+                const TArray<TSharedPtr<FJsonValue>>* Arr = nullptr;
+                return Params->TryGetArrayField(Field, Arr) && Arr && Arr->Num() >= 3;
+            };
+            if (HasVec3(TEXT("location")))
             {
                 SceneComponent->SetRelativeLocation(FMCPCommonUtils::GetVectorFromJson(Params, TEXT("location")));
             }
-            if (Params->HasField(TEXT("rotation")))
+            if (HasVec3(TEXT("rotation")))
             {
                 SceneComponent->SetRelativeRotation(FMCPCommonUtils::GetRotatorFromJson(Params, TEXT("rotation")));
             }
-            if (Params->HasField(TEXT("scale")))
+            if (HasVec3(TEXT("scale")))
             {
                 SceneComponent->SetRelativeScale3D(FMCPCommonUtils::GetVectorFromJson(Params, TEXT("scale")));
             }
@@ -833,6 +836,23 @@ TSharedPtr<FJsonObject> FMCPBlueprintCommands::HandleAddComponentToBlueprint(con
         }
 
         // GAP-014: attach under the named parent if one was resolved, else the root.
+        // An inherited parent (a parent Blueprint's component or a native one) is
+        // not a node in THIS construction script: the node stays a root node here
+        // and records the parent by name — exactly what the Blueprint editor does
+        // (USubobjectDataSubsystem::AttachSubobject).
+        auto AttachToInheritedParent = [&ParentTarget, SCS](USCS_Node* Node)
+        {
+            SCS->AddNode(Node);
+            if (ParentTarget.InheritedNode)
+            {
+                Node->SetParent(ParentTarget.InheritedNode);
+            }
+            else if (ParentTarget.NativeTemplate)
+            {
+                Node->SetParent(ParentTarget.NativeTemplate);
+            }
+        };
+
         if (!bUpdated)
         {
             // Freshly created node — insert it into the SCS tree.
@@ -840,9 +860,13 @@ TSharedPtr<FJsonObject> FMCPBlueprintCommands::HandleAddComponentToBlueprint(con
             {
                 ParentNode->AddChildNode(NewNode);
             }
+            else if (ParentTarget.IsFound())
+            {
+                AttachToInheritedParent(NewNode);
+            }
             else
             {
-                Blueprint->SimpleConstructionScript->AddNode(NewNode);
+                SCS->AddNode(NewNode);
             }
         }
         else if (ParentNode)
@@ -850,16 +874,66 @@ TSharedPtr<FJsonObject> FMCPBlueprintCommands::HandleAddComponentToBlueprint(con
             // GAP-020 update path: the node is already in the tree. Re-nest under
             // the requested parent only if it actually changed (preserving its own
             // subtree). With no `parent_component` we leave the hierarchy untouched.
-            USCS_Node* CurrentParent = Blueprint->SimpleConstructionScript->FindParentNode(NewNode);
+            // (Self-parenting and cycles were refused in ValidateAttachment.)
+            USCS_Node* CurrentParent = SCS->FindParentNode(NewNode);
             if (CurrentParent != ParentNode)
             {
-                Blueprint->SimpleConstructionScript->RemoveNode(NewNode);
+                // Defer root validation until the node is back in the tree, so the
+                // engine does not spawn a DefaultSceneRoot for the transient gap.
+                SCS->RemoveNode(NewNode, /*bValidateSceneRootNodes=*/false);
                 ParentNode->AddChildNode(NewNode);
+                SCS->ValidateSceneRootNodes();
             }
         }
+        else if (ParentTarget.IsFound())
+        {
+            // Update path, inherited parent: move the node to the root set (if it
+            // was nested) and point it at the inherited parent.
+            if (SCS->FindParentNode(NewNode))
+            {
+                SCS->RemoveNode(NewNode, /*bValidateSceneRootNodes=*/false);
+            }
+            AttachToInheritedParent(NewNode);
+        }
 
-        // Compile the blueprint
-        FKismetEditorUtilities::CompileBlueprint(Blueprint);
+        // Same bookkeeping the editor's Add Component path does: re-validate child
+        // Blueprints' variables against the new name, then mark structurally
+        // modified so the skeleton class and open editors pick up the new member.
+        if (!NewNode->GetVariableName().IsNone())
+        {
+            FBlueprintEditorUtils::ValidateBlueprintChildVariables(Blueprint, NewNode->GetVariableName());
+        }
+        FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Blueprint);
+
+        // Compile, capturing the compiler log: the component IS in the Blueprint at
+        // this point, so a failed compile is reported as asset_compile_failed with
+        // the messages rather than as a silent success.
+        FCompilerResultsLog CompileResults;
+        CompileResults.bSilentMode = true;
+        FKismetEditorUtilities::CompileBlueprint(Blueprint, EBlueprintCompileOptions::None, &CompileResults);
+        if (CompileResults.NumErrors > 0 || Blueprint->Status == BS_Error)
+        {
+            TArray<TSharedPtr<FJsonValue>> CompileErrors;
+            for (const TSharedRef<FTokenizedMessage>& Msg : CompileResults.Messages)
+            {
+                if (Msg->GetSeverity() == EMessageSeverity::Error)
+                {
+                    CompileErrors.Add(MakeShared<FJsonValueString>(Msg->ToText().ToString()));
+                }
+            }
+            TSharedPtr<FJsonObject> ErrResp = FMCPCommonUtils::CreateErrorResponse(
+                FString::Printf(TEXT("Component '%s' was %s on '%s', but the Blueprint then failed to compile (%d error(s))"),
+                    *NewNode->GetVariableName().ToString(), bUpdated ? TEXT("updated") : TEXT("added"),
+                    *BlueprintName, CompileResults.NumErrors),
+                EMCPErrorCode::AssetCompileFailed,
+                TEXT("The component change IS applied in memory (not saved); the compile errors are listed in `errors` and may pre-date this call. Fix them and run bp_compile. Do not re-add the component — a repeat call with the same name updates it in place. To back the change out, use bp_remove_component."));
+            ErrResp->SetStringField(TEXT("component_name"), NewNode->GetVariableName().ToString());
+            ErrResp->SetBoolField(TEXT("component_applied"), true);
+            ErrResp->SetBoolField(TEXT("updated"), bUpdated);
+            ErrResp->SetNumberField(TEXT("num_errors"), CompileResults.NumErrors);
+            ErrResp->SetArrayField(TEXT("errors"), CompileErrors);
+            return ErrResp;
+        }
 
         TSharedPtr<FJsonObject> ResultObj = MakeShared<FJsonObject>();
         // GAP-020: report the ACTUAL variable name. UE auto-disambiguates a duplicate
@@ -878,6 +952,15 @@ TSharedPtr<FJsonObject> FMCPBlueprintCommands::HandleAddComponentToBlueprint(con
         if (!ParentComponentName.IsEmpty())
         {
             ResultObj->SetStringField(TEXT("parent_component"), ParentComponentName);
+            ResultObj->SetStringField(TEXT("parent_origin"), ParentTarget.Origin());
+        }
+        // The Blueprint was recompiled but is NOT written to disk by this tool —
+        // persist with bp_compile(save:true) or asset_save.
+        ResultObj->SetBoolField(TEXT("compiled"), true);
+        ResultObj->SetBoolField(TEXT("saved"), false);
+        if (bMissingScs)
+        {
+            ResultObj->SetBoolField(TEXT("created_construction_script"), true);
         }
         if (PropErrors.Num() > 0)
         {
@@ -1351,29 +1434,67 @@ TSharedPtr<FJsonObject> FMCPBlueprintCommands::HandleSetComponentTransform(const
             TEXT("Only USceneComponent subclasses have a relative transform."));
     }
 
-    bool bChanged = false;
-    if (Params->HasField(TEXT("location")))
-    {
-        SceneComponent->SetRelativeLocation(FMCPCommonUtils::GetVectorFromJson(Params, TEXT("location")));
-        bChanged = true;
-    }
-    if (Params->HasField(TEXT("rotation")))
-    {
-        SceneComponent->SetRelativeRotation(FMCPCommonUtils::GetRotatorFromJson(Params, TEXT("rotation")));
-        bChanged = true;
-    }
-    if (Params->HasField(TEXT("scale")))
-    {
-        SceneComponent->SetRelativeScale3D(FMCPCommonUtils::GetVectorFromJson(Params, TEXT("scale")));
-        bChanged = true;
-    }
-
-    if (!bChanged)
+    // Validate BEFORE mutating (the "no fields" refusal used to run after the
+    // setters — harmless then, but it must precede the dry-run branch so a
+    // passing dry_run implies a passing commit).
+    const bool bHasLocation = Params->HasField(TEXT("location"));
+    const bool bHasRotation = Params->HasField(TEXT("rotation"));
+    const bool bHasScale = Params->HasField(TEXT("scale"));
+    if (!bHasLocation && !bHasRotation && !bHasScale)
     {
         return FMCPCommonUtils::CreateErrorResponse(
             TEXT("No transform fields provided"),
             EMCPErrorCode::InvalidArgument,
             TEXT("Provide at least one of `location`, `rotation`, `scale`."));
+    }
+
+    // dry_run: every validation above already ran; report the per-field
+    // before/after in the BP-authoring diff shape and apply nothing.
+    if (FMCPCommonUtils::ParseDryRun(Params))
+    {
+        TArray<TSharedPtr<FJsonValue>> Changed;
+        auto AddChange = [&Changed, &ComponentName](const TCHAR* Prop, const FString& Before, const FString& After)
+        {
+            TSharedPtr<FJsonObject> Entry = MakeShared<FJsonObject>();
+            Entry->SetStringField(TEXT("node"), ComponentName);
+            Entry->SetStringField(TEXT("prop"), Prop);
+            Entry->SetStringField(TEXT("before"), Before);
+            Entry->SetStringField(TEXT("after"), After);
+            Changed.Add(MakeShared<FJsonValueObject>(Entry));
+        };
+        if (bHasLocation)
+        {
+            AddChange(TEXT("RelativeLocation"), SceneComponent->GetRelativeLocation().ToString(),
+                FMCPCommonUtils::GetVectorFromJson(Params, TEXT("location")).ToString());
+        }
+        if (bHasRotation)
+        {
+            AddChange(TEXT("RelativeRotation"), SceneComponent->GetRelativeRotation().ToString(),
+                FMCPCommonUtils::GetRotatorFromJson(Params, TEXT("rotation")).ToString());
+        }
+        if (bHasScale)
+        {
+            AddChange(TEXT("RelativeScale3D"), SceneComponent->GetRelativeScale3D().ToString(),
+                FMCPCommonUtils::GetVectorFromJson(Params, TEXT("scale")).ToString());
+        }
+        TSharedPtr<FJsonObject> Diff = MakeShared<FJsonObject>();
+        Diff->SetArrayField(TEXT("properties_changed"), Changed);
+        TSharedPtr<FJsonObject> Wrapped = FMCPCommonUtils::CreateDryRunResponse(Diff);
+        Wrapped->SetStringField(TEXT("component"), ComponentName);
+        return Wrapped;
+    }
+
+    if (bHasLocation)
+    {
+        SceneComponent->SetRelativeLocation(FMCPCommonUtils::GetVectorFromJson(Params, TEXT("location")));
+    }
+    if (bHasRotation)
+    {
+        SceneComponent->SetRelativeRotation(FMCPCommonUtils::GetRotatorFromJson(Params, TEXT("rotation")));
+    }
+    if (bHasScale)
+    {
+        SceneComponent->SetRelativeScale3D(FMCPCommonUtils::GetVectorFromJson(Params, TEXT("scale")));
     }
 
     FBlueprintEditorUtils::MarkBlueprintAsModified(Blueprint);
@@ -1421,28 +1542,45 @@ TSharedPtr<FJsonObject> FMCPBlueprintCommands::HandleSetComponentProperty(const 
     if (!Blueprint)
         return FMCPCommonUtils::CreateErrorResponse(FString::Printf(TEXT("Blueprint not found: %s"), *BlueprintName),
             EMCPErrorCode::AssetNotFound, TEXT("`blueprint_name` did not resolve."));
-    if (!Blueprint->SimpleConstructionScript)
-        return FMCPCommonUtils::CreateErrorResponse(FString::Printf(TEXT("Blueprint '%s' has no SimpleConstructionScript"), *BlueprintName),
-            EMCPErrorCode::UnsupportedClass, TEXT("Not an Actor/component-hosting Blueprint."));
-
-    USCS_Node* ComponentNode = nullptr;
-    for (USCS_Node* Node : Blueprint->SimpleConstructionScript->GetAllNodes())
-    {
-        if (Node && Node->GetVariableName().ToString() == ComponentName) { ComponentNode = Node; break; }
-    }
-    if (!ComponentNode || !ComponentNode->ComponentTemplate)
+    // GAP-073: resolve own SCS nodes AND inherited components. An inherited
+    // Blueprint component is written through this Blueprint's override template
+    // (UInheritableComponentHandler), never the parent's template; a native
+    // component is written on this Blueprint's class default object. A Blueprint
+    // with no SimpleConstructionScript of its own can still inherit components,
+    // so the SCS is no longer a precondition here.
+    const MCPBlueprintComponentTemplates::FResolved Resolved =
+        MCPBlueprintComponentTemplates::Resolve(Blueprint, ComponentName);
+    if (!Resolved.IsFound())
         return FMCPCommonUtils::CreateErrorResponse(FString::Printf(TEXT("Component not found: %s"), *ComponentName),
-            EMCPErrorCode::NodeNotFound, TEXT("`component_name` did not match any SCS node. Use bp_list_components."));
+            EMCPErrorCode::NodeNotFound,
+            TEXT("`component_name` matched no component on this Blueprint, on a parent Blueprint, or among the native parent class's components. bp_list_components lists all three (each entry says `inherited` and `origin`)."));
+
+    bool bCreatedOverride = false;
+    FString AcquireError;
+    UActorComponent* Template = MCPBlueprintComponentTemplates::AcquireEditableTemplate(Blueprint, Resolved, bCreatedOverride, AcquireError);
+    if (!Template)
+        return FMCPCommonUtils::CreateErrorResponse(
+            FString::Printf(TEXT("Component '%s' cannot be edited on this Blueprint: %s"), *ComponentName, *AcquireError),
+            EMCPErrorCode::UnsupportedClass,
+            TEXT("The component resolved but no editable template is available for this Blueprint. Compile the Blueprint (and its parent) and retry."));
 
     // GAP-013/025: support dotted property paths (e.g. "BodyInstance.bNotifyRigidBodyCollision",
     // "Settings.SomeStruct.Field") via the path-aware setter, not just top-level FProperties.
+    Template->Modify();
     FString WriteError;
-    const bool bSet = FMCPCommonUtils::SetObjectPropertyByPath(ComponentNode->ComponentTemplate, PropertyName, ValueField, WriteError);
+    const bool bSet = FMCPCommonUtils::SetObjectPropertyByPath(Template, PropertyName, ValueField, WriteError);
     if (!bSet)
+    {
+        if (bCreatedOverride)
+        {
+            // Leave no empty override record behind a rejected write.
+            MCPBlueprintComponentTemplates::DiscardCreatedOverride(Blueprint, Resolved);
+        }
         return FMCPCommonUtils::CreateErrorResponse(
             FString::Printf(TEXT("Failed to set %s.%s: %s"), *ComponentName, *PropertyName, *WriteError),
             EMCPErrorCode::InvalidArgument,
             TEXT("The property name or value type didn't match the component's reflected UPROPERTY. Verify the exact property name (dotted paths into structs/sub-objects are allowed) and a compatible value shape."));
+    }
 
     FBlueprintEditorUtils::MarkBlueprintAsModified(Blueprint);
 
@@ -1450,6 +1588,10 @@ TSharedPtr<FJsonObject> FMCPBlueprintCommands::HandleSetComponentProperty(const 
     ResultObj->SetStringField(TEXT("component"), ComponentName);
     ResultObj->SetStringField(TEXT("property"), PropertyName);
     ResultObj->SetBoolField(TEXT("set"), true);
+    ResultObj->SetStringField(TEXT("origin"), MCPBlueprintComponentTemplates::OriginToString(Resolved.Origin));
+    ResultObj->SetBoolField(TEXT("inherited"), Resolved.Origin != MCPBlueprintComponentTemplates::EOrigin::Own);
+    ResultObj->SetBoolField(TEXT("created_override"), bCreatedOverride);
+    ResultObj->SetStringField(TEXT("template_path"), Template->GetPathName());
     return ResultObj;
 }
 
@@ -2530,6 +2672,44 @@ TSharedPtr<FJsonObject> FMCPBlueprintCommands::HandleReadBlueprintContent(const 
             }
         }
         ResultObj->SetArrayField(TEXT("functions"), FunctionArray);
+
+        // Macro graphs and collapsed (composite) sub-graphs hold logic that the
+        // `functions` list and the event-graph node list do not show. List them so
+        // a reader knows they exist; bp_inspect opens one (by name, or by
+        // graph_guid / the collapsed node's node_guid when names repeat).
+        TArray<TSharedPtr<FJsonValue>> MacroArray;
+        for (UEdGraph* Graph : Blueprint->MacroGraphs)
+        {
+            if (!Graph) continue;
+            TSharedPtr<FJsonObject> MacroObj = MakeShared<FJsonObject>();
+            MacroObj->SetStringField(TEXT("name"), Graph->GetName());
+            MacroObj->SetStringField(TEXT("graph_guid"), Graph->GraphGuid.ToString());
+            MacroObj->SetNumberField(TEXT("node_count"), Graph->Nodes.Num());
+            MacroArray.Add(MakeShared<FJsonValueObject>(MacroObj));
+        }
+        ResultObj->SetArrayField(TEXT("macros"), MacroArray);
+
+        TArray<TSharedPtr<FJsonValue>> CollapsedArray;
+        TArray<UEdGraph*> EveryGraph;
+        FMCPCommonUtils::GetAllBlueprintGraphs(Blueprint, EveryGraph);
+        for (UEdGraph* Graph : EveryGraph)
+        {
+            for (UEdGraphNode* Node : Graph->Nodes)
+            {
+                const UK2Node_Composite* Composite = Cast<UK2Node_Composite>(Node);
+                if (!Composite || !Composite->BoundGraph) continue;
+                TSharedPtr<FJsonObject> CollapsedObj = MakeShared<FJsonObject>();
+                CollapsedObj->SetStringField(TEXT("name"), Composite->BoundGraph->GetName());
+                CollapsedObj->SetStringField(TEXT("graph_guid"), Composite->BoundGraph->GraphGuid.ToString());
+                CollapsedObj->SetNumberField(TEXT("node_count"), Composite->BoundGraph->Nodes.Num());
+                CollapsedObj->SetStringField(TEXT("parent_graph"), Graph->GetName());
+                CollapsedObj->SetStringField(TEXT("parent_graph_guid"), Graph->GraphGuid.ToString());
+                CollapsedObj->SetStringField(TEXT("parent_node"), Composite->GetName());
+                CollapsedObj->SetStringField(TEXT("parent_node_guid"), Composite->NodeGuid.ToString());
+                CollapsedArray.Add(MakeShared<FJsonValueObject>(CollapsedObj));
+            }
+        }
+        ResultObj->SetArrayField(TEXT("collapsed_graphs"), CollapsedArray);
     }
 
     // Include event graph if requested
@@ -2869,22 +3049,76 @@ TSharedPtr<FJsonObject> FMCPBlueprintCommands::HandleAnalyzeBlueprintGraph(const
             TEXT("`blueprint_path` did not resolve to a UBlueprint via LoadObject. Verify the path with `list_assets` (asset_type='Blueprint'). Paths are case-sensitive and must include `/Game/` prefix; the .AssetName suffix is auto-handled."));
     }
 
-    // Find the specified graph — FindGraphByName handles state machine sub-graphs
-    // and uses from_state/to_state to disambiguate transitions with the same name.
-    UEdGraph* TargetGraph = FMCPCommonUtils::FindGraphByName(
-        Blueprint, GraphName, TransFromState, TransToState);
+    // Identity selectors win over the name: graph_guid names a graph directly,
+    // node_guid names the node whose CONTAINED graph is wanted (a collapsed /
+    // composite node's bound graph, or a macro instance's macro graph). They are
+    // the unambiguous way in when several graphs share a name.
+    FString GraphGuidStr, OwnerNodeGuidStr;
+    Params->TryGetStringField(TEXT("graph_guid"), GraphGuidStr);
+    Params->TryGetStringField(TEXT("node_guid"), OwnerNodeGuidStr);
+
+    UEdGraph* TargetGraph = nullptr;
+    if (!GraphGuidStr.IsEmpty() || !OwnerNodeGuidStr.IsEmpty())
+    {
+        TargetGraph = FMCPCommonUtils::FindGraphByGuid(Blueprint, GraphGuidStr, OwnerNodeGuidStr);
+        if (!TargetGraph)
+        {
+            return FMCPCommonUtils::CreateErrorResponse(
+                !GraphGuidStr.IsEmpty()
+                    ? FString::Printf(TEXT("No graph with graph_guid %s"), *GraphGuidStr)
+                    : FString::Printf(TEXT("No graph is contained by a node with node_guid %s"), *OwnerNodeGuidStr),
+                EMCPErrorCode::NodeNotFound,
+                TEXT("`graph_guid` must be a graphs[].graph_guid from bp_list_graphs. `node_guid` must be the node_guid of a collapsed (composite) node or a macro-instance node in this Blueprint — bp_list_graphs reports it as parent_node_guid on each collapsed graph."));
+        }
+    }
+    else
+    {
+        // By name — FindGraphByName searches every graph at any depth (function,
+        // macro, collapsed, state-machine) and uses from_state/to_state to
+        // disambiguate transitions with the same name.
+        TargetGraph = FMCPCommonUtils::FindGraphByName(Blueprint, GraphName, TransFromState, TransToState);
+    }
 
     if (!TargetGraph)
     {
+        // Not found by exact name, and not uniquely by loose name either. Say which:
+        // several graphs sharing the name is a different problem from none at all.
+        TArray<UEdGraph*> Candidates;
+        FMCPCommonUtils::FindGraphsByLooseName(Blueprint, GraphName, Candidates);
+        if (Candidates.Num() > 1)
+        {
+            TArray<TSharedPtr<FJsonValue>> CandidateArr;
+            for (UEdGraph* C : Candidates)
+            {
+                TSharedPtr<FJsonObject> Entry = MakeShared<FJsonObject>();
+                Entry->SetStringField(TEXT("name"), C->GetName());
+                Entry->SetStringField(TEXT("graph_guid"), C->GraphGuid.ToString());
+                Entry->SetStringField(TEXT("parent_graph"),
+                    Cast<UEdGraph>(C->GetOuter()) ? C->GetOuter()->GetName() : FString());
+                CandidateArr.Add(MakeShared<FJsonValueObject>(Entry));
+            }
+            TSharedPtr<FJsonObject> Ambiguous = FMCPCommonUtils::CreateErrorResponse(
+                FString::Printf(TEXT("Graph name is ambiguous: %d graphs match '%s'"), Candidates.Num(), *GraphName),
+                EMCPErrorCode::AmbiguousTarget,
+                TEXT("Several graphs share this name (collapsed graphs in different parent graphs often do). Pass `graph_guid` from `candidates` (or from bp_list_graphs) instead of `graph_name`."));
+            Ambiguous->SetArrayField(TEXT("candidates"), CandidateArr);
+            return Ambiguous;
+        }
         return FMCPCommonUtils::CreateErrorResponse(
             FString::Printf(TEXT("Graph not found: %s"), *GraphName),
             EMCPErrorCode::NodeNotFound,
-            TEXT("`graph_name` did not match any UEdGraph on the Blueprint. Graph names match the UEdGraph's name (the event graph is typically `EventGraph`; function graphs are named for the function). Use `list_blueprint_graphs` to enumerate."));
+            TEXT("`graph_name` did not match any graph on the Blueprint at any depth (event graph, functions, macros, collapsed sub-graphs, state machines). Call bp_list_graphs for the exact names — and for graph_guid / parent_node_guid, which open a graph without relying on its name."));
     }
 
     TSharedPtr<FJsonObject> GraphData = MakeShared<FJsonObject>();
     GraphData->SetStringField(TEXT("graph_name"), TargetGraph->GetName());
+    GraphData->SetStringField(TEXT("graph_guid"), TargetGraph->GraphGuid.ToString());
     GraphData->SetStringField(TEXT("graph_type"), TargetGraph->GetClass()->GetName());
+    if (const UEdGraph* OuterGraph = Cast<UEdGraph>(TargetGraph->GetOuter()))
+    {
+        GraphData->SetStringField(TEXT("parent_graph"), OuterGraph->GetName());
+        GraphData->SetStringField(TEXT("parent_graph_guid"), OuterGraph->GraphGuid.ToString());
+    }
 
     GraphData->SetNumberField(TEXT("total_nodes"), TargetGraph->Nodes.Num());
 
@@ -2911,6 +3145,33 @@ TSharedPtr<FJsonObject> FMCPBlueprintCommands::HandleAnalyzeBlueprintGraph(const
             NodeObj->SetStringField(TEXT("name"), Node->GetName());
             NodeObj->SetStringField(TEXT("class"), Node->GetClass()->GetName());
             NodeObj->SetStringField(TEXT("title"), Node->GetNodeTitle(ENodeTitleType::FullTitle).ToString());
+
+            // A node that CONTAINS a graph (a collapsed/composite node, an anim
+            // state, a state machine) says so in every detail level, so a reader
+            // can descend: pass bound_graph_guid as graph_guid (or this node's
+            // node_guid as node_guid) to bp_inspect.
+            {
+                UEdGraph* Contained = nullptr;
+                if (const UK2Node_MacroInstance* MacroNode = Cast<UK2Node_MacroInstance>(Node))
+                {
+                    Contained = MacroNode->GetMacroGraph();
+                    if (Contained) NodeObj->SetStringField(TEXT("bound_graph_kind"), TEXT("macro"));
+                }
+                else
+                {
+                    for (UEdGraph* Sub : Node->GetSubGraphs())
+                    {
+                        if (Sub) { Contained = Sub; break; }
+                    }
+                    if (Contained) NodeObj->SetStringField(TEXT("bound_graph_kind"), TEXT("subgraph"));
+                }
+                if (Contained)
+                {
+                    NodeObj->SetStringField(TEXT("bound_graph"), Contained->GetName());
+                    NodeObj->SetStringField(TEXT("bound_graph_guid"), Contained->GraphGuid.ToString());
+                    NodeObj->SetNumberField(TEXT("bound_graph_node_count"), Contained->Nodes.Num());
+                }
+            }
 
             if (bIncludeNodeDetails)
             {
@@ -3359,7 +3620,48 @@ TSharedPtr<FJsonObject> FMCPBlueprintCommands::HandleGetBlueprintVariableDetails
         VarObj->SetStringField(TEXT("name"), Variable.VarName.ToString());
         VarObj->SetStringField(TEXT("type"), Variable.VarType.PinCategory.ToString());
         VarObj->SetStringField(TEXT("sub_category"), Variable.VarType.PinSubCategory.ToString());
-        VarObj->SetStringField(TEXT("default_value"), Variable.DefaultValue);
+
+        // Two different "defaults" exist and they can disagree:
+        //   - the DESCRIPTION default — the literal stored on the variable's
+        //     declaration (FBPVariableDescription::DefaultValue): what the variable
+        //     panel shows, empty for object refs and most structs;
+        //   - the EFFECTIVE default — the value on the compiled class's default
+        //     object, which is what an instance starts with and what
+        //     bp_set_default_value writes.
+        // `default_value` reports the effective one (reading back a value that was
+        // just set must return it); `description_default` keeps the literal.
+        VarObj->SetStringField(TEXT("description_default"), Variable.DefaultValue);
+        {
+            FString EffectiveDefault = Variable.DefaultValue;
+            FString DefaultSource = TEXT("description");
+            bool bDefaultsDiffer = false;
+
+            UClass* VarClass = Blueprint->GeneratedClass;
+            UObject* VarCDO = VarClass ? VarClass->GetDefaultObject(false) : nullptr;
+            FProperty* VarProp = VarClass ? VarClass->FindPropertyByName(Variable.VarName) : nullptr;
+            if (VarCDO && VarProp)
+            {
+                const void* CDOValuePtr = VarProp->ContainerPtrToValuePtr<void>(VarCDO);
+                EffectiveDefault.Reset();
+                VarProp->ExportTextItem_Direct(EffectiveDefault, CDOValuePtr, nullptr, nullptr, PPF_None);
+                DefaultSource = TEXT("cdo");
+                VarObj->SetStringField(TEXT("cpp_type"), VarProp->GetCPPType());
+
+                // Compare VALUES, not strings: an empty description default means
+                // "the type's default", and text forms differ ("1.0" vs "1.000000").
+                void* DescribedValue = VarProp->AllocateAndInitializeValue();
+                if (!Variable.DefaultValue.IsEmpty())
+                {
+                    VarProp->ImportText_Direct(*Variable.DefaultValue, DescribedValue, nullptr, PPF_None);
+                }
+                bDefaultsDiffer = !VarProp->Identical(DescribedValue, CDOValuePtr, PPF_None);
+                VarProp->DestroyAndFreeValue(DescribedValue);
+            }
+            VarObj->SetStringField(TEXT("default_value"), EffectiveDefault);
+            VarObj->SetStringField(TEXT("default_source"), DefaultSource);
+            VarObj->SetBoolField(TEXT("defaults_differ"), bDefaultsDiffer);
+        }
+
         VarObj->SetStringField(TEXT("friendly_name"), Variable.FriendlyName.IsEmpty() ? Variable.VarName.ToString() : Variable.FriendlyName);
         
         // Get tooltip from metadata (VarTooltip doesn't exist in UE 5.5)
@@ -3734,6 +4036,28 @@ TSharedPtr<FJsonObject> FMCPBlueprintCommands::HandleGetMeshBounds(const TShared
 
 // ── list_blueprint_graphs ──────────────────────────────────────────────
 
+/** Graphs already emitted by the bp_list_graphs call in progress (see MakeGraphEntry). */
+static TSet<const UEdGraph*>* GMCPListedGraphs = nullptr;
+
+/** The node in a nested graph's parent graph that owns it (a collapsed/composite
+ *  node, an anim state, …), or nullptr for a top-level graph. */
+static UEdGraphNode* FindOwningNode(const UEdGraph* Graph)
+{
+    const UEdGraph* Parent = Graph ? Cast<UEdGraph>(Graph->GetOuter()) : nullptr;
+    if (!Parent)
+    {
+        return nullptr;
+    }
+    for (UEdGraphNode* Node : Parent->Nodes)
+    {
+        if (Node && Node->GetSubGraphs().Contains(Graph))
+        {
+            return Node;
+        }
+    }
+    return nullptr;
+}
+
 static TSharedPtr<FJsonObject> MakeGraphEntry(
     UEdGraph* Graph,
     const FString& Category,
@@ -3742,11 +4066,25 @@ static TSharedPtr<FJsonObject> MakeGraphEntry(
     const FString& FromState = FString(),
     const FString& ToState = FString())
 {
+    // bp_list_graphs collects the graphs it has already listed here, so its final
+    // pass (every remaining nested graph — collapsed sub-graphs above all) lists
+    // each graph exactly once. Game-thread only; null outside that handler.
+    if (GMCPListedGraphs)
+    {
+        GMCPListedGraphs->Add(Graph);
+    }
+
     TSharedPtr<FJsonObject> Entry = MakeShared<FJsonObject>();
     Entry->SetStringField(TEXT("name"), Graph->GetName());
+    Entry->SetStringField(TEXT("graph_guid"), Graph->GraphGuid.ToString());
     Entry->SetStringField(TEXT("type"), Graph->GetClass()->GetName());
     Entry->SetStringField(TEXT("category"), Category);
     Entry->SetNumberField(TEXT("node_count"), Graph->Nodes.Num());
+    if (const UEdGraph* OuterGraph = Cast<UEdGraph>(Graph->GetOuter()))
+    {
+        Entry->SetStringField(TEXT("parent_graph"), OuterGraph->GetName());
+        Entry->SetStringField(TEXT("parent_graph_guid"), OuterGraph->GraphGuid.ToString());
+    }
     if (!ParentNode.IsEmpty())
     {
         Entry->SetStringField(TEXT("parent_node"), ParentNode);
@@ -3828,10 +4166,36 @@ TSharedPtr<FJsonObject> FMCPBlueprintCommands::HandleListBlueprintGraphs(const T
 
     TArray<TSharedPtr<FJsonValue>> Graphs;
 
+    // Track what the passes below emit so the final pass lists each remaining
+    // graph once (see MakeGraphEntry). Cleared on every exit from this scope.
+    TSet<const UEdGraph*> Listed;
+    TGuardValue<TSet<const UEdGraph*>*> ListedGuard(GMCPListedGraphs, &Listed);
+
     // Ubergraph pages (EventGraph, etc.)
     for (UEdGraph* G : Blueprint->UbergraphPages)
     {
         if (G) Graphs.Add(MakeShared<FJsonValueObject>(MakeGraphEntry(G, TEXT("ubergraph"))));
+    }
+
+    // Macro graphs (a macro library's macros, or macros local to this Blueprint)
+    for (UEdGraph* G : Blueprint->MacroGraphs)
+    {
+        if (G) Graphs.Add(MakeShared<FJsonValueObject>(MakeGraphEntry(G, TEXT("macro"))));
+    }
+
+    // Graphs implementing interface functions
+    for (const FBPInterfaceDescription& InterfaceDesc : Blueprint->ImplementedInterfaces)
+    {
+        for (UEdGraph* G : InterfaceDesc.Graphs)
+        {
+            if (!G) continue;
+            TSharedPtr<FJsonObject> Entry = MakeGraphEntry(G, TEXT("interface"));
+            if (InterfaceDesc.Interface)
+            {
+                Entry->SetStringField(TEXT("interface"), InterfaceDesc.Interface->GetName());
+            }
+            Graphs.Add(MakeShared<FJsonValueObject>(Entry));
+        }
     }
 
     // Function graphs (includes AnimGraph for AnimBPs)
@@ -3865,11 +4229,37 @@ TSharedPtr<FJsonObject> FMCPBlueprintCommands::HandleListBlueprintGraphs(const T
     EnumerateSubGraphs(Blueprint->UbergraphPages);
     EnumerateSubGraphs(Blueprint->FunctionGraphs);
 
+    // Every graph not listed yet is NESTED inside another graph — above all the
+    // bound graph of a collapsed (composite) node, at any depth. These live in
+    // their parent graph's SubGraphs and appear in none of the arrays above, which
+    // is why they used to be invisible here and unreachable by name.
+    {
+        TArray<UEdGraph*> AllGraphs;
+        FMCPCommonUtils::GetAllBlueprintGraphs(Blueprint, AllGraphs);
+        for (UEdGraph* G : AllGraphs)
+        {
+            if (Listed.Contains(G)) continue;
+
+            UEdGraphNode* Owner = FindOwningNode(G);
+            const bool bCollapsed = Owner && Owner->IsA<UK2Node_Composite>();
+            TSharedPtr<FJsonObject> Entry = MakeGraphEntry(G, bCollapsed ? TEXT("collapsed") : TEXT("subgraph"));
+            if (Owner)
+            {
+                Entry->SetStringField(TEXT("parent_node"), Owner->GetName());
+                Entry->SetStringField(TEXT("parent_node_guid"), Owner->NodeGuid.ToString());
+                Entry->SetStringField(TEXT("parent_node_title"),
+                    Owner->GetNodeTitle(ENodeTitleType::ListView).ToString());
+            }
+            Graphs.Add(MakeShared<FJsonValueObject>(Entry));
+        }
+    }
+
     TSharedPtr<FJsonObject> ResultObj = MakeShared<FJsonObject>();
     ResultObj->SetStringField(TEXT("blueprint_path"), BlueprintPath);
     ResultObj->SetStringField(TEXT("blueprint_name"), Blueprint->GetName());
     ResultObj->SetStringField(TEXT("parent_class"),
         Blueprint->ParentClass ? Blueprint->ParentClass->GetName() : TEXT("None"));
+    ResultObj->SetNumberField(TEXT("graph_count"), Graphs.Num());
     ResultObj->SetArrayField(TEXT("graphs"), Graphs);
     ResultObj->SetBoolField(TEXT("success"), true);
     return ResultObj;
@@ -5790,34 +6180,54 @@ TSharedPtr<FJsonObject> FMCPBlueprintCommands::HandleSetBlueprintDefaultValue(
     // node, then walks the dotted sub-path into structs/sub-objects).
     {
         int32 DotIdx = INDEX_NONE;
-        if (PropertyName.FindChar(TEXT('.'), DotIdx) && Blueprint->SimpleConstructionScript)
+        if (PropertyName.FindChar(TEXT('.'), DotIdx))
         {
             const FString HeadName = PropertyName.Left(DotIdx);
             const FString SubPath  = PropertyName.RightChop(DotIdx + 1);
-            for (USCS_Node* Node : Blueprint->SimpleConstructionScript->GetAllNodes())
+            // GAP-073: same resolution as bp_set_component_property — own SCS node,
+            // inherited Blueprint component (written through this Blueprint's override
+            // template), or native component on this Blueprint's class default object.
+            // A head that is a struct/object PROPERTY on the CDO (not a component)
+            // resolves to nothing here and falls through to the CDO path below.
+            const MCPBlueprintComponentTemplates::FResolved Resolved =
+                MCPBlueprintComponentTemplates::Resolve(Blueprint, HeadName);
+            if (Resolved.IsFound())
             {
-                if (Node && Node->ComponentTemplate &&
-                    Node->GetVariableName().ToString() == HeadName)
+                bool bCreatedOverride = false;
+                FString AcquireError;
+                UActorComponent* Template = MCPBlueprintComponentTemplates::AcquireEditableTemplate(Blueprint, Resolved, bCreatedOverride, AcquireError);
+                if (!Template)
                 {
-                    FString WriteError;
-                    if (!FMCPCommonUtils::SetObjectPropertyByPath(Node->ComponentTemplate, SubPath, JsonValue, WriteError))
-                    {
-                        return FMCPCommonUtils::CreateErrorResponse(
-                            FString::Printf(TEXT("Failed to set %s: %s"), *PropertyName, *WriteError),
-                            EMCPErrorCode::InvalidArgument,
-                            TEXT("Dotted component sub-path failed. Verify the component variable name (head) and the sub-property path. You can also use bp_set_component_property directly."));
-                    }
-                    FBlueprintEditorUtils::MarkBlueprintAsModified(Blueprint);
-                    Blueprint->MarkPackageDirty();
-                    UEditorAssetLibrary::SaveAsset(Blueprint->GetPathName(), /*bOnlyIfIsDirty=*/false);
-
-                    TSharedPtr<FJsonObject> CompResult = MakeShared<FJsonObject>();
-                    CompResult->SetBoolField(TEXT("success"), true);
-                    CompResult->SetStringField(TEXT("blueprint_path"), Blueprint->GetPathName());
-                    CompResult->SetStringField(TEXT("property"), PropertyName);
-                    CompResult->SetStringField(TEXT("component"), HeadName);
-                    return CompResult;
+                    return FMCPCommonUtils::CreateErrorResponse(
+                        FString::Printf(TEXT("Component '%s' cannot be edited on this Blueprint: %s"), *HeadName, *AcquireError),
+                        EMCPErrorCode::UnsupportedClass,
+                        TEXT("The component resolved but no editable template is available for this Blueprint. Compile the Blueprint (and its parent) and retry."));
                 }
+                Template->Modify();
+                FString WriteError;
+                if (!FMCPCommonUtils::SetObjectPropertyByPath(Template, SubPath, JsonValue, WriteError))
+                {
+                    if (bCreatedOverride)
+                    {
+                        MCPBlueprintComponentTemplates::DiscardCreatedOverride(Blueprint, Resolved);
+                    }
+                    return FMCPCommonUtils::CreateErrorResponse(
+                        FString::Printf(TEXT("Failed to set %s: %s"), *PropertyName, *WriteError),
+                        EMCPErrorCode::InvalidArgument,
+                        TEXT("Dotted component sub-path failed. Verify the component variable name (head) and the sub-property path. You can also use bp_set_component_property directly."));
+                }
+                FBlueprintEditorUtils::MarkBlueprintAsModified(Blueprint);
+                Blueprint->MarkPackageDirty();
+                UEditorAssetLibrary::SaveAsset(Blueprint->GetPathName(), /*bOnlyIfIsDirty=*/false);
+
+                TSharedPtr<FJsonObject> CompResult = MakeShared<FJsonObject>();
+                CompResult->SetBoolField(TEXT("success"), true);
+                CompResult->SetStringField(TEXT("blueprint_path"), Blueprint->GetPathName());
+                CompResult->SetStringField(TEXT("property"), PropertyName);
+                CompResult->SetStringField(TEXT("component"), HeadName);
+                CompResult->SetStringField(TEXT("origin"), MCPBlueprintComponentTemplates::OriginToString(Resolved.Origin));
+                CompResult->SetBoolField(TEXT("created_override"), bCreatedOverride);
+                return CompResult;
             }
         }
     }

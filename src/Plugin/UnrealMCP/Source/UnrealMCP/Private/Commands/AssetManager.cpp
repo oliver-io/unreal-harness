@@ -459,25 +459,148 @@ TSharedPtr<FJsonObject> FAssetManager::SaveAsset(const TSharedPtr<FJsonObject>& 
 	TArray<FString> SavedPaths;
 	TArray<TPair<FString, FString>> FailedPaths;  // (path, reason)
 
-	if (AssetPaths.Num() == 0)
+	bool bAllDirty = false;
+	Params->TryGetBoolField(TEXT("all_dirty"), bAllDirty);
+	bool bIncludeMaps = true;
+	Params->TryGetBoolField(TEXT("include_maps"), bIncludeMaps);
+	const bool bDryRun = FMCPCommonUtils::ParseDryRun(Params);
+
+	// "Save everything" is never inferred from a missing argument. An empty call
+	// used to fall through to SaveDirtyPackages, so a caller whose path argument was
+	// misspelled (and dropped) wrote every dirty package — unsaved levels included —
+	// to disk. It must now be asked for by name.
+	if (AssetPaths.Num() == 0 && !bAllDirty)
 	{
-		// Save all dirty packages
-		bool bSuccess = FEditorFileUtils::SaveDirtyPackages(
+		return FMCPCommonUtils::CreateErrorResponse(
+			TEXT("asset_save: no asset_paths given — nothing was saved"),
+			EMCPErrorCode::InvalidArgument,
+			TEXT("Pass `asset_paths` (an array of package paths to save). To save every dirty package pass `all_dirty: true` explicitly; add `dry_run: true` to list what that would write first."));
+	}
+	if (AssetPaths.Num() > 0 && bAllDirty)
+	{
+		return FMCPCommonUtils::CreateErrorResponse(
+			TEXT("asset_save: pass asset_paths OR all_dirty, not both — nothing was saved"),
+			EMCPErrorCode::InvalidArgument,
+			TEXT("`asset_paths` saves the named packages; `all_dirty: true` saves every dirty package. They are mutually exclusive."));
+	}
+
+	if (bAllDirty)
+	{
+		// The same two sets FEditorFileUtils::SaveDirtyPackages walks.
+		TArray<UPackage*> DirtyMaps;
+		TArray<UPackage*> DirtyContent;
+		if (bIncludeMaps)
+		{
+			FEditorFileUtils::GetDirtyWorldPackages(DirtyMaps);
+		}
+		FEditorFileUtils::GetDirtyContentPackages(DirtyContent);
+
+		auto DescribePackages = [](const TArray<UPackage*>& Packages, const TCHAR* Kind, TArray<TSharedPtr<FJsonValue>>& Out)
+		{
+			for (const UPackage* Package : Packages)
+			{
+				if (!Package) continue;
+				TSharedPtr<FJsonObject> Entry = MakeShared<FJsonObject>();
+				Entry->SetStringField(TEXT("package"), Package->GetName());
+				Entry->SetStringField(TEXT("kind"), Kind);
+				Entry->SetBoolField(TEXT("dirty"), Package->IsDirty());
+				// A package that has never been written (a new, untitled level) has no file yet.
+				Entry->SetBoolField(TEXT("on_disk"), FPackageName::DoesPackageExist(Package->GetName()));
+				Out.Add(MakeShared<FJsonValueObject>(Entry));
+			}
+		};
+
+		TArray<TSharedPtr<FJsonValue>> DirtyBefore;
+		DescribePackages(DirtyMaps, TEXT("map"), DirtyBefore);
+		DescribePackages(DirtyContent, TEXT("content"), DirtyBefore);
+
+		if (bDryRun)
+		{
+			TSharedPtr<FJsonObject> Diff = MakeShared<FJsonObject>();
+			Diff->SetArrayField(TEXT("would_save"), DirtyBefore);
+			TSharedPtr<FJsonObject> Wrapped = FMCPCommonUtils::CreateDryRunResponse(Diff);
+			Wrapped->SetBoolField(TEXT("all_dirty"), true);
+			Wrapped->SetBoolField(TEXT("include_maps"), bIncludeMaps);
+			Wrapped->SetNumberField(TEXT("dirty_count"), DirtyBefore.Num());
+			return Wrapped;
+		}
+
+		// Remember what was dirty so the result can say what was written and what was not.
+		TArray<TWeakObjectPtr<UPackage>> Tracked;
+		for (UPackage* Package : DirtyMaps)    { Tracked.Add(Package); }
+		for (UPackage* Package : DirtyContent) { Tracked.Add(Package); }
+
+		const bool bSuccess = FEditorFileUtils::SaveDirtyPackages(
 			/*bPromptUserToSave=*/ false,
-			/*bSaveMapPackages=*/ true,
+			/*bSaveMapPackages=*/ bIncludeMaps,
 			/*bSaveContentPackages=*/ true);
 
-		if (!bSuccess)
+		TArray<TSharedPtr<FJsonValue>> SavedArr;
+		TArray<TSharedPtr<FJsonValue>> StillDirtyArr;
+		for (const TWeakObjectPtr<UPackage>& Weak : Tracked)
 		{
-			return FMCPCommonUtils::CreateErrorResponse(
-				TEXT("SaveDirtyPackages reported failure — one or more dirty packages were not written to disk"),
-				EMCPErrorCode::Internal,
-				TEXT("`FEditorFileUtils::SaveDirtyPackages` returned false: at least one dirty package failed to serialize/save (read-only file, SCC checkout failure, or a serializer error). The edits remain in-memory only and will be lost on editor restart. Check the editor log for per-package save errors."));
+			const UPackage* Package = Weak.Get();
+			if (!Package) continue;
+			if (Package->IsDirty())
+			{
+				StillDirtyArr.Add(MakeShared<FJsonValueString>(Package->GetName()));
+			}
+			else
+			{
+				SavedArr.Add(MakeShared<FJsonValueString>(Package->GetName()));
+			}
 		}
 
 		TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
-		Data->SetBoolField(TEXT("saved_all_dirty"), bSuccess);
+		Data->SetBoolField(TEXT("saved_all_dirty"), bSuccess && StillDirtyArr.Num() == 0);
+		Data->SetBoolField(TEXT("include_maps"), bIncludeMaps);
+		Data->SetArrayField(TEXT("dirty_before"), DirtyBefore);
+		Data->SetArrayField(TEXT("saved"), SavedArr);
+		Data->SetArrayField(TEXT("still_dirty"), StillDirtyArr);
+
+		if (!bSuccess)
+		{
+			TSharedPtr<FJsonObject> Err = FMCPCommonUtils::CreateErrorResponse(
+				TEXT("SaveDirtyPackages reported failure — one or more dirty packages were not written to disk"),
+				EMCPErrorCode::Internal,
+				TEXT("`FEditorFileUtils::SaveDirtyPackages` returned false: at least one dirty package failed to serialize/save (read-only file, SCC checkout failure, or a serializer error). `still_dirty` lists the packages that remain unsaved; their edits are in-memory only and will be lost on editor restart. Check the editor log for per-package save errors."));
+			Err->SetArrayField(TEXT("dirty_before"), DirtyBefore);
+			Err->SetArrayField(TEXT("saved"), SavedArr);
+			Err->SetArrayField(TEXT("still_dirty"), StillDirtyArr);
+			return Err;
+		}
 		return CreateSuccessResponse(Data);
+	}
+
+	// dry_run with explicit paths: resolve each one, report what a save would
+	// write, and touch nothing on disk.
+	if (bDryRun)
+	{
+		TArray<TSharedPtr<FJsonValue>> WouldSave;
+		TArray<TSharedPtr<FJsonValue>> Unresolved;
+		for (const FString& AssetPath : AssetPaths)
+		{
+			UObject* AssetObj = AssetExists(AssetPath) ? ResolveAssetObjectUngated(AssetPath) : nullptr;
+			const UPackage* Package = AssetObj ? AssetObj->GetPackage() : nullptr;
+			if (!Package)
+			{
+				TSharedPtr<FJsonObject> Entry = MakeShared<FJsonObject>();
+				Entry->SetStringField(TEXT("path"), AssetPath);
+				Entry->SetStringField(TEXT("reason"), TEXT("asset not found or could not be resolved"));
+				Unresolved.Add(MakeShared<FJsonValueObject>(Entry));
+				continue;
+			}
+			TSharedPtr<FJsonObject> Entry = MakeShared<FJsonObject>();
+			Entry->SetStringField(TEXT("path"), AssetPath);
+			Entry->SetStringField(TEXT("package"), Package->GetName());
+			Entry->SetStringField(TEXT("kind"), Package->ContainsMap() ? TEXT("map") : TEXT("content"));
+			Entry->SetBoolField(TEXT("dirty"), Package->IsDirty());
+			WouldSave.Add(MakeShared<FJsonValueObject>(Entry));
+		}
+		TSharedPtr<FJsonObject> Diff = MakeShared<FJsonObject>();
+		Diff->SetArrayField(TEXT("would_save"), WouldSave);
+		Diff->SetArrayField(TEXT("would_fail"), Unresolved);
+		return FMCPCommonUtils::CreateDryRunResponse(Diff);
 	}
 
 	for (const FString& AssetPath : AssetPaths)
@@ -598,10 +721,48 @@ TSharedPtr<FJsonObject> FAssetManager::ListAssets(const TSharedPtr<FJsonObject>&
 	Filter.PackagePaths.Add(*DirectoryPath);
 	Filter.bRecursivePaths = bRecursive;
 
+	// Pagination per USAGE §1.6: cursor/limit, default 200, max 1000, stable
+	// sort by object path.
+	int32 Cursor = 0;
+	Params->TryGetNumberField(TEXT("cursor"), Cursor);
+	if (Cursor < 0)
+	{
+		return FMCPCommonUtils::CreateErrorResponse(
+			TEXT("'cursor' must be non-negative"),
+			EMCPErrorCode::OutOfRange,
+			TEXT("Pass the 'next_cursor' value from a previous response, or omit for the first page."));
+	}
+	int32 Limit = 200;
+	Params->TryGetNumberField(TEXT("limit"), Limit);
+	if (Limit <= 0 || Limit > 1000)
+	{
+		return FMCPCommonUtils::CreateErrorResponse(
+			TEXT("'limit' must be between 1 and 1000"),
+			EMCPErrorCode::OutOfRange,
+			TEXT("Default limit is 200. Page with cursor/next_cursor, and narrow with directory_path / class_filter."));
+	}
+
+	// Sub-objects are registry entries that live INSIDE another asset's package —
+	// e.g. the externally-packaged actors of a World Partition map, whose object
+	// path is "/Game/Map.Map:PersistentLevel.SomeActor". They are not assets a
+	// caller can open/read by path, and a single large map contributes thousands,
+	// so they are excluded unless asked for.
+	bool bIncludeSubobjects = false;
+	Params->TryGetBoolField(TEXT("include_subobjects"), bIncludeSubobjects);
+
 	TArray<FAssetData> AllAssets;
 	AssetRegistry.GetAssets(Filter, AllAssets);
 
-	TArray<TSharedPtr<FJsonValue>> AssetArray;
+	struct FListedAsset
+	{
+		FString Path;
+		FString ClassName;
+		FString Name;
+		bool bSubobject = false;
+	};
+	TArray<FListedAsset> Listed;
+	Listed.Reserve(AllAssets.Num());
+	int32 SubobjectsExcluded = 0;
 
 	for (const FAssetData& AssetData : AllAssets)
 	{
@@ -612,15 +773,63 @@ TSharedPtr<FJsonObject> FAssetManager::ListAssets(const TSharedPtr<FJsonObject>&
 			continue;
 		}
 
+		FString ObjectPath = AssetData.GetObjectPathString();
+		const bool bSubobject = ObjectPath.Contains(TEXT(":"));
+		if (bSubobject && !bIncludeSubobjects)
+		{
+			++SubobjectsExcluded;
+			continue;
+		}
+
+		FListedAsset Row;
+		Row.Path = MoveTemp(ObjectPath);
+		Row.ClassName = MoveTemp(ClassName);
+		Row.Name = AssetData.AssetName.ToString();
+		Row.bSubobject = bSubobject;
+		Listed.Add(MoveTemp(Row));
+	}
+
+	Listed.Sort([](const FListedAsset& A, const FListedAsset& B)
+	{
+		const int32 Insensitive = A.Path.Compare(B.Path, ESearchCase::IgnoreCase);
+		return Insensitive != 0 ? Insensitive < 0 : A.Path.Compare(B.Path, ESearchCase::CaseSensitive) < 0;
+	});
+
+	const int32 TotalMatched = Listed.Num();
+	const int32 PageStart = FMath::Min(Cursor, TotalMatched);
+	const int32 PageEnd = FMath::Min(PageStart + Limit, TotalMatched);
+
+	TArray<TSharedPtr<FJsonValue>> AssetArray;
+	AssetArray.Reserve(PageEnd - PageStart);
+	for (int32 Index = PageStart; Index < PageEnd; ++Index)
+	{
+		const FListedAsset& Row = Listed[Index];
 		TSharedPtr<FJsonObject> Entry = MakeShared<FJsonObject>();
-		Entry->SetStringField(TEXT("path"), AssetData.GetObjectPathString());
-		Entry->SetStringField(TEXT("class"), ClassName);
-		Entry->SetStringField(TEXT("name"), AssetData.AssetName.ToString());
+		Entry->SetStringField(TEXT("path"), Row.Path);
+		Entry->SetStringField(TEXT("class"), Row.ClassName);
+		Entry->SetStringField(TEXT("name"), Row.Name);
+		if (Row.bSubobject)
+		{
+			Entry->SetBoolField(TEXT("is_subobject"), true);
+		}
 		AssetArray.Add(MakeShared<FJsonValueObject>(Entry));
 	}
 
+	// `count` is the number of entries in THIS page (it always equalled
+	// assets.length); `total_matched` is the full filtered size.
 	TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
 	Data->SetNumberField(TEXT("count"), AssetArray.Num());
+	Data->SetNumberField(TEXT("total_matched"), TotalMatched);
+	Data->SetNumberField(TEXT("cursor"), Cursor);
+	Data->SetNumberField(TEXT("limit"), Limit);
+	if (PageEnd < TotalMatched)
+	{
+		Data->SetNumberField(TEXT("next_cursor"), PageEnd);
+	}
+	if (!bIncludeSubobjects)
+	{
+		Data->SetNumberField(TEXT("subobjects_excluded"), SubobjectsExcluded);
+	}
 	Data->SetArrayField(TEXT("assets"), AssetArray);
 
 	return CreateSuccessResponse(Data);
@@ -687,20 +896,63 @@ TSharedPtr<FJsonObject> FAssetManager::FixupRedirectors(const TSharedPtr<FJsonOb
 	// fixup operation rewires references in pointing assets and then deletes
 	// the redirector packages — both effects are captured by the deleted[]
 	// shape, since redirectors are the visible artifacts that disappear.
+	// A redirector normally sits alone in its own package (the stub left where a
+	// moved asset used to be) and is removed by deleting that package. One can also
+	// live INSIDE a real asset's package — e.g. `/Game/Foo/SK_Foo.SK_Foo1` next to
+	// the mesh `SK_Foo.SK_Foo`. That one cannot be removed by deleting a file: the
+	// package belongs to a live asset. Tell the two apart up front (registry only —
+	// nothing is loaded) so both the preview and the commit path report them.
+	bool bFixInPackage = true;
+	Params->TryGetBoolField(TEXT("fix_in_package"), bFixInPackage);
+
+	TSet<FName> PackagesWithOtherAssets;
+	{
+		TSet<FName> Checked;
+		for (const FAssetData& AssetData : RedirectorAssets)
+		{
+			if (Checked.Contains(AssetData.PackageName)) continue;
+			Checked.Add(AssetData.PackageName);
+
+			TArray<FAssetData> InPackage;
+			AssetRegistry.GetAssetsByPackageName(AssetData.PackageName, InPackage, /*bIncludeOnlyOnDiskAssets=*/ false);
+			for (const FAssetData& Other : InPackage)
+			{
+				if (Other.AssetClassPath != UObjectRedirector::StaticClass()->GetClassPathName())
+				{
+					PackagesWithOtherAssets.Add(AssetData.PackageName);
+					break;
+				}
+			}
+		}
+	}
+
 	if (FMCPCommonUtils::ParseDryRun(Params))
 	{
 		TArray<TSharedPtr<FJsonValue>> DeletedArr;
+		TArray<TSharedPtr<FJsonValue>> InPackageArr;
 		DeletedArr.Reserve(RedirectorAssets.Num());
 		for (const FAssetData& AssetData : RedirectorAssets)
 		{
 			TSharedPtr<FJsonObject> Entry = MakeShared<FJsonObject>();
 			Entry->SetStringField(TEXT("path"), AssetData.GetObjectPathString());
-			DeletedArr.Add(MakeShared<FJsonValueObject>(Entry));
+			if (PackagesWithOtherAssets.Contains(AssetData.PackageName))
+			{
+				Entry->SetStringField(TEXT("kind"), TEXT("in_package_redirector"));
+				Entry->SetStringField(TEXT("owning_package"), AssetData.PackageName.ToString());
+				Entry->SetBoolField(TEXT("would_resave"), bFixInPackage);
+				InPackageArr.Add(MakeShared<FJsonValueObject>(Entry));
+			}
+			else
+			{
+				DeletedArr.Add(MakeShared<FJsonValueObject>(Entry));
+			}
 		}
 		TSharedPtr<FJsonObject> Diff = MakeShared<FJsonObject>();
 		Diff->SetArrayField(TEXT("deleted"), DeletedArr);
+		Diff->SetArrayField(TEXT("in_package_redirectors"), InPackageArr);
 		TSharedPtr<FJsonObject> Wrapped = FMCPCommonUtils::CreateDryRunResponse(Diff);
 		Wrapped->SetNumberField(TEXT("redirectors_found"), RedirectorAssets.Num());
+		Wrapped->SetNumberField(TEXT("in_package_redirector_count"), InPackageArr.Num());
 		return Wrapped;
 	}
 
@@ -869,6 +1121,24 @@ TSharedPtr<FJsonObject> FAssetManager::FixupRedirectors(const TSharedPtr<FJsonOb
 	}
 
 	TArray<UObject*> ObjectsToDelete;
+	// What the delete below is expected to remove, tracked per KIND. The engine's
+	// DeleteObjects returns the number of OBJECTS it deleted, and a standalone
+	// redirector is deleted as two objects (the redirector and its package) — which
+	// is why `redirectors_deleted` used to read 2 per redirector.
+	TArray<TWeakObjectPtr<UObjectRedirector>> QueuedRedirectors;
+	TArray<FString> QueuedPackageNames;
+	TSet<UPackage*> QueuedPackages;
+	// Redirectors living inside a real asset's package: handled after the delete.
+	struct FInPackageRedirector
+	{
+		TWeakObjectPtr<UObjectRedirector> Redirector;
+		FString Path;
+		FString OwningPackage;
+		FString Destination;
+		bool bReferencersSaved = true;
+	};
+	TArray<FInPackageRedirector> InPackageRedirectors;
+
 	int32 RedirectorsKept = 0;
 	for (const FRedirectorEntry& E : Entries)
 	{
@@ -881,20 +1151,41 @@ TSharedPtr<FJsonObject> FAssetManager::FixupRedirectors(const TSharedPtr<FJsonOb
 				break;
 			}
 		}
+
+		UPackage* RedirectorPackage = E.Redirector->GetOutermost();
+
+		if (PackagesWithOtherAssets.Contains(E.PackageName))
+		{
+			FInPackageRedirector Info;
+			Info.Redirector = E.Redirector;
+			Info.Path = E.Redirector->GetPathName();
+			Info.OwningPackage = RedirectorPackage->GetName();
+			Info.Destination = E.Redirector->DestinationObject
+				? E.Redirector->DestinationObject->GetPathName() : FString();
+			Info.bReferencersSaved = bAllReferencersSaved;
+			InPackageRedirectors.Add(MoveTemp(Info));
+			continue;
+		}
+
 		if (!bAllReferencersSaved)
 		{
 			++RedirectorsKept;
 			continue;
 		}
+		if (QueuedPackages.Contains(RedirectorPackage))
+		{
+			continue; // every redirector in this package was queued with the first one
+		}
+		QueuedPackages.Add(RedirectorPackage);
 
-		UPackage* RedirectorPackage = E.Redirector->GetOutermost();
 		bool bContainsAtLeastOneOtherAsset = false;
-		ForEachObjectWithOuter(RedirectorPackage, [&ObjectsToDelete, &bContainsAtLeastOneOtherAsset](UObject* Obj)
+		ForEachObjectWithOuter(RedirectorPackage, [&ObjectsToDelete, &QueuedRedirectors, &bContainsAtLeastOneOtherAsset](UObject* Obj)
 		{
 			if (UObjectRedirector* RR = Cast<UObjectRedirector>(Obj))
 			{
 				RR->RemoveFromRoot();
 				ObjectsToDelete.Add(RR);
+				QueuedRedirectors.Add(RR);
 			}
 			else
 			{
@@ -905,15 +1196,98 @@ TSharedPtr<FJsonObject> FAssetManager::FixupRedirectors(const TSharedPtr<FJsonOb
 		{
 			RedirectorPackage->RemoveFromRoot();
 			ObjectsToDelete.Add(RedirectorPackage);
+			QueuedPackageNames.Add(RedirectorPackage->GetName());
 		}
 	}
 
 	// Release strong-pointer roots before delete so referencers can GC normally.
 	RootedObjects.Empty();
 
-	const int32 DeletedCount = (ObjectsToDelete.Num() > 0)
+	const int32 ObjectsDeleted = (ObjectsToDelete.Num() > 0)
 		? ObjectTools::DeleteObjects(ObjectsToDelete, /*bShowConfirmation=*/ false)
 		: 0;
+
+	// Count what is actually gone. A deleted object has either been collected or had
+	// its RF_Public flag cleared (ObjectTools::DeleteSingleObject); a deleted package
+	// no longer has a file.
+	int32 RedirectorsDeleted = 0;
+	for (const TWeakObjectPtr<UObjectRedirector>& Weak : QueuedRedirectors)
+	{
+		const UObjectRedirector* R = Weak.Get();
+		if (!R || !R->HasAnyFlags(RF_Public))
+		{
+			++RedirectorsDeleted;
+		}
+	}
+	int32 RedirectorPackagesDeleted = 0;
+	for (const FString& PackageName : QueuedPackageNames)
+	{
+		if (!FPackageName::DoesPackageExist(PackageName))
+		{
+			++RedirectorPackagesDeleted;
+		}
+	}
+	RedirectorsKept += QueuedRedirectors.Num() - RedirectorsDeleted;
+
+	// In-package redirectors. The engine's own way to drop a redirector object
+	// without deleting its package is ObjectTools::DeleteRedirector: notify the
+	// asset registry, strip RF_Public, move the object to the transient package and
+	// clear its destination. The owning package must then be RESAVED, or the
+	// redirector is simply back the next time that package loads — which is what
+	// made the old "delete" a silent no-op for these.
+	TArray<TSharedPtr<FJsonValue>> InPackageArr;
+	int32 InPackageRemoved = 0;
+	for (const FInPackageRedirector& Info : InPackageRedirectors)
+	{
+		TSharedPtr<FJsonObject> Entry = MakeShared<FJsonObject>();
+		Entry->SetStringField(TEXT("kind"), TEXT("in_package_redirector"));
+		Entry->SetStringField(TEXT("path"), Info.Path);
+		Entry->SetStringField(TEXT("owning_package"), Info.OwningPackage);
+		Entry->SetStringField(TEXT("destination"), Info.Destination);
+
+		bool bRemoved = false;
+		FString Reason;
+		UObjectRedirector* R = Info.Redirector.Get();
+		UPackage* Owning = R ? R->GetOutermost() : nullptr;
+		if (!bFixInPackage)
+		{
+			Reason = TEXT("fix_in_package is false — reported only");
+		}
+		else if (!Info.bReferencersSaved)
+		{
+			Reason = TEXT("a package that references it could not be rewritten and saved (or is C++ code); removing it would orphan that reference");
+		}
+		else if (!R || !Owning)
+		{
+			Reason = TEXT("the redirector object is no longer loaded");
+		}
+		else
+		{
+			R->RemoveFromRoot();
+			ObjectTools::DeleteRedirector(R);
+			Owning->MarkPackageDirty();
+
+			TArray<UPackage*> OwningToSave{Owning};
+			TArray<UPackage*> OwningFailed;
+			const FEditorFileUtils::EPromptReturnCode Code = FEditorFileUtils::PromptForCheckoutAndSave(
+				OwningToSave, /*bCheckDirty=*/ false, /*bPromptToSave=*/ false, &OwningFailed);
+			if (Code == FEditorFileUtils::PR_Success && OwningFailed.Num() == 0)
+			{
+				bRemoved = true;
+				++InPackageRemoved;
+			}
+			else
+			{
+				Reason = TEXT("the redirector was detached in memory but the owning package failed to save — it is still on disk; save that package (asset_save) to finish");
+			}
+		}
+		Entry->SetBoolField(TEXT("removed"), bRemoved);
+		if (!Reason.IsEmpty())
+		{
+			Entry->SetStringField(TEXT("reason"), Reason);
+		}
+		InPackageArr.Add(MakeShared<FJsonValueObject>(Entry));
+	}
 
 	// 8. Unload anything we temp-loaded for the rewrite. Errors here are
 	// non-fatal — the rewrite + save already committed.
@@ -926,8 +1300,16 @@ TSharedPtr<FJsonObject> FAssetManager::FixupRedirectors(const TSharedPtr<FJsonOb
 	TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
 	Data->SetNumberField(TEXT("redirectors_found"),         RedirectorAssets.Num());
 	Data->SetNumberField(TEXT("redirectors_processed"),     Redirectors.Num());
-	Data->SetNumberField(TEXT("redirectors_deleted"),       DeletedCount);
+	// One per redirector object actually removed (standalone + in-package).
+	Data->SetNumberField(TEXT("redirectors_deleted"),       RedirectorsDeleted + InPackageRemoved);
+	Data->SetNumberField(TEXT("redirector_packages_deleted"), RedirectorPackagesDeleted);
+	// The engine's raw count (redirector objects + their packages) — kept for
+	// transparency; it is what `redirectors_deleted` used to report.
+	Data->SetNumberField(TEXT("objects_deleted"),           ObjectsDeleted);
 	Data->SetNumberField(TEXT("redirectors_kept"),          RedirectorsKept);
+	Data->SetNumberField(TEXT("in_package_redirector_count"), InPackageRedirectors.Num());
+	Data->SetNumberField(TEXT("in_package_redirectors_removed"), InPackageRemoved);
+	Data->SetArrayField(TEXT("in_package_redirectors"),     InPackageArr);
 	Data->SetNumberField(TEXT("packages_rewritten"),        PackagesToSave.Num());
 	Data->SetNumberField(TEXT("packages_failed_to_save"),   FailedToSave.Num());
 	Data->SetNumberField(TEXT("compiled_in_referencers"),   CompiledInReferencers.Num());
