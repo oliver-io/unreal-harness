@@ -1,9 +1,10 @@
 # unreal-skills — portable Unreal Engine agent skills
 
-A Claude Code **plugin** bundling the portable skills from the
+A Claude Code **plugin** bundling every skill from the
 [unreal-harness](../../README.md): everything an agent needs to verify, author,
 analyze, and reason about an Unreal project, loadable into **any** repo — not just the
-harness itself.
+harness itself (the harness repo loads this same package; no skills live in its
+`.claude/` directory).
 
 ## Install (from any repo)
 
@@ -17,10 +18,11 @@ manifest declares `unrealMCP` at `http://127.0.0.1:8765/mcp`) — so any repo ge
 full Unreal tool surface, **provided the harness server is running on this machine**
 (`scripts/run-server` in the harness clone).
 
-## What's inside (18 skills)
+## What's inside (22 skills)
 
 | Category | Skills |
 |---|---|
+| Harness-operating | `onboard`, `bootstrap`, `automated-tester`, `refactor` |
 | Verification | `capture-pose`, `visual-critique`, `video-critique`, `see` |
 | Authoring | `icon`, `texture`, `gimp-import`, `key-indicator-helper`, `progress-video` |
 | Design & docs | `architect`, `docs` |
@@ -37,6 +39,7 @@ harness's MCP server (`pie_capture_from_pose`, `pie_record_*`, `video_analyze`,
 to your session. The harness is installed once per machine; this plugin makes its
 *skills* portable, not the engine bridge itself. See the harness README / `/onboard`.
 
-Skills that operate the harness repo itself (`onboard`, `bootstrap`, `automated-tester`,
-`refactor`) intentionally stay in the harness's `.claude/skills/` and are not part of
-this plugin.
+The harness-operating skills (`onboard`, `bootstrap`, `automated-tester`, `refactor`)
+ship in this plugin too; their SKILL.md files reference paths inside a harness clone
+(`scripts/`, `tests/`, `projects/`), so read them with that in mind when using them from
+another repo.

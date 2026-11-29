@@ -138,8 +138,8 @@ scripting around it. The scenario lives in the engine, typed and replayable.
   `TryGet*Field`; on bad input return `FMCPCommonUtils::CreateErrorResponse(msg,
   EMCPErrorCode::Code, hint)`; return a plain result object on success.
 - Wire the name into `FMCPBridge::ExecuteCommand`'s dispatch chain. If it mutates an
-  asset, follow `PreEditChange → mutate → PostEditChange → MarkPackageDirty` (server
-  auto-saves). Add to `IsBlockedFromDryRun`/`IsBlockedDuringPie` if applicable and
+  asset, follow `PreEditChange → mutate → PostEditChange → MarkPackageDirty → SaveAsset`
+  (the handler saves; nothing downstream does). Add to `IsBlockedFromDryRun`/`IsBlockedDuringPie` if applicable and
   mirror into `src/server/src/bridge/gates.ts`.
 - Surface it as a tool in `src/server/src/domains/<domain>.ts`, register in
   `src/register.ts`, run `bun run lint:names` + `bun run typecheck`.
@@ -176,7 +176,7 @@ cd src/server && bun test test/integration/myfeature.test.ts   # one file
 
 # Against a live editor (start one first, or let the pytest harness own it).
 # scripts/ and tests/ live at the REPO ROOT — run these from there, not src/server:
-scripts/launch-editor.ps1            # headless; or add -Gui for render/PIE-viewport tests
+scripts/launch-editor.ps1 -Headless  # headless; omit -Headless (GUI) for render/PIE-viewport tests
 scripts/run-server.ps1               # the Bun MCP server
 
 # The parity gate (repo root; builds + launches a real editor, runs the coverage oracle):

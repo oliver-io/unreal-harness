@@ -13,6 +13,13 @@ export interface Reader {
   pathParam: string;
   /** Extra static args merged into the call (e.g. include_* toggles). */
   args?: Record<string, unknown>;
+  /**
+   * Set for a read tool that pages its result (`cursor`/`limit` in,
+   * `next_cursor` out): the named array is accumulated across pages so the
+   * shaper still sees one complete document. Without it a large asset would be
+   * silently truncated to its first page.
+   */
+  paginate?: { arrayKey: string; limit: number };
 }
 
 export const READERS: Record<string, Reader> = {
@@ -21,7 +28,11 @@ export const READERS: Record<string, Reader> = {
   Material: { tool: "material_read", pathParam: "material_path" },
   MaterialInstanceConstant: { tool: "material_read_instance", pathParam: "instance_path" },
   NiagaraSystem: { tool: "niagara_system_read", pathParam: "system_path" },
-  DataTable: { tool: "asset_datatable_read", pathParam: "table_path" },
+  DataTable: {
+    tool: "asset_datatable_read",
+    pathParam: "table_path",
+    paginate: { arrayKey: "rows", limit: 500 },
+  },
 };
 
 /** Classes that derive from UDataAsset are read generically via reflection. */

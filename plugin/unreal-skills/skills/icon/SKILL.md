@@ -128,10 +128,35 @@ subject on white). Opt into a preset (or your own via `--styles-file`) when you 
 consistent house look.
 
 Other useful flags: `--size N` (square px, default 128), `--dims WxH` / `--trim-height N`
-(crop to content for non-square art), `--gen-size 1536x1024` (wide canvas), `--model`
-(override the image model). All of the above are also `run()` keyword args for programmatic use.
+(crop to content for non-square art), `--gen-size 1536x1024` (wide canvas), `--from-white`
+(input is an already-generated white-field image: matte + downscale only). All of the above
+are also `run()` keyword args for programmatic use.
 
-**Generate a SET** with a shell loop (each icon ≈ 3 API calls, ~30–60s — run in the
+**Image models — one per step.** No model id is baked into the pipeline; each step has a
+default that is overridable, because OpenAI retires image models on a schedule (the original
+single pin, `gpt-image-1`, was shut down 2026-10-23).
+
+| Step | Needs | Flag | Env | Default (2026-11-27) |
+|---|---|---|---|---|
+| generate (text → image, or reference-image edit) | `images/generations` + `images/edits` | `--model` | `ICONIFY_MODEL` | `gpt-image-2.6-sunburst` |
+| matte (background removal) | `images/edits` with `background=transparent` | `--matte-model` | `ICONIFY_MATTE_MODEL` | `gpt-image-2.6-sunburst` |
+
+Both ids are checked against the key's live model list before any paid call; a missing or
+rejected model exits with the list of image models that *are* available. Not every image
+model can matte: measured 2026-11-27, the `gpt-image-2.5-*` and `gpt-image-2.6-*` families
+accept transparent-background edits and `gpt-image-2` does not (HTTP 400). When a default is
+retired, pick a replacement from the printed list and update `DEFAULT_GEN_MODEL` /
+`DEFAULT_MATTE_MODEL` in `scripts/iconify.py`.
+
+**Check the matte, don't trust it.** The matte step is a model *redraw*, not a pixel cutout:
+scale and fine detail can drift from the white-field image, a faint low-alpha haze can remain
+around the subject, and the art can run to the canvas edge — measure the alpha bbox and view
+the result on both a checkerboard and a dark ground. The moderation filter can also refuse a
+harmless image at this step; the paid white-field image is then kept as
+`<out-dir>/_white_<stem>.png`, and `iconify.py <that file> --from-white --out <stem>` re-runs
+only the matte.
+
+**Generate a SET** with a shell loop (each icon = 2 API calls, ~30–90s — run in the
 background for big sets):
 ```bash
 for spec in "crossed swords:weapon" "a round shield:armor" "a healing flask:potion"; do
@@ -165,6 +190,9 @@ asset_textures_import(
   default BC for UI icons.
 - `sRGB:true` for color icons. For a `glyph-mono` silhouette you'll tint at runtime, sRGB
   still on; the tint is applied in the widget.
+- For HUD/widget art that looks blurry on first use (texture streaming), also pass
+  `settings.lod_group:"UI"` + `settings.mip_gen:"NoMipmaps"` — see the tool's own description
+  (`catalog_describe`) for the current settings fields.
 - `force_overwrite:true` is how you **swap art in place** — re-import a new PNG over an
   existing asset and every reference survives.
 
@@ -206,8 +234,22 @@ taking effect.
   rewrite the string literals by hand. Keep string-referenced icons at a stable path;
   folder only *unwired* icons freely.
 - **Two-process boundary.** Generation/review = host Python; import/wire/verify = editor MCP.
-- **Header change ⇒ full rebuild.** A new/changed `UPROPERTY` → the stop/build/relaunch gate
-  (`AskUserQuestion`). A `.cpp` body change → live-coding.
+- **Header change ⇒ full rebuild.** A new/changed `UPROPERTY` or member type → the
+  stop/build/relaunch gate (`AskUserQuestion`). A `.cpp` body change → live-coding.
+- **Live Coding doesn't re-run CDO constructors OR once-init registries.** A ctor-set default
+  (a soft-ptr icon field on a class default object), or a definition built once behind a static
+  "already initialized" guard, compiles fine via Live Coding but the **new value reaches the live
+  object only after an editor restart / full rebuild**. Code that rebuilds its definition on every
+  spawn picks the change up on the next PIE start. Never report such an icon as "rendering" off a
+  live-coded change without the restart.
+- **No runtime loose-PNG loads for shipping.** A source/staging folder of PNGs is not packaged.
+  If the project has a dev-only "load the PNG from disk" fallback, treat it as a convenience: an
+  icon is only resolved when it is a real imported asset under `/Game/…`.
+- **Know the consumer's resolution order.** If the display path tries several sources in turn
+  (e.g. dev disk PNG → imported flat texture → mesh-capture render), a leftover earlier source
+  **masks** the one you just fixed in-editor while a packaged build shows something else. Read
+  the resolver, keep the sources identical or delete the stale one, and remember any per-item
+  icon cache (often cleared only by restarting PIE).
 - **Don't overwrite in-use art on a blanket decision.** Existing art is default-preserve;
   confirm before swapping. Generated PNGs are git-recoverable if tracked.
 - **Review before import; confirm before deletes.** `asset_delete` an orphan only after
@@ -218,7 +260,7 @@ taking effect.
 ```
 icon/                       # ${CLAUDE_SKILL_DIR}
   SKILL.md
-  scripts/iconify.py        generate → bg-remove → downscale (OpenAI gpt-image-1; Pillow)
+  scripts/iconify.py        generate → bg-remove → downscale (OpenAI Images API, model per step; Pillow)
   scripts/contact_sheet.py  review gate: composite icons on a checkerboard with labels
   templates/IconWidget.h    drop-in C++ UMG icon widget (size/aspect/tint/insets)
   templates/IconWidget.cpp

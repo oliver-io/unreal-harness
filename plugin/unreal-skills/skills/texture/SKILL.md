@@ -185,7 +185,9 @@ exact parameter names first.
 // mesh_set_static_mesh_material(mesh_path=".../TestSphere", material_path=".../MI_<slug>", slot_index=0)
 // mesh_set_static_mesh_material(mesh_path=".../TestCube",   material_path=".../MI_<slug>", slot_index=0)
 ```
-Then `asset_save([])` (save all dirty). The content-browser thumbnails show the material on smooth and
+Then `asset_save(asset_paths=["/Game/Generated/<slug>/TestSphere", "/Game/Generated/<slug>/TestCube"])` —
+name the packages; an empty `asset_save` is refused, and `all_dirty: true` would also write whatever else
+happens to be dirty in the editor. The content-browser thumbnails show the material on smooth and
 edged geometry — that's the per-slug confirmation; no screenshot needed for sanity.
 
 ### 2e. Optional — viewport preview
@@ -224,8 +226,9 @@ mirror.)
 
 ### Normal-strength default 1.0
 The pathological failure: dense small features at high strength → near-90° normal tilts at edges →
-black cavities with bright Fresnel rims at glancing light. Fix is **always** lower strength / shallower
-height — never metallic patches. Add "felt" via height depth, not strength.
+black cavities with bright Fresnel rims at glancing light (it starts above roughly 1.5). Fix is
+**always** lower strength / shallower height — never metallic patches or basecolor tweaks. Add "felt"
+via height depth, not strength.
 
 ### AO multiplies indirect, not direct
 AO darkens indirect (skylight/environment) at cavities; it is **not** a darker-basecolor substitute.
@@ -273,6 +276,11 @@ SIZE_SCALE    = SIZE / 2048.0
 DENSITY_SCALE = SIZE_SCALE * SIZE_SCALE
 PIXEL_SCALE   = SIZE_SCALE
 EXTRA_OCTAVES = int(round(math.log2(SIZE_SCALE))) if SIZE_SCALE != 1.0 else 0
+
+# then derive every per-area / per-edge / per-octave parameter from its 2k baseline:
+PIT_COUNT  = max(1, int(round(PIT_COUNT_2K * DENSITY_SCALE)))
+PIT_SIGMA  = PIT_SIGMA_2K * PIXEL_SCALE
+fbm_base   = tileable_fbm(SIZE, base_freq=2.0, octaves=4 + EXTRA_OCTAVES, ...)
 ```
 
 ### Materials are records, not noise — multi-process composition
@@ -293,6 +301,21 @@ a weathered stone floor the processes that should be present:
 | Pit fields w/ rims | sparse, multi-scale | stamp + blur, 2 sigmas | corrosion/erosion pits, bright raised rim + dark core |
 | Pit-density modulation | 2–4 | low-freq fbm | clustered, not uniform Poisson |
 | Mechanical wear / polish streaks | sparse oriented | scratch stamps | foot-traffic polish, tool marks |
+
+A second worked decomposition — **rusted iron** (same method, different record):
+
+| Process | Scale (cycles/img) | Primitive | Adds |
+|---------|--------------------|-----------|------|
+| Iron crystal grain | sub-pixel ↔ 64+ | high-freq fbm | pixel-scale variation |
+| Primary oxidation pattern | 2–6 | low-freq fbm | broad rust-depth gradient |
+| Mineral phase | 4–16 | independent low-freq fbm | limonite/hematite/magnetite mix — the multi-tone look real rust has |
+| Patch coverage | 6–20 | Voronoi cell-fill | macro layout of thick-rust vs thin-rust regions |
+| Oxide flake cracking | 16–32 | Voronoi cell-edge | mid-scale structural skin |
+| Rust nodules | 30–80 | small-cell Voronoi | tactile lumpiness, raised in height |
+| Pit fields | sparse, multi-scale | pits-with-rim stamps × 3 (coarse / med / fine) | corrosion pits with bright oxide rims around dark cores |
+| Pit-density modulation | 2–4 | low-freq fbm | clustered rather than uniform Poisson scatter |
+| Mechanical wear | sparse oriented | scratch stamps | tool marks, abrasion |
+| Forge / roll marks | anisotropic | `sin(y · N + jitter(x))` | very subtle directional anisotropy |
 
 **Energy-spectrum mental model:** imagine FFT'ing your basecolor. Real photos roll off smoothly across
 all frequencies; poor synthetics have **gaps** — usually the **16–64 cycles/image** "fingertip-sized
@@ -315,13 +338,25 @@ crackle_coverage = tileable_fbm(SIZE, base_freq=2.5, octaves=2+EXTRA_OCTAVES, pe
 crackle          = crackle_raw * (0.10 + 0.90 * crackle_coverage)   # seed 99 ≠ 11
 ```
 If the coverage seed equals the structure seed they correlate → "every cell partially faded" instead
-of "clusters present, others absent." Same rule for scratches, nodules, pit clusters.
+of "clusters present, others absent." Same rule for scratches, nodules, pit clusters. When the thought is
+"the cracks are too obvious / the scratches are everywhere / the dots are uniform," the answer is almost
+always **add a coverage modulator**, not lower the per-pixel intensity.
 
 ### A high-frequency layer is not optional
 Even with the scaling above, *coarse Voronoi + one mid fbm + sparse pits* gives blurry 4k. There must
 be content at **all** scales including a near-pixel fine-grain fbm (finest wavelength ~4px regardless of
 resolution). Modulate basecolor (±5%), roughness (±0.04), and a small height contribution (±0.005) with
-it. **Shared-substrate principle:** every map (basecolor/height/normal/roughness/AO) reads from one set
+it:
+
+```python
+FINE_BASE_FREQ  = 64.0      # ~32-pixel wavelength at the 2k baseline
+FINE_OCTAVES_2K = 3         # at 2k: reaches a ~4-pixel wavelength
+FINE_OCTAVES    = max(1, FINE_OCTAVES_2K + EXTRA_OCTAVES)
+fine_grain = tileable_fbm(SIZE, base_freq=FINE_BASE_FREQ, octaves=FINE_OCTAVES,
+                          persistence=0.55, seed=...)
+```
+
+**Shared-substrate principle:** every map (basecolor/height/normal/roughness/AO) reads from one set
 of underlying noise fields, so a crack/dip/speck lands in the same pixels across all maps. Independent
 noise per map looks disconnected at runtime.
 

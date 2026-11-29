@@ -14,8 +14,8 @@ so the convention lives in committed code, never in ad-hoc per-export MCP calls.
 
 THIS FILE IS A TEMPLATE. The skill copies it into the consuming project (e.g.
 projects/<Game>/tools/gimp_export/) next to a small committed config; the copy may be
-extended with project-specific reserved groups (medievalCS added road-segment layers
-this way). The generic grammar:
+extended with project-specific reserved groups (e.g. a project adding road-segment
+layers this way). The generic grammar:
 
     <SCOPE>_<MID>_<STATE>[_<NONCE>]
 

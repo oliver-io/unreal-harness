@@ -67,10 +67,39 @@ export interface Handler {
   shape: (asset: Asset, doc: any) => { nodes: GNode[]; rels: GRel[] };
 }
 
-/** Default read = single tool call to the class's reader. */
-function singleRead(mcp: Mcp, asset: Asset, opts: { dataAssets?: boolean }): Promise<any> {
+/** Hard stop for a paged read, so a tool that never ends its cursor cannot loop forever. */
+const MAX_READ_PAGES = 10_000;
+
+/**
+ * Default read = the class's reader tool. One call for most assets; for a reader
+ * that declares `paginate`, every page is fetched (following `next_cursor`) and
+ * the paged array is stitched back into the first page's document.
+ */
+async function singleRead(mcp: Mcp, asset: Asset, opts: { dataAssets?: boolean }): Promise<any> {
   const r = readerFor(asset.class, opts)!;
-  return mcp.call(r.tool, { [r.pathParam]: asset.path, ...(r.args ?? {}) });
+  const base = { [r.pathParam]: asset.path, ...(r.args ?? {}) };
+  if (!r.paginate) return mcp.call(r.tool, base);
+
+  const { arrayKey, limit } = r.paginate;
+  let doc: any;
+  let cursor = 0;
+  for (let page = 0; page < MAX_READ_PAGES; page++) {
+    const res = await mcp.call(r.tool, { ...base, cursor, limit });
+    const items: unknown[] = Array.isArray(res?.[arrayKey]) ? res[arrayKey] : [];
+    if (doc === undefined) doc = { ...res, [arrayKey]: [...items] };
+    else doc[arrayKey].push(...items);
+    const next = res?.next_cursor;
+    if (typeof next !== "number" || next <= cursor) break;
+    cursor = next;
+  }
+  // The stitched document is complete — drop the per-page cursor fields.
+  if (doc) {
+    delete doc.next_cursor;
+    delete doc.cursor;
+    delete doc.limit;
+    delete doc.returned_count;
+  }
+  return doc;
 }
 
 // ── StateTree shaper ───────────────────────────────────────────────────────────

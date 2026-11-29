@@ -26,7 +26,7 @@ allowed-tools:
   - mcp__unrealMCP__editor_console_exec
   - mcp__unrealMCP__pie_send_mouse
   - mcp__unrealMCP__pie_send_keystrokes
-  # Kinematics — transform read / forward-probe / inverse-solve (editor world)
+  # Kinematics — transform read / forward-probe / inverse-solve (PIE world if running, else editor world)
   - mcp__unrealMCP__kinematics_read_transform
   - mcp__unrealMCP__kinematics_probe
   - mcp__unrealMCP__kinematics_solve
@@ -235,13 +235,18 @@ comment is authoring intent, not current truth. Verify live whenever you can.
 
 - **Editor-world tools** see actors *placed in the open level*, at their **editor** transforms
   (ref/preview pose for skeletal meshes): `actor_get_in_level`, `find_actors_by_name`,
-  `actor_query`, `actor_inspect`, `level_inspect`, and **all `kinematics_*` tools**.
+  `actor_query`, `actor_inspect`, `level_inspect`. **They never see PIE-spawned actors.**
 - **PIE-world tools** see the *running game* — `pie_get_state` (is PIE live?) and `pie_query`
-  (the live world; `query="pawn"` returns the possessed pawn's name + camera POV, `"actors"`
-  enumerates the live world). **Editor-world tools never see PIE-spawned actors**, and the
-  `kinematics_*` probes run in the **editor world**, not PIE. So to numerically probe a pose,
-  work on a **skeletal-mesh actor placed in the open editor level**; to inspect live in-game
-  positions, use `pie_query` + a temporary `UE_LOG`/`DrawDebug` (below).
+  (the live world; `query="pawn"` returns the possessed pawn's name + velocity + camera POV,
+  `query="actors"` with a `filter` substring enumerates the live world).
+- **The `kinematics_*` tools resolve the running PIE world if Play-In-Editor is active, else the
+  editor world**, and every response says which in `world_type` (`"pie"` / `"editor"`). So:
+  - **To probe the live player / a live animated pose:** start PIE, find the pawn's exact name
+    with `pie_query(query="pawn")` (do **not** use the editor-world actor tools for this — they
+    can't see it), and pass that name as `actor`.
+  - **With no PIE running:** target a **skeletal-mesh actor placed in the open editor level**
+    (the editor-world actor tools find it). Expect a ref/preview pose there.
+  - **Always check `world_type` matches where you think the actor is** before trusting a number.
 
 ### Read-only inspection
 
@@ -264,12 +269,15 @@ channel — don't invent them), add a temporary `DrawDebugLine` / `UE_LOG` of th
 that `.cpp` body, live-coding compile, run PIE, and read it back via `editor_read_logs` /
 `editor_screenshot`. Use `editor_console_exec` for any existing debug-draw toggle.
 
-### The `kinematics_*` tools (editor world)
+### The `kinematics_*` tools (PIE world if running, else editor world)
 
 Three first-class handlers that reuse the engine-side two-bone-IK math, so a verified rotation
-is exactly what shipped IK would reproduce. **Editor world only** (they report `world_type` and
-`pose_valid`; if `pose_valid` is false the mesh is at ref/preview pose — the geometric probe
-still works but won't reflect a live in-game aim pose).
+is exactly what shipped IK would reproduce. They resolve the **running PIE world when one is
+active, otherwise the editor world**, and report `world_type` and `pose_valid` in every
+response; if `pose_valid` is false the mesh is at ref/preview pose — the geometric probe still
+works but won't reflect a live in-game aim pose. None of them mutate assets. Parameter shapes
+live in the harness `docs/USAGE.md` (Kinematics section) / `catalog_describe` — the calls
+below show intent, not a frozen schema.
 
 | Tool | Job |
 |------|-----|
@@ -297,7 +305,7 @@ term is convention-free.
 | A mirrored / flipped asset | negate the axis | the asset's tip points the other way |
 
 **Worked example — aim the right hand straight up (world +Z)** on an editor-placed mannequin
-actor `SKM_Manny_0`:
+actor `SKM_Manny_0` (in PIE, substitute the pawn name from `pie_query(query="pawn")`):
 1. Read the chain + tip:
    `kinematics_read_transform(actor="SKM_Manny_0", queries=[{bone:"upperarm_r"},{bone:"lowerarm_r"},{bone:"hand_r"}])`
 2. Solve + verify:
@@ -316,7 +324,15 @@ angles are the truth**.
 
 **dryrun vs live.** Default `dryrun` — non-mutating, exact, repeatable; use it for all numeric
 verification. `mode:"live"` mutates the real mesh for the call then restores; its numbers equal
-dryrun (no anim eval runs mid-call), so prefer dryrun unless you specifically want the live seam.
+dryrun (no anim eval runs mid-call) and its candidate-pose screenshot is deferred (a synchronous
+game-thread call can't render a frame mid-call), so prefer dryrun unless you specifically want the
+live seam. `kinematics_solve` computes (and optionally verifies) only — it never mutates.
+
+**Comparing two points (e.g. "is the hand on the table?").** The probe-point selector is general
+(`component` + `socket`/`bone`, and an attached actor's name reaches e.g. a held object's
+sockets), but there is no single "distance between these two things" call: read both points'
+world transforms with `kinematics_read_transform` and compare, or probe the effector and compare
+its post-rotation world transform against the target world point.
 
 ### Mutation gate
 
@@ -338,9 +354,10 @@ inspection. Never reposition an actor to "test" without asking.
   the source that sets it), not a header comment. Comments are authoring intent and may be stale.
 - **Always name the frame and the plane.** "It's offset by (28,25,-15)" without "camera-local"
   and "render plane, cosmetic" is incomplete.
-- **Know which world you're in.** `kinematics_*` and the actor tools are **editor-world**;
-  `pie_query` is the **live PIE world**. Check `world_type` / `pie_get_state` before trusting a
-  position. A ref-pose probe (`pose_valid:false`) is geometric, not an in-game aim pose.
+- **Know which world you're in.** The actor tools are **editor-world**; `pie_query` is the
+  **live PIE world**; `kinematics_*` use **PIE if it is running, else the editor world**. Check
+  `world_type` / `pie_get_state` before trusting a position. A ref-pose probe
+  (`pose_valid:false`) is geometric, not an in-game aim pose.
 - **Procedural mesh = mind the winding (§1.6).** Building geometry in code? UE front faces are
   **clockwise-from-outside** — outward-normal CCW winding renders inside-out. Emit triangles
   reversed and set outward shading normals separately, then **look at the result from outside**
