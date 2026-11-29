@@ -25,7 +25,15 @@ const mcpStatus = bridgeTool({
     "command the game thread is running right now; abandoned:true means its caller was " +
     "already answered with a timeout and every other tool is refused with engine_busy " +
     "until it returns. python_in_flight is true while that command is editor Python " +
-    "(editor_python_run or a `py` console command). Both need plugin protocol 4.",
+    "(editor_python_run or a `py` console command). Both need plugin protocol 4. " +
+    "Plugin protocol 6+: unattended {enabled, source (env | command_line | tool | off), " +
+    "throttle {throttled — the editor is at its 3 fps background rate right now, " +
+    "harness_override_active, override_reason (unattended_mode | pie_started_by_harness), " +
+    "engine_would_throttle — what the engine would do without the harness, " +
+    "setting_throttle_cpu_when_not_foreground, app_foreground, app_has_focus, " +
+    "all_windows_minimized}, frame_rate {fps, avg_frame_ms, max_frame_ms, frames, " +
+    "window_seconds, pie_active, sampled_ms_ago} measured over the last 2 s} — sampled once " +
+    "per frame on the game thread, so it is the last frame's state (see editor_set_unattended).",
   input: z.object({}),
   annotations: { readOnlyHint: true, idempotentHint: true },
 });

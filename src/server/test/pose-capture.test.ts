@@ -35,10 +35,15 @@ import { PLUGIN_PROTOCOL } from "../src/domains/_shared.ts";
 const registry = buildRegistry();
 const COMMANDS = join(import.meta.dir, "../../Plugin/UnrealMCP/Source/UnrealMCP/Private/Commands");
 /**
- * The implementation's CODE — the handler file plus the rig file it is split into —
+ * The implementation's CODE — the handler file plus the files it is split into —
  * with whole-line comments dropped, so prose about the engine is not matched.
  */
-const POSE_CPP = ["MCPAutomationCommands_PoseCapture.cpp", "MCPPoseCapture_Rig.cpp"]
+const POSE_CPP = [
+  "MCPAutomationCommands_PoseCapture.cpp",
+  "MCPPoseCapture_Deferred.cpp",
+  "MCPPoseCapture_Rig.cpp",
+  "MCPPoseCapture_Offscreen.cpp",
+]
   .map((file) => readFileSync(join(COMMANDS, file), "utf8"))
   .join("\n")
   .split("\n")
@@ -159,7 +164,7 @@ describe("pie_capture_from_pose C++ handler (source contract)", () => {
     expect(grabAt).toBeGreaterThan(0);
     const guard = POSE_CPP.lastIndexOf("if (bVerified)", grabAt);
     expect(guard).toBeGreaterThan(0);
-    expect(grabAt - guard).toBeLessThan(500);
+    expect(grabAt - guard).toBeLessThan(900);
   });
 
   // GAP-100: with the PIE window MINIMIZED the engine kept writing its rendered-view
@@ -170,8 +175,11 @@ describe("pie_capture_from_pose C++ handler (source contract)", () => {
     expect(POSE_CPP).toMatch(
       /State\.bUsable = State\.bHasViewport && !State\.bMinimized &&\s*State\.Size\.X >= MinUsableViewportPixels && State\.Size\.Y >= MinUsableViewportPixels;/,
     );
+    // The WINDOW path counts a frame only while the viewport is usable; the offscreen
+    // path draws into a target of at least MinUsableViewportPixels by construction.
+    expect(POSE_CPP).toContain("bool bDrawUsable = Viewport.bUsable;");
     expect(POSE_CPP).toMatch(
-      /Pending->VerifiedFrames = \(bPoseMatches && Viewport\.bUsable\) \? Pending->VerifiedFrames \+ 1 : 0;/,
+      /Pending->VerifiedFrames = \(bPoseMatches && bDrawUsable\) \? Pending->VerifiedFrames \+ 1 : 0;/,
     );
     const INTERNAL_H = readFileSync(
       join(import.meta.dir, "..", "..", "Plugin", "UnrealMCP", "Source", "UnrealMCP", "Private", "Commands", "MCPPoseCapture_Internal.h"),

@@ -17,7 +17,8 @@ import {
   PLUGIN_PROTOCOL,
 } from "./_shared.ts";
 import { config } from "../config.ts";
-import { type Envelope, isRecord } from "../bridge/envelope.ts";
+import { type Envelope, envelopeError, isRecord } from "../bridge/envelope.ts";
+import { ErrorCode } from "../bridge/errors.ts";
 import {
   acquire,
   release,
@@ -260,7 +261,14 @@ const pieStart = defineTool({
     "Blueprints with compile errors do NOT open the engine's blocking 'Blueprint " +
     "Compilation Errors' dialog: PIE proceeds (the engine's unattended behaviour) and " +
     "the result lists them in blueprint_errors[] with a warning — pass " +
-    "fail_on_blueprint_errors:true to refuse the start instead (asset_compile_failed).",
+    "fail_on_blueprint_errors:true to refuse the start instead (asset_compile_failed). " +
+    "Plugin protocol 6+: a session started here runs UNTHROTTLED while the editor is in the " +
+    "background or minimized, and the result reports unattended and pie_window — " +
+    "'harness_non_activating' when unattended mode is on (editor_set_unattended): the PIE window " +
+    "is created shown without activation, unfocused, at the bottom of the z-order; " +
+    "'engine_default' (the engine's own window, which activates), " +
+    "'engine_default_multi_client' (unattended, but several PIE clients need the engine's " +
+    "windows) or 'level_viewport' (in_viewport).",
   input: z.object({
     map_path: z
       .string()
@@ -657,8 +665,13 @@ const pieGetState = defineTool({
     "the PIE session that is RUNNING was started by a pie_start that replaced the " +
     "editor's map — editor_map_before_pie_start (it is never reported once PIE has " +
     "stopped, and never carried over from an earlier session), so you can assert " +
-    "which map a pie_start without map_path would play. Read-only — does not affect " +
-    "the lease.",
+    "which map a pie_start without map_path would play. Plugin protocol 6+: unattended " +
+    "{enabled, source, throttle{throttled, harness_override_active, override_reason, " +
+    "engine_would_throttle, setting_throttle_cpu_when_not_foreground, app_foreground, " +
+    "app_has_focus, all_windows_minimized}, frame_rate{fps, avg_frame_ms, max_frame_ms, frames, " +
+    "window_seconds, pie_active, sampled_ms_ago}} and pie_window {exists, created_by_harness, " +
+    "minimized, cloaked (another virtual desktop), foreground, client_size{x,y}}. Read-only — " +
+    "does not affect the lease.",
   input: z.object({
     random_string: z
       .string()
@@ -856,7 +869,12 @@ const pieSendMouse = bridgeTool({
     "screen_x/screen_y, widget_under_point, over_pie_viewport, handled, viewport_button_down and, " +
     "for a release, release_forced_to_viewport (true when the game had seen the press but Slate " +
     "routed the release elsewhere, so it was delivered to the game viewport directly). The real OS " +
-    "cursor is not moved.",
+    "cursor is not moved, and (on Windows) no window is activated or brought forward. With the PIE window " +
+    "MINIMIZED a viewport/window-space event is refused (engine_busy, requires_visible_window:true, " +
+    "nothing sent; plugin protocol 6+): Slate hit-tests on-screen window geometry and skips a " +
+    "minimized window, so the click would land on the editor. The window need not be focused, in " +
+    "front, or on the current virtual desktop. Keys (pie_send_keystrokes) and input actions " +
+    "(pie_inject_input_action) work with the window minimized.",
   input: z.object({
     x: z.number().describe("X in coordinate_space units (default: PIE viewport pixels)."),
     y: z.number().describe("Y in coordinate_space units (default: PIE viewport pixels)."),
@@ -923,14 +941,26 @@ const pieCaptureFromPose = defineTool({
     "0.05 degree of fov, when fov is passed) before the viewport is grabbed. The result reports " +
     "requested_pose, rendered_pose {location, rotation, fov, horizontal_fov}, pose_error " +
     "{location_units, rotation_degrees, fov_degrees}, pose_verified, viewport_size {x,y}, " +
-    "image_size {x,y}, window_minimized, " +
+    "image_size {x,y}, window_minimized, window_cloaked, render_requested, render_path " +
+    "('window' | 'offscreen'), switched_to_offscreen, ui_layer_included, offscreen_size / " +
+    "offscreen_size_source / offscreen_draws (offscreen only), " +
     "view_target_before (the GAME's view target), view_target_restored_to, restored / parked. " +
-    "A frame only counts when the game viewport is USABLE: the PIE window not minimized and the " +
-    "viewport at least 64 x 64 pixels (a minimized window keeps reporting the pose as rendered, " +
-    "into a ~1-pixel viewport). " +
+    "RENDER PATHS (render): 'window' grabs the PIE window — scene, post-processing, HUD AND the " +
+    "Slate/UMG layer — and needs it un-minimized with a viewport of at least 64 x 64 (a minimized " +
+    "window keeps reporting the pose as rendered, into a ~1-pixel viewport, so its frames never " +
+    "count); 'offscreen' draws the game viewport client's frame (the same player view, " +
+    "post-processing and HUD canvas, but NO Slate/UMG layer: ui_layer_included:false) into a " +
+    "render target of width x height and needs no visible, focused or un-minimized window — the " +
+    "pose is verified against the records that offscreen draw itself made, after at least 8 " +
+    "offscreen draws; 'auto' (default) uses the window when it is usable and not cloaked (another " +
+    "virtual desktop), else offscreen, and switches to offscreen if the window is minimized " +
+    "mid-capture. Offscreen size: width/height, else the viewport's own size, else its last " +
+    "usable size this session, else the Play settings' new-window size, else 1280 x 720. " +
+    "require_ui:true refuses (engine_busy) instead of going offscreen. While an offscreen capture " +
+    "runs, the real PIE viewport stops rendering the world for those few frames. " +
     "If the pose was not rendered at a usable size (the game overrides the view after the camera " +
-    "cache, a locked FOV, the viewport is not drawing, the PIE window is minimized or tiny, the " +
-    "world is not ticking, PIE ended) the call FAILS with " +
+    "cache, a locked FOV, the viewport is not drawing, render:'window' with a minimized or tiny " +
+    "PIE window, the world is not ticking, PIE ended) the call FAILS with " +
     "engine_busy, writes no image, and the error result carries the same fields — it never returns " +
     "a picture of some other view or a degenerate image. A location/rotation that cannot be read is invalid_argument, " +
     "never the origin. restore:true (default) hands the view back to the game's own view target " +
@@ -980,9 +1010,68 @@ const pieCaptureFromPose = defineTool({
       .string()
       .optional()
       .describe("Output directory. Default: the project Screenshots folder."),
+    render: z
+      .enum(["auto", "window", "offscreen"])
+      .optional()
+      .describe(
+        "Render path. 'auto' (default): the PIE window when it is usable and not cloaked, else " +
+          "offscreen. 'window': only the PIE window (scene + HUD + Slate/UMG); fails when it is " +
+          "minimized. 'offscreen': render the viewport client's frame without any window (no " +
+          "Slate/UMG layer). Unattended passes (editor minimized / on another desktop) use 'auto'.",
+      ),
+    width: z
+      .number()
+      .int()
+      .min(64)
+      .max(8192)
+      .optional()
+      .describe(
+        "Offscreen image width in pixels (64-8192); pass with height. Selects the offscreen path " +
+          "under render:'auto'; refused with render:'window'.",
+      ),
+    height: z
+      .number()
+      .int()
+      .min(64)
+      .max(8192)
+      .optional()
+      .describe("Offscreen image height in pixels (64-8192); pass with width."),
+    require_ui: z
+      .boolean()
+      .optional()
+      .describe(
+        "true = the image must include the Slate/UMG layer: refuse (engine_busy, nothing captured) " +
+          "rather than render offscreen. Default false.",
+      ),
   }),
   annotations: { readOnlyHint: true },
   handler: async (a, ctx) => {
+    if ((a.width === undefined) !== (a.height === undefined)) {
+      return envelopeError("pie_capture_from_pose: width and height go together", {
+        code: ErrorCode.INVALID_ARGUMENT,
+        hint: "Pass both width and height (the offscreen image size), or neither. Nothing was sent to the editor.",
+      });
+    }
+    if (a.width !== undefined && a.render === "window") {
+      return envelopeError(
+        "pie_capture_from_pose: width/height size the OFFSCREEN render; render:'window' captures the window at its own size",
+        {
+          code: ErrorCode.INVALID_ARGUMENT,
+          hint: "Drop width/height, or use render:'offscreen' (or 'auto'). Nothing was sent to the editor.",
+        },
+      );
+    }
+    // A protocol-5 binary ignores these parameters: render:'offscreen' / width+height
+    // would silently become a window grab of another size, require_ui would be dropped.
+    // ('auto' needs no gate: an old binary refuses a minimized window, as before.)
+    if (a.render === "offscreen" || a.render === "window" || a.width !== undefined || a.require_ui !== undefined) {
+      const tooOldOffscreen = await pluginTooOld(
+        ctx.conn,
+        PLUGIN_PROTOCOL.unattended,
+        "pie_capture_from_pose render/width/height/require_ui",
+      );
+      if (tooOldOffscreen) return tooOldOffscreen;
+    }
     // A plugin binary below this level reads the pose with an array-only parser:
     // the {x,y,z} object sent here becomes (0,0,0) and the capture "succeeds" from
     // the world origin. Refuse rather than return that picture.
@@ -1005,6 +1094,10 @@ const pieCaptureFromPose = defineTool({
     if (a.aspect !== undefined) p.aspect = a.aspect;
     if (a.filename) p.filename = a.filename;
     if (a.directory) p.directory = a.directory;
+    if (a.render !== undefined) p.render = a.render;
+    if (a.width !== undefined) p.width = a.width;
+    if (a.height !== undefined) p.height = a.height;
+    if (a.require_ui !== undefined) p.require_ui = a.require_ui;
     return ctx.conn.sendCommand("pie_capture_from_pose", p);
   },
 });

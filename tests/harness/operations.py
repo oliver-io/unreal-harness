@@ -131,6 +131,7 @@ ALL_OPERATIONS = frozenset({
     "editor_perf_snapshot",
     "editor_python_run",
     "editor_screenshot",
+    "editor_set_unattended",
     "editor_viewport_get_camera",
     "editor_window_screenshot",
     "enum_create",
@@ -305,4 +306,4 @@ ALL_OPERATIONS = frozenset({
     "widget_tree_read",
 })
 
-assert len(ALL_OPERATIONS) == 290
+assert len(ALL_OPERATIONS) == 291

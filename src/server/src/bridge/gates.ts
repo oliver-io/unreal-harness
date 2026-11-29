@@ -143,7 +143,7 @@ export const DRY_RUN_UNSUPPORTED: ReadonlySet<string> = new Set([
   "bp_remove_function_output", "bp_rename_function", "bp_reparent",
   "bp_set_class_replication", "bp_set_default_value",
   "bp_set_event_replication", "bp_set_inner_node_property", "editor_console_exec",
-  "editor_python_run", "editor_modal_dismiss", "editor_content_browser_refresh", "eqs_create", "eqs_set_property",
+  "editor_python_run", "editor_modal_dismiss", "editor_set_unattended", "editor_content_browser_refresh", "eqs_create", "eqs_set_property",
   "gas_effect_apply", "level_set_gamemode_override", "material_apply_to_actor",
   "material_apply_to_blueprint", "material_compile", "material_create_instance",
   "material_reparent_instance", "material_set_property", "mesh_set_collision",

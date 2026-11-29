@@ -72,6 +72,12 @@ export const PLUGIN_PROTOCOL = {
    * lists the command as dry-run-unsupported and refuses it itself.
    */
   componentPropertyDryRun: 5,
+  /**
+   * Unattended mode: editor_set_unattended, mcp_status / pie_get_state `unattended`,
+   * the non-activating PIE window and the CPU-throttle opt-out; pie_capture_from_pose
+   * render / width / height / require_ui and the offscreen render path.
+   */
+  unattended: 6,
 } as const;
 
 /**

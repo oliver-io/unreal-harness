@@ -323,6 +323,38 @@ const editorModalDismiss = defineTool({
   },
 });
 
+// Unattended mode (USAGE §1.15): an editor verification pass that runs while the owner
+// keeps working — the editor minimized or on another virtual desktop. Session switch;
+// the env var UNREAL_MCP_UNATTENDED=1 / the -MCPUnattended switch set it at launch.
+const editorSetUnattended = defineTool({
+  name: "editor_set_unattended",
+  domain: "editor",
+  description:
+    "Turn UNATTENDED MODE on or off for this editor session (it can also be on from launch: " +
+    "environment variable UNREAL_MCP_UNATTENDED=1 or the editor switch -MCPUnattended). While on: " +
+    "(1) the editor never drops to its 3-frames-per-second background throttle — not when another " +
+    "application is in front, not when every editor window is minimized (a PIE session started by " +
+    "pie_start is unthrottled whether or not the mode is on); (2) pie_start creates the PIE window " +
+    "itself, shown WITHOUT activation, not focused, at the bottom of the z-order (single-client " +
+    "sessions; several PIE clients keep the engine's windows — pie_start reports pie_window); " +
+    "(3) harness code never brings a window to the front. Captures work with the PIE window " +
+    "minimized or on another virtual desktop through pie_capture_from_pose render:\"auto\" " +
+    "(offscreen, no Slate/UMG layer). Does not change any editor setting on disk. Returns " +
+    "{enabled, previous, changed, unattended{enabled, source, throttle{…}, frame_rate{…}}}; " +
+    "mcp_status and pie_get_state report the same unattended block. No dry_run (it changes " +
+    "only this session's behaviour). Needs plugin protocol 6.",
+  input: z.object({
+    enabled: z.boolean().describe("true = unattended mode on for this editor session; false = off."),
+  }),
+  command: "editor_set_unattended",
+  annotations: { idempotentHint: true },
+  handler: async (a, ctx) => {
+    const tooOld = await pluginTooOld(ctx.conn, PLUGIN_PROTOCOL.unattended, "editor_set_unattended");
+    if (tooOld) return tooOld;
+    return ctx.conn.sendCommand("editor_set_unattended", { enabled: a.enabled });
+  },
+});
+
 const editorBuildReflectionCaptures = bridgeTool({
   name: "editor_build_reflection_captures",
   domain: "editor",
@@ -718,6 +750,7 @@ export const editorTools: ToolDef[] = [
   editorConsoleExec,
   editorPythonRun,
   editorModalDismiss,
+  editorSetUnattended,
   editorBuildReflectionCaptures,
   editorLiveCodingCompile,
   editorBuildGameTarget,
