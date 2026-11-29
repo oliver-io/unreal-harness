@@ -61,40 +61,92 @@ if (-not (Test-Path $buildBat)) { Write-Host "error: Build.bat not found at $bui
 
 # GAP-058: UBT outputs the modules of an "external" plugin (one referenced via
 # AdditionalPluginDirectories, i.e. NOT under the project's own Plugins/ folder) into the PROJECT's
-# Binaries, but the editor loads that plugin from the plugin's OWN Binaries. So a full rebuild never
-# reaches a freshly-launched editor -- only live-coding (in-memory patch) does. After a good build we
-# sync each freshly-built plugin module DLL+PDB from the project Binaries into the plugin's Binaries
-# and stamp the plugin's .modules with the project's BuildId so the editor accepts them. This makes
-# `build-editor.ps1` + relaunch actually load the new code, matching the live-coding path.
+# Binaries and lists them in the project's UnrealEditor.modules. The editor loads a module from the
+# directory of whichever .modules manifest lists it (docs/DEBUGGING.md section 7):
+#   - NO manifest in the plugin's Binaries (the normal by-reference state), or one whose BuildId
+#     differs from the project's -> the PROJECT's copy loads: the one UBT just wrote. Nothing to sync.
+#   - a manifest in the plugin's Binaries with the SAME BuildId -> the PLUGIN-dir copy loads, and it
+#     is stale unless synced. That is the only state in which a good rebuild "has no effect".
+# The sync below exists for that last case: after a good build it brings each plugin module DLL+PDB
+# in the plugin's Binaries in step with the project's and re-stamps a plugin-owned manifest's
+# BuildId, so the plugin-dir copy can never be the stale one that gets loaded.
+#
+# Which DLLs belong to a plugin: its own UnrealEditor.modules when it has one, otherwise the module
+# names declared in its .uplugin (the normal case -- an external plugin's Binaries dir carries only
+# the .dll/.pdb, and the PROJECT's UnrealEditor.modules governs the load). The project's
+# UnrealEditor.modules is NEVER copied into the plugin dir (a duplicate manifest makes the editor
+# refuse the module); a plugin-owned manifest, if one exists, only gets its BuildId re-stamped.
+# Files already identical to the project's copy are left untouched, so building a non-editor target
+# while the editor is open (plugin DLL locked, but unchanged) stays quiet.
+function Test-SameFileContent([string]$A, [string]$B) {
+    if (-not (Test-Path $A) -or -not (Test-Path $B)) { return $false }
+    if ((Get-Item $A).Length -ne (Get-Item $B).Length) { return $false }
+    return ((Get-FileHash $A -Algorithm SHA256).Hash -eq (Get-FileHash $B -Algorithm SHA256).Hash)
+}
+
 function Sync-ExternalPluginBinaries([string]$Uproject) {
     try {
         $projBin = Join-Path (Split-Path $Uproject -Parent) "Binaries\Win64"
         $projModules = Join-Path $projBin "UnrealEditor.modules"
         $pluginRoot = Join-Path $PSScriptRoot "..\src\Plugin"
-        if (-not (Test-Path $projModules) -or -not (Test-Path $pluginRoot)) { return }
-        $projBuildId = ([regex]::Match((Get-Content $projModules -Raw), '"BuildId"\s*:\s*"([^"]+)"')).Groups[1].Value
+        if (-not (Test-Path $projBin) -or -not (Test-Path $pluginRoot)) { return }
+        $projBuildId = ""
+        if (Test-Path $projModules) {
+            $projBuildId = ([regex]::Match((Get-Content $projModules -Raw), '"BuildId"\s*:\s*"([^"]+)"')).Groups[1].Value
+        }
         foreach ($pdir in (Get-ChildItem -Path $pluginRoot -Directory)) {
             $pBin = Join-Path $pdir.FullName "Binaries\Win64"
             $pModules = Join-Path $pBin "UnrealEditor.modules"
-            if (-not (Test-Path $pModules)) { continue }   # plugin has never been built standalone -> nothing to sync
-            $synced = @()
-            foreach ($mp in [regex]::Matches((Get-Content $pModules -Raw), '"[^"]+"\s*:\s*"([^"]+\.dll)"')) {
-                $dll = $mp.Groups[1].Value
+            $hasManifest = Test-Path $pModules
+
+            $dlls = @()
+            if ($hasManifest) {
+                foreach ($mp in [regex]::Matches((Get-Content $pModules -Raw), '"[^"]+"\s*:\s*"([^"]+\.dll)"')) {
+                    $dlls += $mp.Groups[1].Value
+                }
+            } else {
+                foreach ($up in @(Get-ChildItem -Path $pdir.FullName -Filter *.uplugin -File)) {
+                    $desc = Get-Content $up.FullName -Raw | ConvertFrom-Json
+                    foreach ($m in @($desc.Modules)) {
+                        if (-not $m.Name) { continue }
+                        # UnrealEditor-<Module>.dll (Development) or UnrealEditor-<Module>-Win64-<Config>.dll
+                        $rx = '^UnrealEditor-' + [regex]::Escape($m.Name) + '(-Win64-[A-Za-z]+)?\.dll$'
+                        foreach ($f in @(Get-ChildItem -Path $projBin -Filter "UnrealEditor-$($m.Name)*.dll" -File)) {
+                            if ($f.Name -match $rx) { $dlls += $f.Name }
+                        }
+                    }
+                }
+            }
+
+            $matched = @()
+            $copied = @()
+            foreach ($dll in $dlls) {
                 $src = Join-Path $projBin $dll
                 if (-not (Test-Path $src)) { continue }    # UBT didn't put this module in the project Binaries -> leave plugin copy
-                Copy-Item $src (Join-Path $pBin $dll) -Force
-                $pdb = [IO.Path]::ChangeExtension($dll, ".pdb")
-                if (Test-Path (Join-Path $projBin $pdb)) { Copy-Item (Join-Path $projBin $pdb) (Join-Path $pBin $pdb) -Force }
-                $synced += $dll
+                $matched += $dll
+                foreach ($name in @($dll, [IO.Path]::ChangeExtension($dll, ".pdb"))) {
+                    $from = Join-Path $projBin $name
+                    $to = Join-Path $pBin $name
+                    if (-not (Test-Path $from)) { continue }
+                    if (Test-SameFileContent $from $to) { continue }
+                    New-Item -ItemType Directory -Force -Path $pBin | Out-Null
+                    Copy-Item $from $to -Force
+                    $copied += $name
+                }
             }
-            if ($synced.Count -gt 0 -and $projBuildId) {
+            if ($hasManifest -and $matched.Count -gt 0 -and $projBuildId) {
                 (Get-Content $pModules -Raw) -replace '("BuildId"\s*:\s*")[^"]+(")', ('${1}' + $projBuildId + '${2}') |
                     Set-Content $pModules -NoNewline -Encoding utf8
-                Write-Host "    plugin-sync ($($pdir.Name)): $($synced -join ', ')  [BuildId $projBuildId]"
+            }
+            if ($copied.Count -gt 0) {
+                Write-Host "    plugin-sync ($($pdir.Name)): $($copied -join ', ')  [BuildId $projBuildId]"
+            } elseif ($matched.Count -gt 0) {
+                Write-Host "    plugin-sync ($($pdir.Name)): already up to date"
             }
         }
     } catch {
         Write-Host "    plugin-sync WARNING: $($_.Exception.Message)"  # never fail the build over a sync hiccup
+        Write-Host "    plugin-sync WARNING: the editor may load a STALE plugin DLL -- close the editor and re-run the build (docs/DEBUGGING.md section 7)."
     }
 }
 

@@ -21,5 +21,10 @@ if [[ -z "${UNREAL_ENGINE_ROOT:-}" ]]; then
   esac
 fi
 
+# Forward pytest args without MSYS rewriting /Game/... style values (existing
+# filesystem paths are still converted) — see scripts/_msys-args.sh.
+source "${HERE}/../scripts/_msys-args.sh"
+msys_native_args "$@"
+
 cd "${HERE}"
-exec uv run --with pytest --with "mcp[cli]>=1.10.0" python -m pytest "$@"
+exec uv run --with pytest --with "mcp[cli]>=1.10.0" python -m pytest ${NATIVE_ARGS[@]+"${NATIVE_ARGS[@]}"}

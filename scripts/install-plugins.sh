@@ -13,4 +13,7 @@ PS1="${DIR}/install-plugins.ps1"
 if command -v pwsh >/dev/null 2>&1; then PSH=pwsh; else PSH=powershell.exe; fi
 if command -v cygpath >/dev/null 2>&1; then PS1="$(cygpath -w "$PS1")"; fi
 
-exec "$PSH" -NoProfile -ExecutionPolicy Bypass -File "$PS1" "$@"
+source "${DIR}/_msys-args.sh"
+msys_native_args "$@"
+
+exec "$PSH" -NoProfile -ExecutionPolicy Bypass -File "$PS1" ${NATIVE_ARGS[@]+"${NATIVE_ARGS[@]}"}

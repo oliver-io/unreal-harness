@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Boot the MCP server (Bun). Streamable-http on 127.0.0.1:8765.
+# Boot the MCP server (Bun) in the FOREGROUND. Streamable-http on 127.0.0.1:8765.
+# To start it detached (daemon, output to a log file, returns when listening) use
+# scripts/start-server.sh — do not background this script with `nohup … &` on
+# Windows; the reason is in start-server.sh.
 #
 # Requires Bun (https://bun.sh) on PATH; `bun install` runs automatically on
 # first launch if dependencies are missing.
@@ -39,4 +42,8 @@ fi
 
 cd "${REPO_ROOT}"
 [ -d node_modules ] || bun install
-exec bun run mcp "$@"
+
+# Forward args without MSYS rewriting /Game/... style values — see _msys-args.sh.
+source "${REPO_ROOT}/scripts/_msys-args.sh"
+msys_native_args "$@"
+exec bun run mcp ${NATIVE_ARGS[@]+"${NATIVE_ARGS[@]}"}

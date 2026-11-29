@@ -12,6 +12,9 @@
 #   scripts/launch-editor.ps1
 #   scripts/launch-editor.ps1 -Headless
 #   scripts/launch-editor.ps1 -Project C:\path\to\MyGame
+#   scripts/launch-editor.ps1 -LogFile MyGame.log     # keep UE's default log name
+#   scripts/launch-editor.ps1 -Focus                  # foreground the editor window when it appears
+#   scripts/launch-editor.ps1 -ExtraArgs '-MySwitch -MyKey="a b"'   # extra engine command-line arguments
 #
 # Env:
 #   UNREAL_ENGINE_ROOT   engine root (dir containing Engine/)            [required]
@@ -19,7 +22,21 @@
 
 param(
     [string]$Project = $env:UNREAL_PROJECT_ROOT,
-    [switch]$Headless
+    [switch]$Headless,
+    # Editor log (-AbsLog). A bare filename lands in <project>\Saved\Logs\; a rooted
+    # path is used as-is. Default: editor-gui.log (GUI) / editor-headless.log (-Headless).
+    [string]$LogFile,
+    # GUI only: block (up to 5 min) until the editor's main window exists, then bring
+    # it to the foreground. Off by default so unattended/fleet launches never steal focus.
+    [switch]$Focus,
+    # Extra engine command-line arguments, as ONE string appended verbatim to the editor's
+    # command line (after the launcher's own flags). It is a raw command-line fragment:
+    # separate arguments with spaces and quote a value that contains spaces the way the
+    # engine expects it, e.g. -ExtraArgs '-MySwitch -MyKey="a b"'. One string (not an
+    # array) on purpose: under `powershell -File` a second dash-prefixed token would be
+    # bound as a launcher parameter (-log would prefix-match -LogFile). From bash, prefer
+    # launch-editor.sh's `-- <arg>...` form, which builds this string for you.
+    [string]$ExtraArgs
 )
 
 $ErrorActionPreference = "Stop"
@@ -52,20 +69,48 @@ $common = @("-AutoDeclinePackageRecovery")
 if ($Headless) {
     $exe = Join-Path $binDir "UnrealEditor-Cmd.exe"
     $launchArgs = @($uproject, "-nullrhi", "-nosound", "-unattended", "-nopause", "-nosplash") + $common
-    $logFile = Join-Path $logDir "editor-headless.log"
+    $logPath = Join-Path $logDir "editor-headless.log"
 } else {
     $exe = Join-Path $binDir "UnrealEditor.exe"
     $launchArgs = @($uproject) + $common
-    $logFile = Join-Path $logDir "editor-gui.log"
+    $logPath = Join-Path $logDir "editor-gui.log"
+}
+if ($LogFile) {
+    if ([IO.Path]::IsPathRooted($LogFile)) { $logPath = $LogFile }
+    else { $logPath = Join-Path $logDir $LogFile }
 }
 if (-not (Test-Path $exe)) {
     Write-Host "error: editor binary not found: $exe (build the engine/editor target first - scripts/build-editor.ps1)"; exit 1
 }
 
-$launchArgs += @("-stdout", "-FullStdOutLogOutput", "-AbsLog=$logFile")
+$launchArgs += @("-stdout", "-FullStdOutLogOutput", "-AbsLog=$logPath")
+# Start-Process joins -ArgumentList with single spaces and adds no quoting, so the
+# -ExtraArgs fragment reaches the engine exactly as written.
+$extra = "$ExtraArgs".Trim()
+if ($extra) { $launchArgs += $extra }
 
 Write-Host "=== Launching $(Split-Path $exe -Leaf) ==="
 Write-Host "    project: $uproject"
+if ($extra) { Write-Host "    extra args: $extra" }
 $proc = Start-Process -FilePath $exe -ArgumentList $launchArgs -PassThru
-Write-Host "    pid $($proc.Id); log: $logFile"
+Write-Host "    pid $($proc.Id); log: $logPath"
 Write-Host "    The MCP bridge accepts commands once the editor finishes booting (poll mcp_status)."
+
+if ($Focus -and -not $Headless) {
+    if (-not ("UnrealHarness.Win32Focus" -as [type])) {
+        Add-Type -Namespace UnrealHarness -Name Win32Focus -MemberDefinition @'
+[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n);
+'@
+    }
+    Write-Host "    waiting for the editor window to focus it (-Focus)..."
+    $deadline = (Get-Date).AddMinutes(5)
+    while (-not $proc.HasExited -and $proc.MainWindowHandle -eq [IntPtr]::Zero -and (Get-Date) -lt $deadline) {
+        Start-Sleep -Milliseconds 500
+        $proc.Refresh()
+    }
+    if (-not $proc.HasExited -and $proc.MainWindowHandle -ne [IntPtr]::Zero) {
+        [void][UnrealHarness.Win32Focus]::ShowWindow($proc.MainWindowHandle, 5)
+        [void][UnrealHarness.Win32Focus]::SetForegroundWindow($proc.MainWindowHandle)
+    }
+}
