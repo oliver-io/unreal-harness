@@ -33,6 +33,12 @@ export interface TestClient {
    *  status:"error" envelope). Alias: `command`. */
   call(name: string, args?: Record<string, unknown>): Promise<Envelope>;
   command(name: string, args?: Record<string, unknown>): Promise<Envelope>;
+  /** Call a tool and return the raw MCP CallToolResult (content blocks + the
+   *  protocol-level `isError` flag), unparsed. */
+  callRaw(
+    name: string,
+    args?: Record<string, unknown>,
+  ): Promise<{ content: { type: string; text?: string }[]; isError: boolean }>;
   /** Call a tool and require success; returns the inner `result` object.
    *  Throws {@link CommandError} on a status:"error" / success:false envelope.
    *  Mirrors the pytest `mcp.expect(...)`. */
@@ -76,6 +82,13 @@ export async function startTestClient(
   return {
     call,
     command: call,
+    async callRaw(name, args = {}) {
+      const res = await client.callTool({ name, arguments: args });
+      return {
+        content: (res.content ?? []) as { type: string; text?: string }[],
+        isError: res.isError === true,
+      };
+    },
     async expect(name, args = {}) {
       return expectResult(name, await call(name, args));
     },

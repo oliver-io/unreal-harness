@@ -66,8 +66,22 @@ describe("MCP protocol surface", () => {
   test("schema validation rejects bad args at the protocol layer", async () => {
     const c = await startTestClient("full");
     try {
-      // actor_spawn requires class_path:string; omitting it must error.
-      await expect(c.call("actor_spawn", {})).rejects.toBeDefined();
+      // actor_spawn requires class_path:string; omitting it must be refused before
+      // anything reaches the editor. The contract (USAGE §1.9) is a structured
+      // invalid_params envelope in the text block PLUS the protocol isError flag.
+      // (Before strict params the SDK answered with plain text "MCP error -32602
+      // …"; this test only "rejected" then because that text is not JSON.)
+      const raw = await c.callRaw("actor_spawn", {});
+      expect(raw.isError).toBe(true);
+      const env = JSON.parse(raw.content.find((b) => b.type === "text")?.text ?? "{}") as {
+        status: string;
+        error_code: string;
+        result: { tool: string; issues: string[] };
+      };
+      expect(env.status).toBe("error");
+      expect(env.error_code).toBe("invalid_params");
+      expect(env.result.tool).toBe("actor_spawn");
+      expect(env.result.issues.some((i) => i.includes("class_path"))).toBe(true);
     } finally {
       await c.close();
     }
