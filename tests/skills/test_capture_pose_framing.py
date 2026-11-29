@@ -1,6 +1,6 @@
 """Skill-test loop TASK-11 — /capture-pose framing differential (perceptual).
 
-Validates the core claim behind `.claude/skills/capture-pose/SKILL.md`: that a
+Validates the core claim behind `plugin/unreal-skills/skills/capture-pose/SKILL.md`: that a
 requested camera pose actually governs the captured pixels. The design is a
 FRAMING DIFFERENTIAL — the anti-rubber-stamp pattern for capture claims:
 

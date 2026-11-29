@@ -1,6 +1,6 @@
 """Skill-test loop TASK-2 — /networking: bp_set_class_replication parity.
 
-The /networking skill (`.claude/skills/networking/SKILL.md`) tells small
+The /networking skill (`plugin/unreal-skills/skills/networking/SKILL.md`) tells small
 sessions to "set `bAlwaysRelevant` on must-see actors" and generally advises
 in terms of the native AActor replication flags. `bp_set_class_replication`
 is the one authoring primitive the harness exposes for those flags and the

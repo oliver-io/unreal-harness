@@ -1,6 +1,6 @@
 """Skill-test loop TASK-9 — /position directional semantics (perceptual).
 
-Validates `.claude/skills/position/SKILL.md` §1.1's *perceptual* consequences —
+Validates `plugin/unreal-skills/skills/position/SKILL.md` §1.1's *perceptual* consequences —
 "+Y is right of forward, +Z is up" — end to end through a real render:
 
 - **Design A (left/right)**: a RED cube at (0, +150, 50) and a BLUE cube at

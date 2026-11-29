@@ -197,6 +197,126 @@ def test_set_component_property_then_read_back(mcp):
         ensure_absent(mcp, path)
 
 
+@covers("bp_set_component_property", "bp_add_component")
+def test_component_property_fname_and_name_array(mcp):
+    """GAP-072: an FName property and a TArray<FName> property are settable on a
+    component template — both through bp_add_component.component_properties and
+    through bp_set_component_property — and land as real template overrides
+    (observed via bp_read's archetype diff, not the setter's echo)."""
+    path = f"{NS}/BP_CompName"
+    ensure_absent(mcp, path)
+    try:
+        mcp.expect("bp_create_blueprint", {"name": path, "parent_class": "Actor"})
+        added = mcp.expect("bp_add_component", {
+            "blueprint_name": path,
+            "component_type": "AudioComponent",
+            "component_name": "NameAudio",
+            "component_properties": {"AutoAttachSocketName": "MCP_SocketA"},
+        })
+        assert not added.get("property_errors"), added
+        overrides = _component_overrides(mcp, path, "NameAudio")
+        assert "AutoAttachSocketName" in overrides, overrides
+        assert str(overrides["AutoAttachSocketName"]["value"]) == "MCP_SocketA", overrides
+
+        mcp.expect("bp_set_component_property", {
+            "blueprint_name": path,
+            "component_name": "NameAudio",
+            "property": "AutoAttachSocketName",
+            "value": "MCP_SocketB",
+        })
+        mcp.expect("bp_set_component_property", {
+            "blueprint_name": path,
+            "component_name": "NameAudio",
+            "property": "ComponentTags",
+            "value": ["MCP_TagOne", "MCP_TagTwo"],
+        })
+        overrides = _component_overrides(mcp, path, "NameAudio")
+        assert str(overrides["AutoAttachSocketName"]["value"]) == "MCP_SocketB", overrides
+        assert "ComponentTags" in overrides, overrides
+        tags_blob = str(overrides["ComponentTags"]["value"])
+        assert "MCP_TagOne" in tags_blob and "MCP_TagTwo" in tags_blob, overrides
+    finally:
+        ensure_absent(mcp, path)
+
+
+@covers("bp_set_component_property", "bp_list_components")
+def test_inherited_component_property_overrides_child_not_parent(mcp):
+    """GAP-073: setting a property on a component the Blueprint only INHERITS
+    creates an override template on the child and leaves the parent Blueprint's
+    template untouched. bp_list_components marks the component as inherited and,
+    after the write, as overridden."""
+    parent = f"{NS}/BP_InhParent"
+    child = f"{NS}/BP_InhChild"
+    ensure_absent(mcp, child)
+    ensure_absent(mcp, parent)
+    try:
+        mcp.expect("bp_create_blueprint", {"name": parent, "parent_class": "Actor"})
+        mcp.expect("bp_add_component", {
+            "blueprint_name": parent,
+            "component_type": "StaticMeshComponent",
+            "component_name": "ParentMesh",
+        })
+        mcp.expect("bp_compile", {"blueprint_name": parent})
+        mcp.expect("bp_create_blueprint", {
+            "name": child,
+            "parent_class": f"{parent}.BP_InhParent_C",
+        })
+        mcp.expect("bp_compile", {"blueprint_name": child})
+
+        def listed(bp):
+            comps = mcp.expect("bp_list_components", {"bp_path": bp})["components"]
+            return {c["name"]: c for c in comps}
+
+        before = listed(child)
+        assert before["ParentMesh"]["inherited"] is True, before
+        assert before["ParentMesh"]["origin"] == "inherited_blueprint", before
+        assert before["ParentMesh"]["has_override"] is False, before
+        assert listed(parent)["ParentMesh"]["inherited"] is False
+
+        result = mcp.expect("bp_set_component_property", {
+            "blueprint_name": child,
+            "component_name": "ParentMesh",
+            "property": "BoundsScale",
+            "value": 4.25,
+        })
+        assert result.get("origin") == "inherited_blueprint", result
+        assert result.get("created_override") is True, result
+
+        # Independent observations: the child now holds an override record...
+        assert listed(child)["ParentMesh"]["has_override"] is True
+        # ...and the PARENT's own template still has the class default.
+        assert "BoundsScale" not in _component_overrides(mcp, parent, "ParentMesh")
+
+        # A second write reuses the override instead of creating another.
+        again = mcp.expect("bp_set_component_property", {
+            "blueprint_name": child,
+            "component_name": "ParentMesh",
+            "property": "BoundsScale",
+            "value": 2.0,
+        })
+        assert again.get("created_override") is False, again
+
+        # A rejected write on a not-yet-overridden component leaves no record.
+        mcp.expect("bp_add_component", {
+            "blueprint_name": parent,
+            "component_type": "StaticMeshComponent",
+            "component_name": "ParentMesh2",
+        })
+        mcp.expect("bp_compile", {"blueprint_name": parent})
+        mcp.expect("bp_compile", {"blueprint_name": child})
+        bad = mcp.call("bp_set_component_property", {
+            "blueprint_name": child,
+            "component_name": "ParentMesh2",
+            "property": "NoSuchProperty_MCP",
+            "value": 1,
+        })
+        assert bad.get("status") == "error", bad
+        assert listed(child)["ParentMesh2"]["has_override"] is False
+    finally:
+        ensure_absent(mcp, child)
+        ensure_absent(mcp, parent)
+
+
 @covers("bp_set_component_transform")
 def test_set_component_transform_then_read_back(mcp):
     """Set the relative transform on a component template, then read the

@@ -245,9 +245,13 @@ def test_set_physics_body_collision(mcp, physics_asset):
     if not physics_asset:
         pytest.skip("no PhysicsAsset present in project or engine content")
     # save=False keeps an engine-owned asset memory-only (no on-disk mutation).
+    # "Every body" must be asked for explicitly — an empty call is refused.
+    refused = mcp.call("physics_set_body_collision", {"path": physics_asset, "save": False})
+    assert refused.get("error_code") == "invalid_argument", refused
     result = mcp.expect("physics_set_body_collision", {
         "path": physics_asset,
         "collision_enabled": "QueryAndPhysics",
+        "all_bodies": True,
         "save": False,
     })
     assert "num_changed" in result, result

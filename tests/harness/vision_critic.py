@@ -6,7 +6,7 @@ verdict. This is the verifier that unlocks the "perceptual" test category in
 docs/loops/skills/TASKS.md: arrange deterministically via typed primitives,
 capture via a fixed rig, then validate a semantic claim here.
 
-Request mechanics mirror `.claude/skills/visual-critique/critique.ts` (POST
+Request mechanics mirror `plugin/unreal-skills/skills/visual-critique/critique.ts` (POST
 generateContent, ``x-goog-api-key`` header, image as ``inline_data`` base64,
 ``responseMimeType: application/json``) — with two deliberate deviations for
 tests: **temperature 0** and a **PINNED model with no fallback** (a silent

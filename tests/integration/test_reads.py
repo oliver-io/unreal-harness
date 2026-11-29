@@ -156,6 +156,57 @@ def test_list_ik_rig_chains(mcp):
 
 # ── editor utility ──────────────────────────────────────────────────────────
 
+@covers("editor_python_run", "editor_console_exec")
+def test_python_run_file_source_and_exception(mcp, tmp_path):
+    """GAP-074: editor Python is a first-class call. A FILE runs (with argv), inline
+    SOURCE runs, stdout/stderr come back separately, and a raised exception is an
+    ERROR envelope that still carries the output and a traceback. Also pins the
+    regression itself: `editor_console_exec` with `py "<file>.py"` executes the
+    file instead of evaluating the quoted path as a string (a silent no-op)."""
+    marker = f"MCPTEST_PY_{int(time.time())}_{os.getpid()}"
+    script = tmp_path / "mcp_probe.py"
+    script.write_text(
+        "import sys\n"
+        f"print('{marker}', sys.argv[1:], __name__)\n"
+        "print('to-stderr', file=sys.stderr)\n",
+        encoding="utf-8",
+    )
+
+    ran = mcp.expect("editor_python_run", {"file": str(script), "args": ["alpha", "beta"]})
+    assert ran.get("ok") is True and ran.get("mode") == "file", ran
+    assert marker in ran["stdout"] and "['alpha', 'beta']" in ran["stdout"], ran
+    assert "__main__" in ran["stdout"], ran
+    assert "to-stderr" in ran["stderr"] and "to-stderr" not in ran["stdout"], ran
+    assert ran.get("exception") is None, ran
+
+    inline = mcp.expect("editor_python_run", {"source": f"x = 6 * 7\nprint('{marker}', x)"})
+    assert inline.get("mode") == "source" and f"{marker} 42" in inline["stdout"], inline
+
+    failed = mcp.call("editor_python_run", {"source": "print('before')\nraise ValueError('boom')"})
+    assert failed.get("status") == "error", failed
+    assert "ValueError" in failed.get("error", ""), failed
+    inner = failed.get("result") or {}
+    assert inner.get("ok") is False and "before" in inner.get("stdout", ""), failed
+    assert inner["exception"]["type"] == "ValueError", failed
+    assert "boom" in inner["exception"]["traceback"], failed
+
+    missing = mcp.call("editor_python_run", {"file": str(tmp_path / "does_not_exist.py")})
+    assert missing.get("error_code") == "invalid_path", missing
+    neither = mcp.call("editor_python_run", {})
+    assert neither.get("error_code") == "invalid_argument", neither
+
+    # The original bug: `py "<path>"` through the console tool.
+    quoted = str(script).replace("\\", "/")
+    via_console = mcp.expect("editor_console_exec", {"command": f'py "{quoted}" gamma'})
+    assert via_console.get("python_mode") == "file", via_console
+    assert marker in via_console["output"] and "['gamma']" in via_console["output"], via_console
+    gone = mcp.call("editor_console_exec", {"command": f'py "{quoted}.missing.py"'})
+    assert gone.get("error_code") == "invalid_path", gone
+    # Literal code still works unchanged.
+    literal = mcp.expect("editor_console_exec", {"command": f"py print('{marker}', 1 + 1)"})
+    assert f"{marker} 2" in literal["output"] and literal.get("python_mode") == "source", literal
+
+
 @covers("editor_console_exec")
 def test_execute_console_command(mcp):
     """Marker roundtrip (mirrors the bun editor.test.ts pattern): exec a

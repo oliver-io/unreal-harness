@@ -317,6 +317,61 @@ def test_transition_lifecycle(mcp, sample_st):
     assert tid not in str(src_entry2.get("transitions")), src_entry2
 
 
+@covers("st_move_transition", "st_add_transition", "st_add_state")
+def test_transition_order(mcp, sample_st):
+    """Array order is authored: `index` on add, `statetree_transition_move` afterwards,
+    and statetree_read reports each transition's `index` (the observe side)."""
+    src = _add_state(mcp, sample_st, "S_OrderSrc")
+    dst = _add_state(mcp, sample_st, "S_OrderDst")
+
+    def add(**extra):
+        return mcp.expect("statetree_transition_add", {
+            "asset_path": sample_st, "state": src,
+            "trigger": "OnTick", "target": dst, **extra,
+        })["transition_id"]
+
+    def order():
+        read = mcp.expect("statetree_read", {"asset_path": sample_st, "state_id": src})
+        entry = next(s for s in (read.get("states") or []) if s.get("id") == src)
+        trans = entry.get("transitions") or []
+        assert [t.get("index") for t in trans] == list(range(len(trans))), trans
+        return [t.get("id") for t in trans]
+
+    a = add()            # appended → [a]
+    b = add()            # appended → [a, b]
+    c = add(index=0)     # inserted first → [c, a, b]
+    assert order() == [c, a, b]
+
+    # Dry run changes nothing.
+    preview = mcp.expect("statetree_transition_move", {
+        "asset_path": sample_st, "transition_id": b, "index": 0, "dry_run": True,
+    })
+    assert "transitions_moved" in str(preview), preview
+    assert order() == [c, a, b]
+
+    moved = mcp.expect("statetree_transition_move", {
+        "asset_path": sample_st, "transition_id": b, "index": 0,
+    })
+    assert moved.get("from_index") == 2 and moved.get("index") == 0, moved
+    assert order() == [b, c, a]
+
+    mcp.expect("statetree_transition_move", {
+        "asset_path": sample_st, "transition_id": b, "index": 2,
+    })
+    assert order() == [c, a, b]
+
+    # Out of range is refused and leaves the order alone.
+    bad = mcp.call("statetree_transition_move", {
+        "asset_path": sample_st, "transition_id": b, "index": 3,
+    })
+    assert bad.get("error_code") == "out_of_range", bad
+    bad_add = mcp.call("statetree_transition_add", {
+        "asset_path": sample_st, "state": src, "trigger": "OnTick", "target": dst, "index": 9,
+    })
+    assert bad_add.get("error_code") == "out_of_range", bad_add
+    assert order() == [c, a, b]
+
+
 # ── nodes ───────────────────────────────────────────────────────────────────
 
 @covers("st_add_node", "st_get_node_properties", "st_list_bindable_properties",

@@ -171,9 +171,13 @@ def test_pie_lifecycle_start_query_input_stop(mcp):
     assert down.get("success") is not False, down
     mcp.expect("pie_send_keystrokes", {"actions": [{"key": "W", "event_type": "released"}]})
 
+    # coordinate_space "screen" (absolute desktop pixels) needs no laid-out game
+    # viewport, so this smoke check also holds on a headless editor.
     moved = mcp.expect("pie_send_mouse",
-                       {"x": 100.0, "y": 100.0, "event_type": "move", "button": "left"})
+                       {"x": 100.0, "y": 100.0, "event_type": "move", "button": "left",
+                        "coordinate_space": "screen"})
     assert moved.get("event_type") == "move", moved
+    assert moved.get("coordinate_space") == "screen", moved
     assert_ready(mcp)
 
     # stop_pie validates the session id, then ends the session asynchronously.

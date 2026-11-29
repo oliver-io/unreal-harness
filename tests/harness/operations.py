@@ -127,7 +127,9 @@ ALL_OPERATIONS = frozenset({
     "editor_console_exec",
     "editor_content_browser_refresh",
     "editor_live_coding_compile",
+    "editor_modal_dismiss",
     "editor_perf_snapshot",
+    "editor_python_run",
     "editor_screenshot",
     "editor_viewport_get_camera",
     "editor_window_screenshot",
@@ -269,6 +271,7 @@ ALL_OPERATIONS = frozenset({
     "st_list_property_bindings",
     "st_list_states",
     "st_move_state",
+    "st_move_transition",
     "st_remove_node",
     "st_remove_property_binding",
     "st_remove_state",
@@ -299,4 +302,4 @@ ALL_OPERATIONS = frozenset({
     "widget_tree_read",
 })
 
-assert len(ALL_OPERATIONS) == 284
+assert len(ALL_OPERATIONS) == 287

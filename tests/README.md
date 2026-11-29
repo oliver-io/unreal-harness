@@ -37,7 +37,10 @@ comment at each site. Everything else goes through the MCP.
 > `material_path` (split internally), `statetree_state_add` takes `name` (not
 > `state_name`), `tag_move` takes `from_tag`/`to_tag`, `add_blueprint_node` is
 > the `add_node` tool with flattened kwargs. The authoritative tool→kwargs map is
-> `harness/tool_schemas.json` (regenerate by listing tools off a running server).
+> `harness/tool_schemas.json` — **generated** from the server's tool registry (the
+> same source `tools/list` and `catalog_describe` read); regenerate with
+> `bun run src/server/scripts/gen-tool-schemas.ts` after any tool/schema change.
+> `bun test src/server/test/advertised-schema.test.ts` fails while it is stale.
 
 ### Two modes — headless vs GUI
 

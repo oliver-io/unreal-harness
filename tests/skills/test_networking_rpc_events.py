@@ -1,6 +1,6 @@
 """Skill-test loop TASK-5 — /networking: RPC net-type round-trip on a custom event.
 
-The /networking skill (`.claude/skills/networking/reference/REPLICATION.md:71,108`,
+The /networking skill (`plugin/unreal-skills/skills/networking/reference/REPLICATION.md:71,108`,
 `reference/AUTHORITY.md:29-33`) teaches that a Blueprint RPC is a custom event
 whose net type is one of Run-on-Server / Run-on-Client / Multicast, and that the
 type governs routing. `bp_set_event_replication` is the single authoring

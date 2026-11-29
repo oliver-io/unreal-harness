@@ -1,6 +1,6 @@
 """Skill-test loop TASK-1 — /position coordinate-convention battery.
 
-Pins the numeric convention claims made by `.claude/skills/position/SKILL.md`
+Pins the numeric convention claims made by `plugin/unreal-skills/skills/position/SKILL.md`
 against the live editor, so the skill's "non-negotiable UE conventions" (§1)
 are machine-checked instead of asserted from memory:
 
