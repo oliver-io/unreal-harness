@@ -64,7 +64,10 @@ primitive/rig, or ask the human to drive PIE and report back. Do not "just recor
 2. **Acquire PIE.** `pie_start` — `pie_busy` + a queue position is not a failure; call again to
    hold your place. Everything after this runs under `try/finally: pie_stop`.
 3. **Park the camera** (rig leg 2): `pie_capture_from_pose` with the saved pose and
-   `restore: false`, unless the game's own camera is the rig.
+   `restore: false`, unless the game's own camera is the rig. Check `result.pose_verified` and
+   `result.parked` — the view then stays on that pose, enforced every tick, for the whole take.
+   After the recording, hand the view back with one more `pie_capture_from_pose` call
+   (`restore: true`) if the session continues; `pie_stop` ends it anyway.
 4. **Record.** `pie_record_start(wait_for_pie_s, fps, max_duration_s)` — default 30 fps; `fps: 0`
    (every presented frame) for fast/transient phenomena like hit flashes. Set `max_duration_s` as
    the watchdog so a wedged run can never leave an unbounded recording.

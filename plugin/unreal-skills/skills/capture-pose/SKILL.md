@@ -25,9 +25,13 @@ The split of labor is the whole point:
 ## The two primitives this is built on
 - **`editor_viewport_get_camera`** — reads the active *perspective* level-viewport pose: `location`,
   `rotation`, `fov`, `aspect`, `ortho`, `viewport_size`. This is the *record* step.
-- **`pie_capture_from_pose`** — inside a live PIE session, spawns a transient camera at a given
-  pose+FOV, swaps the player's view target to it (instant, no navigation), screenshots the game viewport,
-  then restores. This is the *reproduce in-game* step. Returns `result.path` (status `captured`).
+- **`pie_capture_from_pose`** — inside a live PIE session, puts a rig camera at a given pose+FOV, points
+  the player's view at it (instant, no navigation), **verifies against the engine's record of the drawn
+  frame that the viewport really rendered from that pose**, screenshots the game viewport, then restores.
+  This is the *reproduce in-game* step. Returns `result.path` (status `captured`) plus `requested_pose`,
+  `rendered_pose`, `pose_error` and `pose_verified`. If the pose was not rendered it fails (`engine_busy`)
+  and writes no image — it does not return some other view. Needs plugin protocol 4 (an older plugin
+  binary is refused: it captured from the world origin whatever was asked).
 
 Why in-game and not just the editor viewport: the editor viewport and the running game **render
 differently** (e.g. a glossy floor reads near-black in the editor viewport but bright in PIE, reflection
@@ -62,6 +66,10 @@ captures differ, exposure/post differ). "What it actually looks like in the game
    `location`/`rotation`/`fov`/`aspect`. Read `result.path`.
 5. **Confirm the rig works** (the "make sure we can capture that same view" step):
    - Verify `result.status == "captured"` and the file exists.
+   - **Check the pose that was rendered** — a metadata assertion, no vision needed:
+     `result.pose_verified == true`, `result.rendered_pose.location` / `.rotation` equal to the recorded
+     pose (`result.pose_error.location_units` ≤ 1, `.rotation_degrees` ≤ 0.1). If `rendered_pose` is not
+     the pose you recorded, stop: the rig is not reproducing the view, whatever the picture looks like.
    - **Show the captured in-game frame to the user.**
    - **Objective framing check:** also grab the human's editor framing with
      `editor_window_screenshot {viewport:true}`, then run **/visual-critique** (IMAGE mode) with the editor shot as
@@ -97,8 +105,16 @@ with the framing held perfectly constant across every iteration.
 - **Perspective only.** An ortho viewport has no meaningful FOV; the reproduction will be wrong. Reframe.
 - **Pass `aspect`.** Without it the capture fills the game window's aspect, which usually differs from the
   editor viewport → different vertical framing. Passing the recorded aspect letterboxes to match exactly.
-- **The window must be able to composite.** `pie_capture_from_pose` grabs the OS window surface; a fully
-  occluded/minimized PIE window can't produce a frame and you'll get an honest `timeout`, not a false ok.
+- **The window must be able to composite.** `pie_capture_from_pose` grabs the OS window surface; a
+  minimized/hidden PIE window draws no frame and you get an honest `engine_busy` ("the PIE viewport drew
+  no frame"), not a false ok.
+- **Pass the pose as objects.** `location {x,y,z}`, `rotation {pitch,yaw,roll}` — exactly what
+  `editor_viewport_get_camera` returns. A pose in any other shape is rejected, never defaulted.
+- **`restore:false` holds the view.** The view stays on the rig camera, enforced every tick, until a
+  later call with `restore:true` (which hands the view back to what the game was viewing) or `pie_stop`.
+  Don't leave a session parked by accident: the player cannot see through its own camera meanwhile.
+- **The frame is the game's frame.** HUD/UMG and the game's post-processing are in the picture (that is
+  the point); camera shakes/modifiers are not, and "owner no see" meshes follow the rig camera.
 - **It's a rig, not a playtest.** This captures a *fixed* pose. It does not — and must not — drive a
   character or fly a camera. That's the entire reason it exists.
 - **Don't trust a stale pose after the world moves.** If the subject actor was moved/rebaked since you
