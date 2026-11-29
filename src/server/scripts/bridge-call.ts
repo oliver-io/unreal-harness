@@ -6,13 +6,17 @@
 //   cd src/server && bun scripts/bridge-call.ts <command> '<paramsJSON>'
 //   bun scripts/bridge-call.ts level_save_as '{"package_path":"/Game/Untitled"}'
 //
-// Wire format mirrors src/bridge/connection.ts: send JSON {type, params}; read until
-// one JSON object parses.
+// Wire format mirrors src/bridge/connection.ts: send one line of JSON {type, params} ended
+// by a line feed (plugin protocol 5 runs a command only once that terminator arrived; an
+// older plugin reads it as trailing whitespace); read until one JSON object parses.
+// NOTE: against a plugin below protocol 5 keep the payload under 8 KB if it contains
+// escapes (newlines, quotes, backslashes) — that plugin parses partial reads and the
+// engine's JSON reader crashes the editor on a read that ends on a backslash.
 const command = process.argv[2];
 const params = process.argv[3] ? JSON.parse(process.argv[3]) : {};
 if (!command) { console.error("usage: bridge-call.ts <command> '<paramsJSON>'"); process.exit(2); }
 
-const payload = JSON.stringify({ type: command, params });
+const payload = JSON.stringify({ type: command, params }) + "\n";
 const chunks: Uint8Array[] = [];
 // Per-op watchdog so a hung/non-responsive editor can never hang this script forever.
 const OP_TIMEOUT_MS = Number(process.env.UNREAL_BRIDGE_TIMEOUT_MS ?? 90000);

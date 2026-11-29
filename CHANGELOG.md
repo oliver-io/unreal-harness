@@ -5,6 +5,41 @@ same change that alters behavior.
 
 ## Unreleased
 
+- **Line-framed wire protocol, navigation tools, component-property dry run, capture
+  viewport fields (2026-11-29, round 5)** — ledger: `docs/BUGS.md` GAP-099 … GAP-102.
+  Plugin side: `src/Plugin/UnrealMCP/CHANGELOG.md` (plugin 1.3, protocol 5).
+  - **Wire framing (GAP-099).** New `bridge/framing.ts`: `encodeCommandFrame` (compact
+    JSON + one line feed; 16 MB limit, refused before sending), `ResponseDecoder` (`line`
+    mode — complete at the line feed, parsed once — for protocol ≥ 5; `legacy` mode for
+    older plugins and for `mcp_status`), `legacyPluginCrashRisk`. `UnrealConnection`
+    learns the plugin's level from every `mcp_status` reply (`pluginProtocol`), writes
+    the frame with back-pressure handling (`drain`), and **refuses — `feature_disabled`,
+    nothing sent — a command to a plugin below protocol 5 whose frame is over 8191 bytes
+    and contains a backslash**: that plugin parses partial reads and the engine's JSON
+    reader crashes the editor on a read that ends on a backslash. The level is re-read
+    before refusing. **Behaviour change:** until the plugin is rebuilt, a long
+    `editor_python_run source` (any multi-line script over ~8 KB) is refused — use `file`.
+  - Raw clients append the terminator: `scripts/bridge-call.ts`, `scripts/bridge-batch.ts`,
+    `bridge/lifecycle.ts` (readiness probe), `test/harness/bridge.ts`,
+    `tests/harness/bridge_client.py`.
+  - **New domain `navigation`** (`domains/navigation.ts`): `navigation_inspect`,
+    `navigation_project_point`, `navigation_find_path` — read-only, editor world or PIE,
+    refused below plugin protocol 5 (`PLUGIN_PROTOCOL.navigationQueries`). 299 → 302 tools.
+  - **`bp_set_component_property` accepts `dry_run`** (left `DRY_RUN_UNSUPPORTED`); the
+    description lists the preview fields.
+  - **`pie_capture_from_pose`** description: usable-viewport rule, `image_size`,
+    `window_minimized`.
+  - Tests: `test/framing.test.ts` (encoder, decoder at 8190–8193-byte frames ending on a
+    backslash and with UTF-8 cut by a chunk edge, a reference model of the plugin's
+    accumulator fed the crashing payload, the connection end to end against protocol-5
+    and protocol-4 mocks, C++ source contract), `test/navigation.test.ts` (registry, wire
+    shape, protocol gate, C++ source contract, the dry-run preview's contract), additions
+    to `test/pose-capture.test.ts` and `test/dry-run-gate.test.ts`. Live pytest added,
+    not run: `tests/integration/test_navigation.py`,
+    `test_blueprint.py::test_component_property_dry_run_previews_and_changes_nothing`.
+  - Regenerated `tests/harness/tool_schemas.json` and `tests/harness/operations.py`
+    (290 bridge operations).
+
 - **Wait budget on every command, `editor_python_run timeout_ms`, pose capture refused
   on old plugins (2026-11-29, round 4)** — ledger: `docs/BUGS.md` GAP-097, GAP-098.
   Plugin side: `src/Plugin/UnrealMCP/CHANGELOG.md` (plugin 1.2, protocol 4).

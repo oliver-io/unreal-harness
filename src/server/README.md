@@ -81,11 +81,13 @@ src/
   register.ts        assembles the registry from every domain module
   config.ts          env + defaults
   log.ts             leveled stderr logger
-  bridge/            connection.ts (TCP, boot gate, retry, framing)
+  bridge/            connection.ts (TCP, boot gate, retry, wait budget)
+                     framing.ts (one JSON object per line: encode, reply decoder,
+                     old-plugin crash-risk check — docs/USAGE.md §1.14)
                      envelope.ts · errors.ts · lifecycle.ts
                      gates.ts (PIE/dry-run sets, mirrors C++)
   registry/          index.ts (register/search/describe/dispatch) · types.ts · aliases.ts
-  domains/           one module per domain = the tool surface (34 + core)
+  domains/           one module per domain = the tool surface (36 + core)
                      _shared.ts (bridgeTool/defineTool) · _schemas.ts (Vec3, …)
   build/             http.ts (REST /build endpoints) · lock.ts (build lock)
   status/            http.ts (REST GET /status — editor liveness for external pollers)

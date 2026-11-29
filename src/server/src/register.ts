@@ -42,6 +42,7 @@ import { levelTools } from "./domains/level.ts";
 import { materialTools } from "./domains/material.ts";
 import { meshTools } from "./domains/mesh.ts";
 import { mpcTools } from "./domains/mpc.ts";
+import { navigationTools } from "./domains/navigation.ts";
 import { niagaraTools } from "./domains/niagara.ts";
 import { pcgTools } from "./domains/pcg.ts";
 import { physicsTools } from "./domains/physics.ts";
@@ -80,6 +81,7 @@ const ALL_DOMAINS = [
   withMaterialAliases(materialTools),
   meshTools,
   mpcTools,
+  navigationTools,
   niagaraTools,
   pcgTools,
   physicsTools,

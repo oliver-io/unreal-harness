@@ -13,8 +13,9 @@
 // exits non-zero if any op failed (status !== "success"). Stops on the first failure
 // unless --keep-going is passed.
 //
-// Wire format mirrors src/bridge/connection.ts: send JSON {type, params}; read until one
-// JSON object parses; one short-lived connection per op (the editor listener loops accept).
+// Wire format mirrors src/bridge/connection.ts: send one line of JSON {type, params} ended
+// by a line feed; read until one JSON object parses (the reply is one line too); one
+// short-lived connection per op (the editor listener loops accept).
 
 const argv = process.argv.slice(2);
 const keepGoing = argv.includes("--keep-going");
@@ -53,7 +54,9 @@ const PORT = Number(process.env.UNREAL_BRIDGE_PORT ?? 55557);
 const OP_TIMEOUT_MS = Number(process.env.UNREAL_BRIDGE_TIMEOUT_MS ?? 90000);
 
 function sendOne(type: string, params: Record<string, unknown>): Promise<any> {
-  const payload = JSON.stringify({ type, params });
+  // One line of JSON + a line feed: plugin protocol 5 runs a command only once its
+  // terminator arrived (an older plugin reads the line feed as trailing whitespace).
+  const payload = JSON.stringify({ type, params }) + "\n";
   const chunks: Uint8Array[] = [];
   return new Promise((resolve) => {
     let settled = false;

@@ -31,7 +31,7 @@ export async function probeBridge(
       port: BRIDGE_PORT,
       socket: {
         open(s) {
-          s.write(JSON.stringify({ type: "mcp_status", params: {} }));
+          s.write(JSON.stringify({ type: "mcp_status", params: {} }) + "\n");
         },
         data(_s, data) {
           chunks.push(data);

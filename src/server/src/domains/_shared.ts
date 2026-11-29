@@ -59,6 +59,19 @@ export const PLUGIN_PROTOCOL = {
   renderedPoseCapture: 4,
   /** Per-command wait budget (wire `wait_budget_ms`) + mcp_status game_thread_command. */
   waitBudget: 4,
+  /**
+   * Line framing on the wire (one JSON object per line, ended by a line feed, both
+   * directions; `bridge/framing.ts`). Below this level the plugin parses partial
+   * buffers, so the connection refuses the commands that can crash it.
+   */
+  lineFraming: 5,
+  /** navigation_inspect / navigation_project_point / navigation_find_path. */
+  navigationQueries: 5,
+  /**
+   * bp_set_component_property dry_run. Not gated: a binary below this level still
+   * lists the command as dry-run-unsupported and refuses it itself.
+   */
+  componentPropertyDryRun: 5,
 } as const;
 
 /**

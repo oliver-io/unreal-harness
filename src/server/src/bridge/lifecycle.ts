@@ -109,7 +109,8 @@ async function probeEngineState(): Promise<{
       socket: {
         open(s) {
           connected = true;
-          s.write(JSON.stringify({ type: "mcp_status", params: {} }));
+          // One line + a line feed (./framing.ts); the tiny reply is read either way.
+          s.write(JSON.stringify({ type: "mcp_status", params: {} }) + "\n");
         },
         data(_s, data) {
           chunks.push(data);

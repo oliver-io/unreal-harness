@@ -2,13 +2,16 @@
  * TCP client to the Unreal editor's C++ bridge — the Bun port of
  * `src/MCP/server.py::UnrealConnection`.
  *
- * Behaviour preserved exactly:
+ * Behaviour:
  *   - **Connection-per-command**: open → send one JSON command → read the reply
- *     → close. No long-lived socket (the bridge expects this framing).
- *   - **Read-until-parseable framing**: the bridge writes one JSON object and
- *     relies on the reader to detect the boundary by attempting to parse the
- *     accumulated buffer. There is no length prefix. Partial UTF-8 / partial
- *     JSON just means "keep reading".
+ *     → close. No long-lived socket.
+ *   - **Line framing** (plugin protocol 5, `./framing.ts`): a command is one line
+ *     of compact JSON ended by a line feed, and so is the reply; each side parses
+ *     only once the terminator has arrived. Against an OLDER plugin — which still
+ *     parses partial buffers, and whose JSON reader crashes the editor on a buffer
+ *     that ends on a backslash — replies are read the old way (parse when it looks
+ *     complete) and a command that could hit that crash is refused before it is
+ *     sent. The plugin's level is learned from every `mcp_status` reply.
  *   - **Boot gate**: real commands wait until the editor reports interactive
  *     (`mcp_status.ready == true`); `ping`/`mcp_status` bypass. A command that
  *     arrives mid-boot PENDS here instead of crashing the editor.
@@ -19,6 +22,14 @@
 import { config } from "../config.ts";
 import { envelopeError, isRecord, type Envelope } from "./envelope.ts";
 import { buildInProgress } from "../build/lock.ts";
+import { ErrorCode } from "./errors.ts";
+import {
+  FrameError,
+  LINE_FRAMING_PROTOCOL,
+  ResponseDecoder,
+  encodeCommandFrame,
+  legacyPluginCrashRisk,
+} from "./framing.ts";
 
 /**
  * A transport failure that occurred AFTER the command payload was written to the
@@ -170,6 +181,21 @@ export class UnrealConnection {
   // editor went away, so a restart re-arms the gate.
   private editorReady = false;
 
+  /**
+   * The connected plugin's protocol level, from the last `mcp_status` reply that
+   * passed through this connection (a reply without the field is level 1); null
+   * until one has. It decides how replies are framed and whether a large command
+   * is safe to send (`./framing.ts`). The boot gate probes `mcp_status` before the
+   * first real command and again after any transport failure, so it is known for
+   * every gated command and re-learned when the editor restarts.
+   */
+  private pluginProtocolSeen: number | null = null;
+
+  /** See {@link pluginProtocolSeen}. */
+  get pluginProtocol(): number | null {
+    return this.pluginProtocolSeen;
+  }
+
   constructor(
     private readonly host: string = config.bridgeHost,
     private readonly port: number = config.bridgePort,
@@ -247,11 +273,18 @@ export class UnrealConnection {
     params: Record<string, unknown>,
     opts: SendOptions = {},
   ): Promise<Envelope> {
+    const refusal = await this.refuseUnsendable(command, params);
+    if (refusal) return refusal;
+
     let lastError = "";
     for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
       try {
         return await this.sendCommandOnce(command, params, opts.waitBudgetMs);
       } catch (err) {
+        if (err instanceof FrameError) {
+          // Raised while ENCODING (nothing was sent): not a transport problem, no retry.
+          return unsendable(command, err);
+        }
         // GAP-003: only CONNECT-phase failures (the payload never reached the editor)
         // are safe to retry. Once the payload is on the wire, the editor may already be
         // executing the command — re-sending a non-idempotent mutator (e.g.
@@ -303,6 +336,50 @@ export class UnrealConnection {
     }
     return envelopeError(
       `Command failed after ${MAX_RETRIES + 1} attempts: ${lastError}`,
+    );
+  }
+
+  /**
+   * The checks that must pass before a command's bytes go on the wire. Null = send it.
+   *
+   *   1. It must fit in one frame (the plugin refuses more than 16 MB per command).
+   *   2. Against a plugin below protocol 5 it must not be able to hit the partial-parse
+   *      crash ({@link legacyPluginCrashRisk}). The level is re-read first when the
+   *      cached one says "old": the editor may have been relaunched with a rebuilt
+   *      plugin since, without a transport error ever telling us.
+   */
+  private async refuseUnsendable(
+    command: string,
+    params: Record<string, unknown>,
+  ): Promise<Envelope | null> {
+    let frame: Uint8Array;
+    try {
+      frame = encodeCommandFrame({ type: command, params, wait_budget_ms: LARGE_OP_RECV_TIMEOUT_MS });
+    } catch (err) {
+      if (err instanceof FrameError) return unsendable(command, err);
+      throw err;
+    }
+    if (legacyPluginCrashRisk(frame) === null) return null;
+    if (this.pluginProtocolSeen !== null && this.pluginProtocolSeen >= LINE_FRAMING_PROTOCOL) return null;
+
+    try {
+      await this.sendCommandOnce("mcp_status", {});
+    } catch {
+      return null; // unreachable editor: let the real attempt report it
+    }
+    const level = this.pluginProtocolSeen ?? 1;
+    if (level >= LINE_FRAMING_PROTOCOL) return null;
+
+    return envelopeError(
+      `Command '${command}' was NOT sent: ${legacyPluginCrashRisk(frame)}. The loaded editor plugin is ` +
+        `protocol ${level}; protocol ${LINE_FRAMING_PROTOCOL} frames every command and is not affected.`,
+      {
+        code: ErrorCode.FEATURE_DISABLED,
+        hint:
+          "Rebuild the UnrealMCP plugin and relaunch the editor. Until then keep the command small: for " +
+          "editor_python_run write the script to a file and pass `file` instead of `source`; for other " +
+          "tools pass less text per call.",
+      },
     );
   }
 
@@ -368,17 +445,22 @@ export class UnrealConnection {
         : recvTimeoutFor(command);
     // `wait_budget_ms` sits next to `type` / `params`, not inside params: it is
     // transport metadata, and an older plugin simply ignores an unknown top-level key.
-    const payload = JSON.stringify({ type: command, params, wait_budget_ms: waitBudget });
+    // One line of JSON + a line feed (throws FrameError when it cannot be a frame).
+    const frame = encodeCommandFrame({ type: command, params, wait_budget_ms: waitBudget });
+    // Replies are line-framed from plugin protocol 5. `mcp_status` is how the level is
+    // learned, so it is always read the tolerant way (which reads either kind).
+    const decoder = new ResponseDecoder(
+      command !== "mcp_status" && (this.pluginProtocolSeen ?? 0) >= LINE_FRAMING_PROTOCOL ? "line" : "legacy",
+    );
 
     return new Promise<Envelope>((resolve, reject) => {
-      const chunks: Uint8Array[] = [];
       let settled = false;
+      let written = 0;
       // GAP-003: once the payload is written, any later failure must NOT trigger a
       // retry (the command may be executing). Tracked so fail() can pick the error type.
       let payloadSent = false;
       let socket: Awaited<ReturnType<typeof Bun.connect>> | undefined;
 
-      const decoder = new TextDecoder("utf-8", { fatal: true });
       // A recv timeout always means the payload was already sent → non-retryable.
       const overall = setTimeout(() => fail(`recv timeout after ${recvTimeout}ms`, "timeout"), recvTimeout);
       const connectTimer = setTimeout(
@@ -413,22 +495,26 @@ export class UnrealConnection {
         reject(kind === "timeout" || payloadSent ? new PostSendError(msg, kind) : new Error(msg));
       };
 
-      /** Try to parse everything received so far as one JSON object. */
-      const tryComplete = (): boolean => {
-        if (chunks.length === 0) return false;
-        const buf = concat(chunks);
-        let text: string;
-        try {
-          text = decoder.decode(buf, { stream: false });
-        } catch {
-          return false; // partial UTF-8 — keep reading
+      /** A complete reply arrived: remember the plugin's level, hand the envelope back. */
+      const complete = (value: unknown) => {
+        const env = normalizeEnvelope(value);
+        if (command === "mcp_status" && env.status === "success" && isRecord(env.result)) {
+          this.pluginProtocolSeen = typeof env.result.protocol === "number" ? env.result.protocol : 1;
         }
-        try {
-          const parsed = JSON.parse(text);
-          done(normalizeEnvelope(parsed));
-          return true;
-        } catch {
-          return false; // incomplete JSON — keep reading
+        done(env);
+      };
+
+      /**
+       * Write the rest of the frame. A Bun TCP socket does not queue what the
+       * kernel would not take: `write` returns how many bytes went out, and the
+       * remainder has to be re-offered on `drain` — otherwise a command larger
+       * than the socket buffer would be silently cut short.
+       */
+      const flush = (s: { write(data: Uint8Array): number }) => {
+        while (written < frame.length) {
+          const n = s.write(frame.subarray(written));
+          if (!(n > 0)) return; // back-pressure (0) or closed (-1): drain / close decides
+          written += n;
         }
       };
 
@@ -438,18 +524,28 @@ export class UnrealConnection {
         socket: {
           open(s) {
             clearTimeout(connectTimer);
-            s.write(payload);
             payloadSent = true;
+            flush(s);
+          },
+          drain(s) {
+            flush(s);
           },
           data(_s, data) {
-            chunks.push(data);
-            tryComplete();
+            if (settled) return;
+            try {
+              const out = decoder.push(data);
+              if (out.state === "done") complete(out.value);
+            } catch (err) {
+              fail(err instanceof Error ? err.message : String(err));
+            }
           },
           close() {
-            // Remote closed. If we have a complete object, use it; else error.
-            if (!settled && !tryComplete()) {
-              fail("connection closed before a complete response");
-            }
+            // Remote closed. A legacy reply may be complete without having looked it;
+            // a line-framed reply without its terminator is truncated.
+            if (settled) return;
+            const out = decoder.end();
+            if (out.state === "done") complete(out.value);
+            else fail("connection closed before a complete response");
           },
           error(_s, err) {
             fail(err instanceof Error ? err.message : String(err));
@@ -512,16 +608,12 @@ function backoff(attempt: number): number {
   return Math.min(BASE_RETRY_DELAY_MS * 2 ** attempt, MAX_RETRY_DELAY_MS);
 }
 
-function concat(chunks: Uint8Array[]): Uint8Array {
-  if (chunks.length === 1) return chunks[0]!;
-  const total = chunks.reduce((n, c) => n + c.length, 0);
-  const out = new Uint8Array(total);
-  let off = 0;
-  for (const c of chunks) {
-    out.set(c, off);
-    off += c.length;
-  }
-  return out;
+/** The error for a command that cannot be put on the wire at all. */
+function unsendable(command: string, err: FrameError): Envelope {
+  return envelopeError(`Command '${command}' was NOT sent: ${err.message}.`, {
+    code: ErrorCode.INVALID_ARGUMENT,
+    hint: "Put large data in a file and pass its path (editor_python_run takes `file`).",
+  });
 }
 
 /** Coerce a parsed bridge reply into our Envelope shape (defensive). */

@@ -922,12 +922,17 @@ const pieCaptureFromPose = defineTool({
     "three consecutive rendered frames must be within 1 unit / 0.1 degree of the request (and " +
     "0.05 degree of fov, when fov is passed) before the viewport is grabbed. The result reports " +
     "requested_pose, rendered_pose {location, rotation, fov, horizontal_fov}, pose_error " +
-    "{location_units, rotation_degrees, fov_degrees}, pose_verified, viewport_size, " +
+    "{location_units, rotation_degrees, fov_degrees}, pose_verified, viewport_size {x,y}, " +
+    "image_size {x,y}, window_minimized, " +
     "view_target_before (the GAME's view target), view_target_restored_to, restored / parked. " +
-    "If the pose was not rendered (the game overrides the view after the camera cache, a locked " +
-    "FOV, the viewport is not drawing, the world is not ticking, PIE ended) the call FAILS with " +
+    "A frame only counts when the game viewport is USABLE: the PIE window not minimized and the " +
+    "viewport at least 64 x 64 pixels (a minimized window keeps reporting the pose as rendered, " +
+    "into a ~1-pixel viewport). " +
+    "If the pose was not rendered at a usable size (the game overrides the view after the camera " +
+    "cache, a locked FOV, the viewport is not drawing, the PIE window is minimized or tiny, the " +
+    "world is not ticking, PIE ended) the call FAILS with " +
     "engine_busy, writes no image, and the error result carries the same fields — it never returns " +
-    "a picture of some other view. A location/rotation that cannot be read is invalid_argument, " +
+    "a picture of some other view or a degenerate image. A location/rotation that cannot be read is invalid_argument, " +
     "never the origin. restore:true (default) hands the view back to the game's own view target " +
     "and destroys the rig camera — also when an earlier restore:false call left the view parked. " +
     "restore:false PARKS the view: the rig camera stays, the pose stays enforced every tick (the " +

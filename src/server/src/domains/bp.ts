@@ -445,7 +445,15 @@ const bpSetComponentProperty = bridgeTool({
     "are untouched; the response carries origin:\"inherited_blueprint\" and created_override), and a native C++ " +
     "component of the parent class (by member name, e.g. \"CharacterMovement\") is written on this Blueprint's " +
     "class defaults (origin:\"native\"). bp_list_components shows which is which. Does not recompile — " +
-    "call bp_compile so existing instances and child Blueprints pick the value up." +
+    "call bp_compile so existing instances and child Blueprints pick the value up. " +
+    "dry_run:true previews the write and changes NOTHING (no override is created, the Blueprint is not " +
+    "dirtied): the value is applied to a throwaway copy of the template, so the property path and value type " +
+    "are validated by the real setter, and the result carries origin, inherited, has_override, " +
+    "would_create_override, write_target (own_template | override_template | class_default_component), " +
+    "before / after (Unreal export text), would_change, and diff.properties_changed[{node, prop, before, " +
+    "after}] (empty when the value would not change). A write that would fail is invalid_argument, as the real " +
+    "call would be; a dotted path that descends into a referenced ASSET cannot be previewed (the real call " +
+    "would change that asset, not this Blueprint)." +
     NOT_SAVED,
   input: z.object({
     blueprint_name: z.string().min(1).describe("Short name or full asset path of the Blueprint."),
@@ -461,9 +469,10 @@ const bpSetComponentProperty = bridgeTool({
           "plain string. For an object/class reference pass the asset/class path string " +
           "(e.g. \"/Game/Meshes/SM_Cube.SM_Cube\"); pass null or \"None\" to clear it.",
       ),
+    dry_run: dryRun,
   }),
   annotations: { blockedDuringPie: true },
-  // 1:1 identical key names.
+  // 1:1 identical key names (dry_run included — the C++ handler reads it).
 });
 
 const bpSetComponentTransform = bridgeTool({

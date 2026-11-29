@@ -80,8 +80,12 @@ describe("dry-run contract: disclosure ↔ schema", () => {
     expect(isNative(registry.get("bp_add_component")!)).toBe(true);
     expect(isNative(registry.get("bp_set_component_transform")!)).toBe(true);
     expect(isDryRunUnsupported("bp_add_component")).toBe(false);
+    // …bp_set_component_property followed (GAP-101: a preview on a throwaway copy of
+    // the template — origin, would_create_override, before → after)…
+    expect(isNative(registry.get("bp_set_component_property")!)).toBe(true);
+    expect(isDryRunUnsupported("bp_set_component_property")).toBe(false);
     // …the rest of the audit is disclosed.
-    for (const name of ["bp_compile", "bp_reparent", "bp_set_component_property", "statetree_node_add", "material_create"]) {
+    for (const name of ["bp_compile", "bp_reparent", "bp_set_default_value", "statetree_node_add", "material_create"]) {
       expect(isDryRunUnsupported(name)).toBe(true);
     }
   });

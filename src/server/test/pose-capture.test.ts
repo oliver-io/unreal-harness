@@ -155,11 +155,63 @@ describe("pie_capture_from_pose C++ handler (source contract)", () => {
     // The grab decision must not read the camera cache back.
     expect(POSE_CPP).not.toContain("GetCameraCacheView()");
     // The file is only written after the verified branch.
-    const grabAt = POSE_CPP.indexOf("MCPCaptureGameViewportToFile(Pending->FullPath)");
+    const grabAt = POSE_CPP.indexOf("MCPCaptureGameViewportToFile(TempPath,");
     expect(grabAt).toBeGreaterThan(0);
     const guard = POSE_CPP.lastIndexOf("if (bVerified)", grabAt);
     expect(guard).toBeGreaterThan(0);
     expect(grabAt - guard).toBeLessThan(500);
+  });
+
+  // GAP-100: with the PIE window MINIMIZED the engine kept writing its rendered-view
+  // record (right pose, ~1-pixel viewport), the pose check passed, and a 1x1 PNG was
+  // written and reported as `captured, pose_verified true`.
+  test("a frame only counts when the viewport is usable (not minimized, not degenerate)", () => {
+    expect(POSE_CPP).toContain("Window->IsWindowMinimized()");
+    expect(POSE_CPP).toMatch(
+      /State\.bUsable = State\.bHasViewport && !State\.bMinimized &&\s*State\.Size\.X >= MinUsableViewportPixels && State\.Size\.Y >= MinUsableViewportPixels;/,
+    );
+    expect(POSE_CPP).toMatch(
+      /Pending->VerifiedFrames = \(bPoseMatches && Viewport\.bUsable\) \? Pending->VerifiedFrames \+ 1 : 0;/,
+    );
+    const INTERNAL_H = readFileSync(
+      join(import.meta.dir, "..", "..", "Plugin", "UnrealMCP", "Source", "UnrealMCP", "Private", "Commands", "MCPPoseCapture_Internal.h"),
+      "utf8",
+    );
+    const floor = Number(INTERNAL_H.match(/constexpr int32 MinUsableViewportPixels = (\d+);/)![1]);
+    expect(floor).toBeGreaterThanOrEqual(16);
+    // The handler refuses up front too, before the view is touched.
+    const early = POSE_CPP.indexOf("Nothing was captured and no image was written.");
+    expect(early).toBeGreaterThan(0);
+    expect(early).toBeLessThan(POSE_CPP.indexOf("PC->SetViewTargetWithBlend(Cam, 0.0f);"));
+  });
+
+  test("the image is grabbed to a temporary file and only a good one reaches the output path", () => {
+    // Grab → temp file; details handed over; then move into place or report failure.
+    const temp = POSE_CPP.indexOf('Pending->FullPath + TEXT(".capturing")');
+    const grab = POSE_CPP.indexOf("MCPCaptureGameViewportToFile(TempPath, MinUsableViewportPixels, ImageSize, GrabProblem)");
+    const details = POSE_CPP.indexOf("MCPEditorState::ReportCaptureDetails(Pending->FullPath, Details);");
+    const move = POSE_CPP.indexOf("PlatformFile.MoveFile(*Pending->FullPath, *TempPath)");
+    expect(temp).toBeGreaterThan(0);
+    expect(grab).toBeGreaterThan(temp);
+    expect(details).toBeGreaterThan(grab);
+    expect(move).toBeGreaterThan(details);
+    // Nothing else writes the output path.
+    expect(POSE_CPP).not.toContain("MCPCaptureGameViewportToFile(Pending->FullPath");
+
+    // The grab itself refuses a minimized window and a degenerate image before saving.
+    const AUTOMATION_CPP = readFileSync(
+      join(import.meta.dir, "..", "..", "Plugin", "UnrealMCP", "Source", "UnrealMCP", "Private", "Commands", "MCPAutomationCommands.cpp"),
+      "utf8",
+    );
+    const fn = AUTOMATION_CPP.slice(
+      AUTOMATION_CPP.indexOf("bool MCPCaptureGameViewportToFile(const FString& FullPath, int32 MinDimension, FIntPoint& OutSize, FString& OutProblem)"),
+    );
+    const body = fn.slice(0, fn.indexOf("\n}\n"));
+    expect(body).toContain("::IsIconic(Hwnd)");
+    const sizeGuard = body.indexOf("if (SaveWidth < MinDimension || SaveHeight < MinDimension)");
+    const save = body.indexOf("FFileHelper::SaveArrayToFile");
+    expect(sizeGuard).toBeGreaterThan(0);
+    expect(save).toBeGreaterThan(sizeGuard);
   });
 
   test("it records the game's view target only when the view is not on a rig camera", () => {
