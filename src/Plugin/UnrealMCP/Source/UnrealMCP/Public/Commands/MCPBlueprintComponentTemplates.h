@@ -90,6 +90,39 @@ namespace MCPBlueprintComponentTemplates
      */
     void DiscardCreatedOverride(UBlueprint* Blueprint, const FResolved& Resolved);
 
+    /** What a property write on a component WOULD do, established without doing it. */
+    struct FWritePreview
+    {
+        /** The template this Blueprint reads the component from today (never created by the preview). */
+        FString EffectiveTemplatePath;
+        /** Inherited Blueprint component: this Blueprint already holds its own override template. */
+        bool bHasOverride = false;
+        /** Inherited Blueprint component with no override yet: the write would create one. */
+        bool bWouldCreateOverride = false;
+        /** The property's value now and after the write, as Unreal export text. */
+        FString Before;
+        FString After;
+        bool bWouldChange = false;
+    };
+
+    /**
+     * Dry run of `SetObjectPropertyByPath(<editable template>, DottedPath, Value)`.
+     * Nothing the Blueprint owns is touched and no override is created: the value is
+     * applied to a transient DUPLICATE of the effective template — so the property
+     * path and the value's type are validated by the real setter — and the property
+     * is read before and after on that duplicate. A path that descends into an
+     * object OUTSIDE the template (an asset reference) is refused: the duplicate
+     * still points at that shared object, and writing it would be a real change.
+     * False with OutError when the write would fail (or cannot be previewed).
+     */
+    bool PreviewPropertyWrite(
+        UBlueprint* Blueprint,
+        const FResolved& Resolved,
+        const FString& DottedPath,
+        const TSharedPtr<FJsonValue>& Value,
+        FWritePreview& OutPreview,
+        FString& OutError);
+
     /**
      * Append one JSON entry per INHERITED component (parent-Blueprint SCS nodes,
      * then native components) to OutEntries. Each entry carries

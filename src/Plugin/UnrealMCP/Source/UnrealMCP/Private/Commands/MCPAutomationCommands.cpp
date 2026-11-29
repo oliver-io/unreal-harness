@@ -822,19 +822,45 @@ TSharedPtr<FJsonObject> FMCPAutomationCommands::HandlePieQuery(
 // widget rect (excludes editor chrome). Mirrors the synchronous PIE branch of
 // HandleTakeScreenshot — used by pie_capture_from_pose's deferred (post-view-swap)
 // capture. Must run on the game thread. Returns true on a written file.
+//
+// NEVER writes a degenerate image: a minimized window still has a (tiny) client area
+// and a viewport widget geometry, and grabbing it used to produce a 1x1 PNG that was
+// reported as a successful capture. The window must not be minimized and the image
+// that would be saved must be at least MinDimension pixels on each side; otherwise
+// nothing is written, OutProblem says why, and OutSize is what was found.
 // External linkage: called from MCPAutomationCommands_PoseCapture.cpp.
-bool MCPCaptureGameViewportToFile(const FString& FullPath)
+bool MCPCaptureGameViewportToFile(const FString& FullPath, int32 MinDimension, FIntPoint& OutSize, FString& OutProblem)
 {
-	if (!GEngine || !GEngine->GameViewport) { return false; }
+	OutSize = FIntPoint::ZeroValue;
+	OutProblem.Reset();
+	if (!GEngine || !GEngine->GameViewport)
+	{
+		OutProblem = TEXT("there is no game viewport");
+		return false;
+	}
 	TSharedPtr<SWindow> Window = GEngine->GameViewport->GetWindow();
-	if (!Window.IsValid() || !Window->GetNativeWindow().IsValid()) { return false; }
+	if (!Window.IsValid() || !Window->GetNativeWindow().IsValid())
+	{
+		OutProblem = TEXT("the game viewport has no native window");
+		return false;
+	}
 
 	HWND Hwnd = static_cast<HWND>(Window->GetNativeWindow()->GetOSWindowHandle());
+	if (::IsIconic(Hwnd))
+	{
+		OutProblem = TEXT("the PIE window is minimized");
+		return false;
+	}
 	RECT ClientRect;
 	GetClientRect(Hwnd, &ClientRect);
 	const int32 WinWidth = ClientRect.right - ClientRect.left;
 	const int32 WinHeight = ClientRect.bottom - ClientRect.top;
-	if (WinWidth <= 0 || WinHeight <= 0) { return false; }
+	OutSize = FIntPoint(WinWidth, WinHeight);
+	if (WinWidth < MinDimension || WinHeight < MinDimension)
+	{
+		OutProblem = FString::Printf(TEXT("the PIE window's client area is %d x %d pixels"), WinWidth, WinHeight);
+		return false;
+	}
 
 	HDC WindowDC = GetDC(Hwnd);
 	HDC MemDC = CreateCompatibleDC(WindowDC);
@@ -905,10 +931,21 @@ bool MCPCaptureGameViewportToFile(const FString& FullPath)
 		}
 	}
 
+	OutSize = FIntPoint(SaveWidth, SaveHeight);
+	if (SaveWidth < MinDimension || SaveHeight < MinDimension)
+	{
+		OutProblem = FString::Printf(TEXT("the game viewport is %d x %d pixels inside the PIE window"), SaveWidth, SaveHeight);
+		return false;
+	}
+
 	TArray64<uint8> PngData;
 	FImageUtils::PNGCompressImageArray(SaveWidth, SaveHeight, *SavePixels, PngData);
-	return FFileHelper::SaveArrayToFile(
-		MakeArrayView(PngData.GetData(), PngData.Num()), *FullPath);
+	if (!FFileHelper::SaveArrayToFile(MakeArrayView(PngData.GetData(), PngData.Num()), *FullPath))
+	{
+		OutProblem = TEXT("the image file could not be written");
+		return false;
+	}
+	return true;
 }
 
 TSharedPtr<FJsonObject> FMCPAutomationCommands::HandleTakeScreenshot(

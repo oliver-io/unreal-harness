@@ -289,6 +289,7 @@ UMCPBridge::UMCPBridge()
     DiagnosticsCommands = MakeShared<FMCPDiagnosticsCommands>();
     BlueprintPolishCommands = MakeShared<FMCPBlueprintPolishCommands>();
     KinematicsCommands = MakeShared<FMCPKinematicsCommands>();
+    NavigationCommands = MakeShared<FMCPNavigationCommands>();
     StreamingCommands = MakeShared<FMCPStreamingCommands>(this);
 }
 
@@ -323,6 +324,7 @@ UMCPBridge::~UMCPBridge()
     DiagnosticsCommands.Reset();
     BlueprintPolishCommands.Reset();
     KinematicsCommands.Reset();
+    NavigationCommands.Reset();
     StreamingCommands.Reset();
 }
 
@@ -1311,6 +1313,15 @@ FString UMCPBridge::ExecuteCommand(const FString& InCommandType, const TSharedPt
                      CommandType == TEXT("kinematics_solve"))
             {
                 ResultJson = KinematicsCommands->HandleCommand(CommandType, Params);
+            }
+            // Navigation queries — read-only, editor world or a running PIE world, made on
+            // the world's own navigation system instance (the reflected Python route is
+            // static-only and raises an engine ensure while PIE runs). Not PIE-blocked.
+            else if (CommandType == TEXT("navigation_inspect") ||
+                     CommandType == TEXT("navigation_project_point") ||
+                     CommandType == TEXT("navigation_find_path"))
+            {
+                ResultJson = NavigationCommands->HandleCommand(CommandType, Params);
             }
             // Pixel Streaming 2 control (portable.dev#19 M2). Deliberately NOT in
             // the PIE blocklist — streaming keeps running during PIE (AutoStreamPIE).

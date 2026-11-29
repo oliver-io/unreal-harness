@@ -42,6 +42,7 @@
 #include "Commands/MCPDiagnosticsCommands.h"
 #include "Commands/MCPBlueprintPolishCommands.h"
 #include "Commands/MCPKinematicsCommands.h"
+#include "Commands/MCPNavigationCommands.h"
 #include "Commands/MCPStreamingCommands.h"
 #include "MCPLogCollector.h"
 #include "MCPBridge.generated.h"
@@ -201,6 +202,7 @@ private:
 	TSharedPtr<FMCPDiagnosticsCommands> DiagnosticsCommands;
 	TSharedPtr<FMCPBlueprintPolishCommands> BlueprintPolishCommands;
 	TSharedPtr<FMCPKinematicsCommands> KinematicsCommands;
+	TSharedPtr<FMCPNavigationCommands> NavigationCommands;
 	TSharedPtr<FMCPStreamingCommands> StreamingCommands;
 
 	// Unified log collector

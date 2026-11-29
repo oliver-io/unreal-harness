@@ -24,6 +24,12 @@ namespace MCPPoseCapture
 	constexpr double FovToleranceDegrees = 0.05;
 	/** Consecutive rendered frames that must show the requested pose before the grab. */
 	constexpr int32 VerifiedFramesNeeded = 3;
+	/**
+	 * Smallest game viewport (and smallest image) a capture accepts, per side, in pixels.
+	 * A minimized PIE window keeps "drawing" into a viewport of about one pixel; a frame
+	 * like that never counts as verified and is never written to disk.
+	 */
+	constexpr int32 MinUsableViewportPixels = 64;
 	/** Shorter than the bridge's own wait for the file (MCPAwaitScreenshotFile, 12 s). */
 	constexpr double GiveUpSeconds = 8.0;
 

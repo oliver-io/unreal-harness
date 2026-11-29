@@ -1,6 +1,8 @@
 #include "MCPServerRunnable.h"
 #include "Commands/MCPCommonUtils.h"
 #include "MCPBridge.h"
+#include "MCPEditorState.h"
+#include "MCPWireFraming.h"
 #include "Sockets.h"
 #include "SocketSubsystem.h"
 #include "Interfaces/IPv4/IPv4Address.h"
@@ -8,9 +10,100 @@
 #include "Dom/JsonValue.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonReader.h"
-#include "JsonObjectConverter.h"
+#include "Serialization/JsonWriter.h"
 #include "Misc/ScopeLock.h"
 #include "HAL/PlatformTime.h"
+
+// The wire contract (plugin protocol 5) is in MCPWireFraming.h: one JSON object per line,
+// ended by one line feed, both directions. This file is the socket loop around it. The
+// rule it must never break: bytes go to the JSON parser only as a COMPLETE frame — the
+// engine's parser asserts (a fatal error) on a string that is cut off after a backslash.
+
+namespace
+{
+	// A client that connects and never sends is dropped after this long.
+	const double FirstByteBudgetSeconds = 5.0;
+	// Bytes arrived, no terminator, and then nothing more for this long: the sender is not
+	// going to finish the frame. In practice this is a client that does not terminate its
+	// commands (an MCP server older than protocol 5, or a hand-written script) — it gets an
+	// explicit error instead of the old behaviour of parsing whatever had arrived.
+	const double UnterminatedFrameBudgetSeconds = 2.0;
+	// A reply the client is not draining is abandoned after this long without progress.
+	const double SendStallBudgetSeconds = 30.0;
+
+	/** The uniform error envelope, for failures that never reach a command handler. */
+	FString MakeTransportError(const FString& Message, EMCPErrorCode Code, const FString& Hint, const TSharedPtr<FJsonObject>& Result = nullptr)
+	{
+		const TSharedRef<FJsonObject> Envelope = MakeShared<FJsonObject>();
+		Envelope->SetStringField(TEXT("status"), TEXT("error"));
+		Envelope->SetStringField(TEXT("error"), Message);
+		Envelope->SetStringField(TEXT("error_code"), FMCPCommonUtils::MCPErrorCodeToString(Code));
+		if (!Hint.IsEmpty())
+		{
+			Envelope->SetStringField(TEXT("error_hint"), Hint);
+		}
+		if (Result.IsValid())
+		{
+			Envelope->SetObjectField(TEXT("result"), Result);
+		}
+
+		FString Out;
+		const TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&Out);
+		FJsonSerializer::Serialize(Envelope, Writer);
+		return Out;
+	}
+
+	/**
+	 * Send one reply frame, whole. The socket is non-blocking, so a full kernel send buffer
+	 * (a multi-megabyte reply the client has not drained yet) surfaces as EWOULDBLOCK —
+	 * that is back-pressure, not a failure: wait for writability and continue, bounded by
+	 * a no-progress budget. False when the reply could not be completed; the connection
+	 * must then be closed, because a truncated frame can never be finished on it.
+	 */
+	bool SendFrame(FSocket& Socket, const FString& Json)
+	{
+		TArray<uint8> Bytes;
+		MCPWire::EncodeFrame(Json, Bytes);
+
+		int32 TotalBytesSent = 0;
+		double LastProgressSeconds = FPlatformTime::Seconds();
+		while (TotalBytesSent < Bytes.Num())
+		{
+			int32 BytesSent = 0;
+			if (!Socket.Send(Bytes.GetData() + TotalBytesSent, Bytes.Num() - TotalBytesSent, BytesSent))
+			{
+				const ESocketErrors SendError = ISocketSubsystem::Get()->GetLastErrorCode();
+				if (SendError == SE_EWOULDBLOCK &&
+					(FPlatformTime::Seconds() - LastProgressSeconds) < SendStallBudgetSeconds)
+				{
+					Socket.Wait(ESocketWaitConditions::WaitForWrite, FTimespan::FromMilliseconds(100));
+					continue;
+				}
+				UE_LOG(LogUnrealMCP, Error, TEXT("MCPServerRunnable: Failed to send response after %d/%d bytes - Error code: %d"),
+					TotalBytesSent, Bytes.Num(), (int32)SendError);
+				return false;
+			}
+
+			if (BytesSent > 0)
+			{
+				LastProgressSeconds = FPlatformTime::Seconds();
+				TotalBytesSent += BytesSent;
+			}
+			else if ((FPlatformTime::Seconds() - LastProgressSeconds) >= SendStallBudgetSeconds)
+			{
+				UE_LOG(LogUnrealMCP, Error, TEXT("MCPServerRunnable: Response stalled after %d/%d bytes"), TotalBytesSent, Bytes.Num());
+				return false;
+			}
+			else
+			{
+				Socket.Wait(ESocketWaitConditions::WaitForWrite, FTimespan::FromMilliseconds(100));
+			}
+		}
+
+		UE_LOG(LogUnrealMCP, Verbose, TEXT("MCPServerRunnable: Response sent (%d bytes)"), TotalBytesSent);
+		return true;
+	}
+}
 
 FMCPServerRunnable::FMCPServerRunnable(UMCPBridge* InBridge, TSharedPtr<FSocket> InListenerSocket)
     : Bridge(InBridge)
@@ -33,205 +126,22 @@ bool FMCPServerRunnable::Init()
 uint32 FMCPServerRunnable::Run()
 {
     UE_LOG(LogUnrealMCP, Verbose, TEXT("MCPServerRunnable: Server thread starting..."));
-    
+
     while (bRunning)
     {
         bool bPending = false;
         if (ListenerSocket->HasPendingConnection(bPending) && bPending)
         {
-            UE_LOG(LogUnrealMCP, Verbose, TEXT("MCPServerRunnable: Client connection pending, accepting..."));
-            
             ClientSocket = MakeShareable(ListenerSocket->Accept(TEXT("MCPClient")));
             if (ClientSocket.IsValid())
             {
-                UE_LOG(LogUnrealMCP, Verbose, TEXT("MCPServerRunnable: Client connection accepted"));
-                
                 // Set socket options to improve connection stability
                 ClientSocket->SetNoDelay(true);
                 int32 SocketBufferSize = 65536;  // 64KB buffer
                 ClientSocket->SetSendBufferSize(SocketBufferSize, SocketBufferSize);
                 ClientSocket->SetReceiveBufferSize(SocketBufferSize, SocketBufferSize);
-                
-                uint8 Buffer[8192];
-                // Accumulate bytes across Recv calls until the buffer forms a complete JSON object. The client
-                // framing (server/src/bridge/connection.ts) is connection-per-command, NO delimiter, "read until
-                // parseable"; a single Recv is NOT guaranteed to hold the whole command (TCP can split it, and a
-                // large command such as a big material Custom-node HLSL body exceeds one 8KB buffer). The old code
-                // parsed each Recv in isolation and silently dropped any split/oversized command as "non-JSON",
-                // never replying -> the client saw the socket close. Now we read until the buffer parses.
-                TArray<uint8> MessageBytes;
-                // The accepted socket inherits the listener's NON-BLOCKING mode, and on a stream socket
-                // FSocketBSD::Recv reports "no data yet" (EWOULDBLOCK) as success with BytesRead == 0 — the
-                // same shape this loop used to read as "client disconnected". So a connection accepted a
-                // moment before its payload arrived (or a command split across TCP segments) was abandoned
-                // unanswered; the client then saw the socket close with no reply when the NEXT accept
-                // replaced it. Wait for readability first: only a readable socket that then fails to yield
-                // bytes is a real close. Idle budgets bound a client that connects and never sends.
-                const double FirstByteBudgetSeconds = 5.0;
-                const double PartialMessageBudgetSeconds = 30.0;
-                double LastActivitySeconds = FPlatformTime::Seconds();
-                while (bRunning)
-                {
-                    if (!ClientSocket->Wait(ESocketWaitConditions::WaitForRead, FTimespan::FromMilliseconds(50)))
-                    {
-                        const double IdleSeconds = FPlatformTime::Seconds() - LastActivitySeconds;
-                        const double BudgetSeconds = MessageBytes.Num() > 0 ? PartialMessageBudgetSeconds : FirstByteBudgetSeconds;
-                        if (IdleSeconds > BudgetSeconds)
-                        {
-                            UE_LOG(LogUnrealMCP, Warning, TEXT("MCPServerRunnable: Dropping idle client after %.1fs (%d buffered bytes, no complete command)"),
-                                   IdleSeconds, MessageBytes.Num());
-                            break;
-                        }
-                        continue;
-                    }
 
-                    int32 BytesRead = 0;
-                    if (ClientSocket->Recv(Buffer, sizeof(Buffer) - 1, BytesRead))
-                    {
-                        if (BytesRead == 0)
-                        {
-                            // Readable but nothing delivered: a spurious wake-up, not a close (a close makes
-                            // Recv return false on a stream socket). Go back to waiting.
-                            continue;
-                        }
-                        LastActivitySeconds = FPlatformTime::Seconds();
-
-                        // Append this chunk and try to parse the FULL accumulated buffer.
-                        MessageBytes.Append(Buffer, BytesRead);
-                        TArray<uint8> NullTerminated = MessageBytes;
-                        NullTerminated.Add(0);
-                        FString ReceivedText = UTF8_TO_TCHAR(NullTerminated.GetData());
-
-                        // Parse JSON (a partial command will simply fail to deserialize -> keep reading)
-                        TSharedPtr<FJsonObject> JsonObject;
-                        TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(ReceivedText);
-
-                        if (FJsonSerializer::Deserialize(Reader, JsonObject) && JsonObject.IsValid())
-                        {
-                            // Complete command received — consume the accumulator.
-                            MessageBytes.Reset();
-                            UE_LOG(LogUnrealMCP, Verbose, TEXT("MCPServerRunnable: Received: %s"), *ReceivedText);
-
-                            // Get command type
-                            FString CommandType;
-                            if (JsonObject->TryGetStringField(TEXT("type"), CommandType))
-                            {
-                                UE_LOG(LogUnrealMCP, Verbose, TEXT("MCPServerRunnable: Executing command: %s"), *CommandType);
-
-                                // How long the client will wait for this command (top-level
-                                // `wait_budget_ms`, next to `type` / `params`). The bridge stops
-                                // waiting for the game thread at that point instead of holding this
-                                // thread — its only one — behind a reply nobody will read. Absent
-                                // (an older MCP server) = no bound, as before.
-                                double WaitBudgetMs = 0.0;
-                                JsonObject->TryGetNumberField(TEXT("wait_budget_ms"), WaitBudgetMs);
-                                const double WaitBudgetSeconds = WaitBudgetMs > 0.0 ? FMath::Max(WaitBudgetMs / 1000.0, 1.0) : 0.0;
-
-                                // Execute command
-                                FString Response = Bridge->ExecuteCommand(CommandType, JsonObject->GetObjectField(TEXT("params")), WaitBudgetSeconds);
-
-                                UE_LOG(LogUnrealMCP, Verbose, TEXT("MCPServerRunnable: Command executed, response length: %d"), Response.Len());
-
-                                // Log response for debugging (truncated for large responses)
-                                FString LogResponse = Response.Len() > 200 ? Response.Left(200) + TEXT("...") : Response;
-                                UE_LOG(LogUnrealMCP, Verbose, TEXT("MCPServerRunnable: Sending response (%d bytes): %s"),
-                                       Response.Len(), *LogResponse);
-
-                                // Convert to UTF8 once
-                                FTCHARToUTF8 UTF8Response(*Response);
-                                const uint8* DataToSend = (const uint8*)UTF8Response.Get();
-                                int32 TotalDataSize = UTF8Response.Length();
-                                int32 TotalBytesSent = 0;
-                                bool bSuccess = true;
-
-                                // Send all data in a loop (TCP may not send everything at once). The socket is
-                                // non-blocking, so a full kernel send buffer (a multi-megabyte response the client
-                                // has not drained yet) surfaces as EWOULDBLOCK — that is back-pressure, not a
-                                // failure: wait for writability and continue, bounded by a no-progress budget.
-                                const double SendStallBudgetSeconds = 30.0;
-                                double LastSendProgressSeconds = FPlatformTime::Seconds();
-                                while (TotalBytesSent < TotalDataSize)
-                                {
-                                    int32 BytesSent = 0;
-                                    bool bSendResult = ClientSocket->Send(DataToSend + TotalBytesSent,
-                                                                          TotalDataSize - TotalBytesSent,
-                                                                          BytesSent);
-
-                                    if (!bSendResult)
-                                    {
-                                        const ESocketErrors SendError = ISocketSubsystem::Get()->GetLastErrorCode();
-                                        if (SendError == SE_EWOULDBLOCK &&
-                                            (FPlatformTime::Seconds() - LastSendProgressSeconds) < SendStallBudgetSeconds)
-                                        {
-                                            ClientSocket->Wait(ESocketWaitConditions::WaitForWrite, FTimespan::FromMilliseconds(100));
-                                            continue;
-                                        }
-                                        UE_LOG(LogUnrealMCP, Error, TEXT("MCPServerRunnable: Failed to send response after %d/%d bytes - Error code: %d"),
-                                               TotalBytesSent, TotalDataSize, (int32)SendError);
-                                        bSuccess = false;
-                                        break;
-                                    }
-
-                                    LastSendProgressSeconds = FPlatformTime::Seconds();
-                                    TotalBytesSent += BytesSent;
-                                    UE_LOG(LogUnrealMCP, Verbose, TEXT("MCPServerRunnable: Sent %d bytes (%d/%d total)"),
-                                           BytesSent, TotalBytesSent, TotalDataSize);
-                                }
-
-                                if (bSuccess)
-                                {
-                                    UE_LOG(LogUnrealMCP, Verbose, TEXT("MCPServerRunnable: Response sent successfully (%d bytes)"),
-                                           TotalBytesSent);
-                                }
-                                // The command may have run for a long time; restart the idle clock so the
-                                // client has a full budget to read the reply and close.
-                                LastActivitySeconds = FPlatformTime::Seconds();
-                                if (!bSuccess)
-                                {
-                                    // A truncated reply can never be completed on this connection — close it
-                                    // now so the client fails fast instead of waiting out its receive timeout.
-                                    break;
-                                }
-                            }
-                            else
-                            {
-                                UE_LOG(LogUnrealMCP, Warning, TEXT("MCPServerRunnable: Missing 'type' field in command"));
-                            }
-                        }
-                        else
-                        {
-                            // Not a complete JSON object yet. If the buffer doesn't even START with '{' it's a port
-                            // PROBE (e.g. an HTTP readiness GET `curl http://127.0.0.1:55557/` -> `GET / HTTP/1.1`),
-                            // not an MCP command — drop it. Otherwise it's a partial command split across TCP
-                            // segments: keep the bytes and read more (the next Recv appends and we re-parse). A hard
-                            // cap bounds a garbage / never-terminating stream.
-                            int32 Ws = 0;
-                            while (Ws < MessageBytes.Num() && (MessageBytes[Ws] == ' ' || MessageBytes[Ws] == '\t' || MessageBytes[Ws] == '\r' || MessageBytes[Ws] == '\n'))
-                            {
-                                ++Ws;
-                            }
-                            const bool bLooksLikeJson = (Ws < MessageBytes.Num()) && (MessageBytes[Ws] == '{');
-                            if (!bLooksLikeJson || MessageBytes.Num() > 16 * 1024 * 1024)
-                            {
-                                UE_LOG(LogUnrealMCP, Verbose, TEXT("MCPServerRunnable: Discarding %d bytes (non-JSON probe or oversized)"), MessageBytes.Num());
-                                MessageBytes.Reset();
-                                // Not an MCP client — hang up rather than hold the (single) server thread
-                                // for the idle budget while a probe waits for a reply it will never get.
-                                break;
-                            }
-                        }
-                    }
-                    else
-                    {
-                        // Recv returned false on a READABLE stream socket: a graceful close (recv == 0) or a
-                        // hard error. (EWOULDBLOCK never lands here — FSocketBSD::Recv reports it as success
-                        // with zero bytes, handled above — and the error code is not reset by a graceful
-                        // close, so it must not be used to decide whether to keep reading.)
-                        UE_LOG(LogUnrealMCP, Verbose, TEXT("MCPServerRunnable: Client disconnected (last error code: %d)"),
-                               (int32)ISocketSubsystem::Get()->GetLastErrorCode());
-                        break;
-                    }
-                }
+                ServeClient(*ClientSocket);
 
                 // Close this connection NOW rather than leaving it open until the next accept replaces the
                 // pointer: connection-per-command clients have already closed, and anything else (a dropped
@@ -244,13 +154,165 @@ uint32 FMCPServerRunnable::Run()
                 UE_LOG(LogUnrealMCP, Warning, TEXT("MCPServerRunnable: Failed to accept client connection"));
             }
         }
-        
+
         // Small sleep to prevent tight loop
         FPlatformProcess::Sleep(0.1f);
     }
-    
+
     UE_LOG(LogUnrealMCP, Verbose, TEXT("MCPServerRunnable: Server thread stopping"));
     return 0;
+}
+
+void FMCPServerRunnable::ServeClient(FSocket& Socket)
+{
+    uint8 ReceiveBuffer[8192];
+    MCPWire::FFrameAccumulator Frames(MCPWire::MaxCommandFrameBytes);
+    TArray<uint8> Frame;
+    double LastActivitySeconds = FPlatformTime::Seconds();
+
+    while (bRunning)
+    {
+        // 1. Bytes that do not even START a JSON object are a port PROBE (an HTTP readiness
+        //    GET — which has line feeds of its own), not a client: hang up rather than answer
+        //    each of its lines, or hold the (single) server thread while it waits for a
+        //    reply it will never get.
+        const uint8 FirstByte = Frames.FirstSignificantByte();
+        if (FirstByte != 0 && FirstByte != '{')
+        {
+            UE_LOG(LogUnrealMCP, Verbose, TEXT("MCPServerRunnable: Discarding %d bytes (not an MCP command)"), Frames.NumBuffered());
+            return;
+        }
+
+        // 2. Run every COMPLETE frame already buffered. Nothing below this block ever parses.
+        const MCPWire::EFrameStatus Status = Frames.Poll(Frame);
+        if (Status == MCPWire::EFrameStatus::TooLarge)
+        {
+            UE_LOG(LogUnrealMCP, Warning, TEXT("MCPServerRunnable: Command frame over %d bytes refused"), MCPWire::MaxCommandFrameBytes);
+            SendFrame(Socket, MakeTransportError(
+                FString::Printf(TEXT("Command frame larger than %d bytes (%d MB) — refused, nothing was run."),
+                    MCPWire::MaxCommandFrameBytes, MCPWire::MaxCommandFrameBytes / (1024 * 1024)),
+                EMCPErrorCode::InvalidArgument,
+                TEXT("One command is one line of JSON ended by a line feed, at most 16 MB. Put large data in a file and pass its path (editor_python_run takes `file`).")));
+            return;
+        }
+        if (Status == MCPWire::EFrameStatus::Ready)
+        {
+            const bool bKeepConnection = HandleFrame(Socket, Frame);
+            // The command may have run for a long time; restart the idle clock so the
+            // client has a full budget to read the reply and close.
+            LastActivitySeconds = FPlatformTime::Seconds();
+            if (!bKeepConnection)
+            {
+                return;
+            }
+            continue;
+        }
+
+        // 3. No complete frame: wait for more bytes. The accepted socket inherits the listener's NON-BLOCKING mode, and on a
+        //    stream socket FSocketBSD::Recv reports "no data yet" (EWOULDBLOCK) as success with
+        //    BytesRead == 0, so readability is checked first: only a readable socket that then fails to
+        //    yield bytes is a real close.
+        if (!Socket.Wait(ESocketWaitConditions::WaitForRead, FTimespan::FromMilliseconds(50)))
+        {
+            const double IdleSeconds = FPlatformTime::Seconds() - LastActivitySeconds;
+            if (FirstByte != 0)
+            {
+                if (IdleSeconds > UnterminatedFrameBudgetSeconds)
+                {
+                    UE_LOG(LogUnrealMCP, Warning, TEXT("MCPServerRunnable: %d bytes received with no frame terminator for %.1fs — refusing (unterminated command)"),
+                        Frames.NumBuffered(), IdleSeconds);
+                    // `result.ready` is for a server that predates protocol 5: its boot gate sends an
+                    // (unterminated) mcp_status and waits for `ready` — without it that server would
+                    // poll for two minutes and report "editor still initializing". With it, that
+                    // server's real command comes through here next and its caller sees THIS error.
+                    const TSharedRef<FJsonObject> Mismatch = MakeShared<FJsonObject>();
+                    Mismatch->SetBoolField(TEXT("ready"), true);
+                    Mismatch->SetNumberField(TEXT("protocol"), MCPEditorState::PluginProtocol);
+                    Mismatch->SetBoolField(TEXT("protocol_mismatch"), true);
+                    SendFrame(Socket, MakeTransportError(
+                        FString::Printf(TEXT("Unterminated command: %d bytes arrived without the line feed that ends a command, so nothing was run. This editor plugin speaks bridge protocol %d: one JSON object per line, ended by a line feed (\\n)."),
+                            Frames.NumBuffered(), MCPEditorState::PluginProtocol),
+                        EMCPErrorCode::InvalidArgument,
+                        TEXT("The sender predates plugin protocol 5. Restart the MCP server from the same checkout as this plugin; a script that talks to the bridge directly must append \"\\n\" to the JSON it sends."),
+                        Mismatch));
+                    return;
+                }
+            }
+            else if (IdleSeconds > FirstByteBudgetSeconds)
+            {
+                UE_LOG(LogUnrealMCP, Verbose, TEXT("MCPServerRunnable: Dropping idle client after %.1fs"), IdleSeconds);
+                return;
+            }
+            continue;
+        }
+
+        int32 BytesRead = 0;
+        if (!Socket.Recv(ReceiveBuffer, sizeof(ReceiveBuffer), BytesRead))
+        {
+            // Recv returned false on a READABLE stream socket: a graceful close (recv == 0) or a
+            // hard error. (EWOULDBLOCK never lands here — FSocketBSD::Recv reports it as success
+            // with zero bytes — and the error code is not reset by a graceful close, so it must
+            // not be used to decide whether to keep reading.)
+            UE_LOG(LogUnrealMCP, Verbose, TEXT("MCPServerRunnable: Client disconnected (%d unterminated bytes dropped)"), Frames.NumBuffered());
+            return;
+        }
+        if (BytesRead > 0)
+        {
+            // Readable but nothing delivered (BytesRead == 0) is a spurious wake-up, not a close.
+            LastActivitySeconds = FPlatformTime::Seconds();
+            Frames.Append(ReceiveBuffer, BytesRead);
+        }
+    }
+}
+
+bool FMCPServerRunnable::HandleFrame(FSocket& Socket, const TArray<uint8>& Frame)
+{
+    // The ONE place a command is parsed, and only ever with a complete frame.
+    TSharedPtr<FJsonObject> Command;
+    FString ParseError;
+    if (!MCPWire::ParseFrame(Frame, Command, ParseError))
+    {
+        UE_LOG(LogUnrealMCP, Warning, TEXT("MCPServerRunnable: Refusing a %d-byte frame: %s"), Frame.Num(), *ParseError);
+        return SendFrame(Socket, MakeTransportError(
+            FString::Printf(TEXT("Malformed command (%d bytes): %s. Nothing was run."), Frame.Num(), *ParseError),
+            EMCPErrorCode::InvalidArgument,
+            TEXT("A command is one JSON object {\"type\": ..., \"params\": {...}} on a single line, ended by a line feed.")));
+    }
+
+    FString CommandType;
+    if (!Command->TryGetStringField(TEXT("type"), CommandType) || CommandType.IsEmpty())
+    {
+        UE_LOG(LogUnrealMCP, Warning, TEXT("MCPServerRunnable: Missing 'type' field in command"));
+        return SendFrame(Socket, MakeTransportError(
+            TEXT("Command has no 'type' field. Nothing was run."),
+            EMCPErrorCode::InvalidArgument,
+            TEXT("A command is {\"type\": \"<command name>\", \"params\": {...}}.")));
+    }
+
+    TSharedPtr<FJsonObject> Params;
+    const TSharedPtr<FJsonObject>* ParamsField = nullptr;
+    if (Command->TryGetObjectField(TEXT("params"), ParamsField) && ParamsField != nullptr && ParamsField->IsValid())
+    {
+        Params = *ParamsField;
+    }
+    else
+    {
+        Params = MakeShared<FJsonObject>();
+    }
+
+    // How long the client will wait for this command (top-level `wait_budget_ms`, next to
+    // `type` / `params`). The bridge stops waiting for the game thread at that point
+    // instead of holding this thread — its only one — behind a reply nobody will read.
+    // Absent = no bound.
+    double WaitBudgetMs = 0.0;
+    Command->TryGetNumberField(TEXT("wait_budget_ms"), WaitBudgetMs);
+    const double WaitBudgetSeconds = WaitBudgetMs > 0.0 ? FMath::Max(WaitBudgetMs / 1000.0, 1.0) : 0.0;
+
+    UE_LOG(LogUnrealMCP, Verbose, TEXT("MCPServerRunnable: Executing command: %s (%d-byte frame)"), *CommandType, Frame.Num());
+    const FString Response = Bridge->ExecuteCommand(CommandType, Params, WaitBudgetSeconds);
+    UE_LOG(LogUnrealMCP, Verbose, TEXT("MCPServerRunnable: Command executed, response length: %d"), Response.Len());
+
+    return SendFrame(Socket, Response);
 }
 
 void FMCPServerRunnable::Stop()
@@ -261,179 +323,3 @@ void FMCPServerRunnable::Stop()
 void FMCPServerRunnable::Exit()
 {
 }
-
-void FMCPServerRunnable::HandleClientConnection(TSharedPtr<FSocket> InClientSocket)
-{
-    if (!InClientSocket.IsValid())
-    {
-        UE_LOG(LogUnrealMCP, Error, TEXT("MCPServerRunnable: Invalid client socket passed to HandleClientConnection"));
-        return;
-    }
-
-    UE_LOG(LogUnrealMCP, Verbose, TEXT("MCPServerRunnable: Starting to handle client connection"));
-    
-    // Set socket options for better connection stability
-    InClientSocket->SetNonBlocking(false);
-    UE_LOG(LogUnrealMCP, Verbose, TEXT("MCPServerRunnable: Set socket to blocking mode"));
-    
-    // Properly read full message with timeout
-    const int32 MaxBufferSize = 4096;
-    uint8 Buffer[MaxBufferSize];
-    FString MessageBuffer;
-    
-    UE_LOG(LogUnrealMCP, Verbose, TEXT("MCPServerRunnable: Starting message receive loop"));
-    
-    while (bRunning && InClientSocket.IsValid())
-    {
-        // Log socket state
-        bool bIsConnected = InClientSocket->GetConnectionState() == SCS_Connected;
-        UE_LOG(LogUnrealMCP, Verbose, TEXT("MCPServerRunnable: Socket state - Connected: %s"), 
-               bIsConnected ? TEXT("true") : TEXT("false"));
-        
-        // Log pending data status before receive
-        uint32 PendingDataSize = 0;
-        bool HasPendingData = InClientSocket->HasPendingData(PendingDataSize);
-        UE_LOG(LogUnrealMCP, Verbose, TEXT("MCPServerRunnable: Before Recv - HasPendingData=%s, Size=%d"), 
-               HasPendingData ? TEXT("true") : TEXT("false"), PendingDataSize);
-        
-        // Try to receive data with timeout
-        int32 BytesRead = 0;
-        bool bReadSuccess = false;
-        
-        UE_LOG(LogUnrealMCP, Verbose, TEXT("MCPServerRunnable: Attempting to receive data..."));
-        bReadSuccess = InClientSocket->Recv(Buffer, MaxBufferSize - 1, BytesRead, ESocketReceiveFlags::None);
-        
-        UE_LOG(LogUnrealMCP, Verbose, TEXT("MCPServerRunnable: Recv attempt complete - Success=%s, BytesRead=%d"), 
-               bReadSuccess ? TEXT("true") : TEXT("false"), BytesRead);
-        
-        if (BytesRead > 0)
-        {
-            // Log raw data for debugging
-            FString HexData;
-            for (int32 i = 0; i < FMath::Min(BytesRead, 50); ++i)
-            {
-                HexData += FString::Printf(TEXT("%02X "), Buffer[i]);
-            }
-            UE_LOG(LogUnrealMCP, Verbose, TEXT("MCPServerRunnable: Raw data (first 50 bytes hex): %s%s"), 
-                   *HexData, BytesRead > 50 ? TEXT("...") : TEXT(""));
-            
-            // Convert and log received data
-            Buffer[BytesRead] = 0; // Null terminate
-            FString ReceivedData = UTF8_TO_TCHAR(Buffer);
-            UE_LOG(LogUnrealMCP, Verbose, TEXT("MCPServerRunnable: Received data as string: '%s'"), *ReceivedData);
-            
-            // Append to message buffer
-            MessageBuffer.Append(ReceivedData);
-            
-            // Process complete messages (messages are terminated with newline)
-            if (MessageBuffer.Contains(TEXT("\n")))
-            {
-                UE_LOG(LogUnrealMCP, Verbose, TEXT("MCPServerRunnable: Newline detected in buffer, processing messages"));
-                
-                TArray<FString> Messages;
-                MessageBuffer.ParseIntoArray(Messages, TEXT("\n"), true);
-                
-                UE_LOG(LogUnrealMCP, Verbose, TEXT("MCPServerRunnable: Found %d message(s) in buffer"), Messages.Num());
-                
-                // Process all complete messages
-                for (int32 i = 0; i < Messages.Num() - 1; ++i)
-                {
-                    UE_LOG(LogUnrealMCP, Verbose, TEXT("MCPServerRunnable: Processing message %d: '%s'"), 
-                           i + 1, *Messages[i]);
-                    ProcessMessage(InClientSocket, Messages[i]);
-                }
-                
-                // Keep any incomplete message in the buffer
-                MessageBuffer = Messages.Num() > 0 ? Messages.Last() : FString();
-                UE_LOG(LogUnrealMCP, Verbose, TEXT("MCPServerRunnable: Remaining buffer after processing: %s"), 
-                       *MessageBuffer);
-            }
-            else
-            {
-                UE_LOG(LogUnrealMCP, Verbose, TEXT("MCPServerRunnable: No complete message yet (no newline detected)"));
-            }
-        }
-        else if (!bReadSuccess)
-        {
-            UE_LOG(LogUnrealMCP, Warning, TEXT("MCPServerRunnable: Connection closed or error occurred - Last error: %d"), 
-                   (int32)ISocketSubsystem::Get()->GetLastErrorCode());
-            break;
-        }
-        
-        // Small sleep to prevent tight loop
-        FPlatformProcess::Sleep(0.01f);
-    }
-    
-    UE_LOG(LogUnrealMCP, Verbose, TEXT("MCPServerRunnable: Exited message receive loop"));
-}
-
-void FMCPServerRunnable::ProcessMessage(TSharedPtr<FSocket> Client, const FString& Message)
-{
-    UE_LOG(LogUnrealMCP, Verbose, TEXT("MCPServerRunnable: Processing message: %s"), *Message);
-    
-    // Parse message as JSON
-    TSharedPtr<FJsonObject> JsonMessage;
-    TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Message);
-    
-    if (!FJsonSerializer::Deserialize(Reader, JsonMessage) || !JsonMessage.IsValid())
-    {
-        UE_LOG(LogUnrealMCP, Warning, TEXT("MCPServerRunnable: Failed to parse message as JSON"));
-        return;
-    }
-    
-    // Extract command type and parameters using MCP protocol format
-    FString CommandType;
-    TSharedPtr<FJsonObject> Params = MakeShareable(new FJsonObject());
-    
-    if (!JsonMessage->TryGetStringField(TEXT("command"), CommandType))
-    {
-        UE_LOG(LogUnrealMCP, Warning, TEXT("MCPServerRunnable: Message missing 'command' field"));
-        return;
-    }
-    
-    // Parameters are optional in MCP protocol
-    if (JsonMessage->HasField(TEXT("params")))
-    {
-        TSharedPtr<FJsonValue> ParamsValue = JsonMessage->TryGetField(TEXT("params"));
-        if (ParamsValue.IsValid() && ParamsValue->Type == EJson::Object)
-        {
-            Params = ParamsValue->AsObject();
-        }
-    }
-    
-    UE_LOG(LogUnrealMCP, Verbose, TEXT("MCPServerRunnable: Executing command: %s"), *CommandType);
-    
-    // Execute command
-    FString Response = Bridge->ExecuteCommand(CommandType, Params);
-    
-    // Send response with newline terminator
-    Response += TEXT("\n");
-
-    UE_LOG(LogUnrealMCP, Verbose, TEXT("MCPServerRunnable: Sending response (%d bytes): %s"),
-           Response.Len(), *Response);
-
-    // Convert to UTF8 once
-    FTCHARToUTF8 UTF8Response(*Response);
-    const uint8* DataToSend = (const uint8*)UTF8Response.Get();
-    int32 TotalDataSize = UTF8Response.Length();
-    int32 TotalBytesSent = 0;
-
-    // Send all data in a loop (TCP may not send everything at once)
-    while (TotalBytesSent < TotalDataSize)
-    {
-        int32 BytesSent = 0;
-        if (!Client->Send(DataToSend + TotalBytesSent, TotalDataSize - TotalBytesSent, BytesSent))
-        {
-            UE_LOG(LogUnrealMCP, Error, TEXT("MCPServerRunnable: Failed to send response after %d/%d bytes"),
-                   TotalBytesSent, TotalDataSize);
-            return;
-        }
-
-        TotalBytesSent += BytesSent;
-        UE_LOG(LogUnrealMCP, Verbose, TEXT("MCPServerRunnable: Sent %d bytes (%d/%d total)"),
-               BytesSent, TotalBytesSent, TotalDataSize);
-    }
-
-    UE_LOG(LogUnrealMCP, Verbose, TEXT("MCPServerRunnable: Response sent successfully (%d bytes)"),
-           TotalBytesSent);
-} 

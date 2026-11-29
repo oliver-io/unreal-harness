@@ -8,7 +8,11 @@
 class UMCPBridge;
 
 /**
- * Runnable class for the MCP server thread
+ * Runnable class for the MCP server thread.
+ *
+ * Wire contract (plugin protocol 5, Private/MCPWireFraming.h): one JSON object per line,
+ * ended by one line feed, in both directions. A command is parsed only once its
+ * terminator has arrived — never from a partial buffer.
  */
 class FMCPServerRunnable : public FRunnable
 {
@@ -23,12 +27,14 @@ public:
 	virtual void Exit() override;
 
 protected:
-	void HandleClientConnection(TSharedPtr<FSocket> ClientSocket);
-	void ProcessMessage(TSharedPtr<FSocket> Client, const FString& Message);
+	/** Serve one accepted connection until it closes, idles out or misbehaves. */
+	void ServeClient(FSocket& Socket);
+	/** Parse, run and answer ONE complete frame. False when the connection must be closed. */
+	bool HandleFrame(FSocket& Socket, const TArray<uint8>& Frame);
 
 private:
 	UMCPBridge* Bridge;
 	TSharedPtr<FSocket> ListenerSocket;
 	TSharedPtr<FSocket> ClientSocket;
 	bool bRunning;
-}; 
+};

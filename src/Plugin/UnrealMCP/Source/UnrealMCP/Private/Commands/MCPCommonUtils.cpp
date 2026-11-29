@@ -241,7 +241,8 @@ bool FMCPCommonUtils::IsBlockedFromDryRun(const FString& CommandType)
         TEXT("bp_rename_function"),
         TEXT("bp_reparent"),
         TEXT("bp_set_class_replication"),
-        TEXT("bp_set_component_property"),
+        // bp_set_component_property left this list: it has a native dry_run preview
+        // (MCPBlueprintComponentTemplates::PreviewPropertyWrite).
         TEXT("bp_set_default_value"),
         TEXT("bp_set_event_replication"),
         TEXT("bp_set_inner_node_property"),

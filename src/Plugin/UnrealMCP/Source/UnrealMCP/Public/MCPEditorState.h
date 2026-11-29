@@ -49,8 +49,14 @@ namespace MCPEditorState
 	 *       mcp_status.game_thread_command / python_in_flight; pie_capture_from_pose
 	 *       verifies the pose against the frame that was actually rendered and
 	 *       reports it (rendered_pose).
+	 *   5 — LINE FRAMING on the wire (Private/MCPWireFraming.h): every command and every
+	 *       reply is one JSON object on one line ended by a line feed, and a command is
+	 *       parsed only once its terminator arrived. An unterminated command (a sender
+	 *       older than this level) is answered with an explicit error, never parsed.
+	 *       Also: navigation_query, bp_set_component_property dry_run,
+	 *       pie_capture_from_pose viewport_size / degenerate-viewport refusal.
 	 */
-	constexpr int32 PluginProtocol = 4;
+	constexpr int32 PluginProtocol = 5;
 
 	/**
 	 * Bind whatever can be bound right now. Idempotent — call it at subsystem

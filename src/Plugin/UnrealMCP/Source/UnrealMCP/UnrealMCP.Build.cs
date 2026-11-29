@@ -73,6 +73,7 @@ public class UnrealMCP : ModuleRules
 				"StateTreeEditorModule", // UStateTreeEditorData, UStateTreeState, editor node types
 				"PropertyBindingUtils", // FPropertyBindingPath, FPropertyBindingBindingCollection (5.7+)
 				"AIModule",           // AAIController, UAIPerceptionComponent, EQS types
+				"NavigationSystem",   // UNavigationSystemV1, ANavigationData, ARecastNavMesh (navigation_* queries)
 				"GameplayTags",       // FGameplayTag parameter handling in StateTree
 				"GameplayStateTreeModule", // UStateTreeComponent (runtime AI component)
 				"RHI",                    // GMaxRHIShaderPlatform for material compile error access

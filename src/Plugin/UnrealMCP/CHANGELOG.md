@@ -5,6 +5,78 @@ change that alters behavior.
 
 ## Unreleased
 
+- **Plugin 1.3 / protocol 5 — line-framed wire (the read loop can no longer crash the
+  editor), capture refuses a minimized window, component-property dry run, navigation
+  queries (2026-11-29, round 5).** Ledger: `docs/BUGS.md` GAP-099 … GAP-102.
+  **Uncompiled as of this entry** — every engine API used was read in the 5.7 source
+  first. `UnrealMCP.uplugin` Version 4 / VersionName 1.3;
+  `MCPEditorState::PluginProtocol` = 5. **`.Build.cs` changed** (new dependency
+  `NavigationSystem`), headers changed, four new `.cpp` files → full build, not Live
+  Coding. No new UHT types. Compile risks, highest first:
+  (1) `MCPNavigationCommands.cpp` — the first use of `NavigationSystem` in the plugin:
+  `FNavigationSystem::GetCurrent<UNavigationSystemV1>(UWorld*)`, the public
+  `NavDataSet`, `GetDefaultNavDataInstance(FNavigationSystem::DontCreate)`,
+  `ProjectPointToNavigation(Point, FNavLocation&, Extent, const ANavigationData*)`
+  (two overloads differ in the 4th parameter's pointer type; an `ANavigationData*`
+  argument selects the nav-data one), `FPathFindingQuery(nullptr, *NavData, Start,
+  End)` (the `const UObject*` constructor), `FindPathSync(Query, Mode)`,
+  `ARecastNavMesh::GetNavMeshTilesCount()` through `Cast<ARecastNavMesh>(const
+  ANavigationData*)` (both classes are `MinimalAPI`; every member called is
+  individually exported or inline), `FBox::IsValid` read as a `uint8` member,
+  `FNavDataConfig::{Name, AgentRadius, AgentHeight, DefaultQueryExtent}`;
+  (2) `MCPWireFraming.h` — `FUTF8ToTCHAR(const ANSICHAR*, int32)` +
+  `FString::ConstructFromPtrSize(const TCHAR*, int32)`, `TArray::RemoveAt(Index,
+  Count)`, `Reader->GetErrorMessage()`;
+  (3) `MCPServerRunnable.{h,cpp}` rewritten: two members removed
+  (`HandleClientConnection`, `ProcessMessage` — dead code that also parsed raw lines),
+  two added (`ServeClient(FSocket&)`, `HandleFrame(FSocket&, const TArray<uint8>&)`);
+  anonymous-namespace helpers `MakeTransportError` / `SendFrame` and three `const
+  double` budgets (names checked unique in the module for unity builds);
+  `TryGetObjectField(FStringView, const TSharedPtr<FJsonObject>*&)`;
+  (4) `MCPCaptureGameViewportToFile` signature changed (`int32 MinDimension, FIntPoint&
+  OutSize, FString& OutProblem`) — defined in `MCPAutomationCommands.cpp`, re-declared in
+  `MCPAutomationCommands_PoseCapture.cpp`; `::IsIconic(HWND)`;
+  `SWindow::IsWindowMinimized()` (`Widgets/SWindow.h`); `IPlatformFile::MoveFile(To,
+  From)`;
+  (5) `MCPBlueprintComponentPreview.cpp` — `DuplicateObject<UActorComponent>(Template,
+  GetTransientPackage())`, `FProperty::ExportTextItem_Direct(FString&, const void*,
+  const void*, UObject*, int32)`, `UObject::IsIn`, `MarkAsGarbage()`;
+  (6) `FString::Printf` `%s` arguments that are `cond ? TEXT("…") : TEXT("…")`
+  conditionals of different lengths (both decay to `const TCHAR*`); the private header
+  `MCPNavigationCommands_Internal.h` included by bare name (resolved through the
+  module's `Private/Commands` include path, like `MCPPoseCapture_Internal.h`).
+  - **Wire framing (GAP-099).** One JSON object per line, ended by a line feed, both
+    directions. New `Private/MCPWireFraming.h` (header-only, pure): `FFrameAccumulator`
+    (splits the byte stream at line feeds, each byte scanned once, 16 MB frame limit),
+    `ParseFrame` (refuses anything that does not start with `{` and end with `}` BEFORE
+    the engine parser sees it, then parses once), `EncodeFrame` (UTF-8, raw CR/LF
+    stripped, terminator appended). `FMCPServerRunnable::ServeClient` reads into the
+    accumulator and calls `HandleFrame` only for complete frames; nothing else touches
+    the JSON parser. An unterminated command gets an explicit `invalid_argument` after
+    2 s of silence (with `result.ready/protocol/protocol_mismatch` so an older server's
+    boot gate surfaces it); an oversized or malformed frame, or one with no `type`, is
+    answered instead of dropped. **Breaking for raw clients:** a command must end in
+    `\n`. Replies are now one line (CR/LF layout removed) + `\n`.
+  - **`pie_capture_from_pose` (GAP-100).** A drawn frame counts toward verification only
+    when the PIE window is not minimized and the game viewport is at least 64 x 64
+    (`MCPPoseCapture::MinUsableViewportPixels`); the handler refuses up front when it is
+    not; the image is grabbed to `<path>.capturing`, checked (not iconic, client area and
+    cropped image ≥ 64 px) and only then moved to the output path. Result gains
+    `window_minimized`, `viewport_usable`, `image_size`.
+  - **`bp_set_component_property dry_run` (GAP-101).** New
+    `Private/Commands/MCPBlueprintComponentPreview.cpp`
+    (`MCPBlueprintComponentTemplates::PreviewPropertyWrite`): applies the value to a
+    transient duplicate of the effective template and reports before/after; runs before
+    `AcquireEditableTemplate`, so no override is created. The command left
+    `IsBlockedFromDryRun`.
+  - **`navigation_inspect` / `navigation_project_point` / `navigation_find_path`
+    (GAP-102).** New `FMCPNavigationCommands` (`Public/Commands/MCPNavigationCommands.h`,
+    `Private/Commands/MCPNavigationCommands.cpp` — dispatch, world resolution, inspect —
+    and `MCPNavigationCommands_Queries.cpp`, shared helpers in
+    `MCPNavigationCommands_Internal.h`), wired in `MCPBridge.{h,cpp}`.
+    Read-only; editor world or a running PIE world (the one with nav data that is not a
+    network client); never creates nav data.
+
 - **Plugin 1.2 / protocol 4 — pose capture that cannot lie, bounded bridge wait
   (2026-11-29, round 4).** Ledger: `docs/BUGS.md` GAP-097, GAP-098. **Uncompiled as of
   this entry** — every engine API used was read in the 5.7 source first. Compile risks,

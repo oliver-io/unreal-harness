@@ -1555,6 +1555,57 @@ TSharedPtr<FJsonObject> FMCPBlueprintCommands::HandleSetComponentProperty(const 
             EMCPErrorCode::NodeNotFound,
             TEXT("`component_name` matched no component on this Blueprint, on a parent Blueprint, or among the native parent class's components. bp_list_components lists all three (each entry says `inherited` and `origin`)."));
 
+    // dry_run: say what the write WOULD do — which template it lands on, whether an
+    // override would be created, the value now and after — and change nothing. This
+    // runs before AcquireEditableTemplate on purpose: that call is what creates the
+    // override for an inherited component.
+    if (FMCPCommonUtils::ParseDryRun(Params))
+    {
+        MCPBlueprintComponentTemplates::FWritePreview Preview;
+        FString PreviewError;
+        if (!MCPBlueprintComponentTemplates::PreviewPropertyWrite(Blueprint, Resolved, PropertyName, ValueField, Preview, PreviewError))
+            return FMCPCommonUtils::CreateErrorResponse(
+                FString::Printf(TEXT("dry_run: setting %s.%s would fail: %s"), *ComponentName, *PropertyName, *PreviewError),
+                EMCPErrorCode::InvalidArgument,
+                TEXT("Nothing was changed and no override was created. Verify the exact property name (dotted paths into structs/sub-objects are allowed) and a compatible value shape."));
+
+        const bool bInherited = Resolved.Origin != MCPBlueprintComponentTemplates::EOrigin::Own;
+        const TCHAR* WriteTarget =
+            Resolved.Origin == MCPBlueprintComponentTemplates::EOrigin::Own ? TEXT("own_template")
+            : Resolved.Origin == MCPBlueprintComponentTemplates::EOrigin::Native ? TEXT("class_default_component")
+            : TEXT("override_template");
+
+        TArray<TSharedPtr<FJsonValue>> Changed;
+        if (Preview.bWouldChange)
+        {
+            TSharedPtr<FJsonObject> Entry = MakeShared<FJsonObject>();
+            Entry->SetStringField(TEXT("node"), ComponentName);
+            Entry->SetStringField(TEXT("prop"), PropertyName);
+            Entry->SetStringField(TEXT("before"), Preview.Before);
+            Entry->SetStringField(TEXT("after"), Preview.After);
+            Changed.Add(MakeShared<FJsonValueObject>(Entry));
+        }
+        TSharedPtr<FJsonObject> Diff = MakeShared<FJsonObject>();
+        Diff->SetArrayField(TEXT("properties_changed"), Changed);
+        Diff->SetBoolField(TEXT("would_change"), Preview.bWouldChange);
+        Diff->SetBoolField(TEXT("would_create_override"), Preview.bWouldCreateOverride);
+
+        TSharedPtr<FJsonObject> Wrapped = FMCPCommonUtils::CreateDryRunResponse(Diff);
+        Wrapped->SetStringField(TEXT("component"), ComponentName);
+        Wrapped->SetStringField(TEXT("property"), PropertyName);
+        Wrapped->SetBoolField(TEXT("set"), false);
+        Wrapped->SetStringField(TEXT("origin"), MCPBlueprintComponentTemplates::OriginToString(Resolved.Origin));
+        Wrapped->SetBoolField(TEXT("inherited"), bInherited);
+        Wrapped->SetBoolField(TEXT("has_override"), Preview.bHasOverride);
+        Wrapped->SetBoolField(TEXT("would_create_override"), Preview.bWouldCreateOverride);
+        Wrapped->SetStringField(TEXT("write_target"), WriteTarget);
+        Wrapped->SetStringField(TEXT("before"), Preview.Before);
+        Wrapped->SetStringField(TEXT("after"), Preview.After);
+        Wrapped->SetBoolField(TEXT("would_change"), Preview.bWouldChange);
+        Wrapped->SetStringField(TEXT("template_path"), Preview.EffectiveTemplatePath);
+        return Wrapped;
+    }
+
     bool bCreatedOverride = false;
     FString AcquireError;
     UActorComponent* Template = MCPBlueprintComponentTemplates::AcquireEditableTemplate(Blueprint, Resolved, bCreatedOverride, AcquireError);
