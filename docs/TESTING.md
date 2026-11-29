@@ -109,9 +109,10 @@ window foregrounded + realtime on (`docs/BUGS.md` GAP-007).
 screenshot-based visual verdict, build a deterministic capture rig FIRST: a stored
 pose (location/rotation/FOV/aspect) that frames the subject with **zero stateful
 navigation** — no character driving, no camera flying (`CLAUDE.md` → VERBOTEN).
-Inside PIE the sanctioned primitive is `pie_capture_from_pose`, which spawns a
-transient camera at the stored pose and captures through the real game render
-path; the `/capture-pose` skill turns a human-framed editor viewport into that
+Inside PIE the sanctioned primitive is `pie_capture_from_pose`, which puts a rig
+camera at the stored pose, verifies the viewport drew from it (the result carries
+`rendered_pose` — assert it, it is a non-pixel oracle) and captures through the
+real game render path; the `/capture-pose` skill turns a human-framed editor viewport into that
 rig. Any later run re-captures the identical view with no human input — that
 reproducibility is what upgrades a screenshot from a guess to evidence. No rig →
 no verdict; fall back to asking the human to drive PIE.

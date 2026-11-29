@@ -169,7 +169,12 @@ deterministic captures: editor-viewport rig — `level_new` from an engine templ
 `editor_viewport_get_camera`) + `editor_screenshot mode=viewport`
 (`tests/skills/test_position_perceptual_directions.py` is the reference).
 `tests/skills/test_capture_pose_framing.py` (TASK-11) xfails on exactly this defect
-and self-unblocks when the capture path is fixed. **Status: open.**
+and self-unblocks when the capture path is fixed.
+**Update 2026-11-29 — the diagnosis above was wrong; see GAP-097.** The capture path was
+never the problem: the handler read the `{x,y,z}` / `{pitch,yaw,roll}` pose with an
+array-only parser, so every request was the world origin and every frame was the same
+picture. Fixed in source (plugin protocol 4), **not yet verified against a rendering
+editor** — the xfail stays until it is.
 
 ### `bp_set_event_replication` is dead code — never routed by the bridge
 
@@ -199,6 +204,9 @@ are never echoed back. Consequently the only way to validate a capture rig is a
 resolution) in the result so pose *application* becomes a deterministic metadata
 assertion, leaving only framing judgment to vision. See
 `docs/loops/skills/PROPOSALS.md` (TASK-7) for the companion skill-language proposal.
+**Update 2026-11-29 (GAP-097):** the result now carries `requested_pose`,
+`rendered_pose` (read from the viewport's own draw record), `pose_error`,
+`pose_verified` and `viewport_size`. Uncompiled / unverified live as of that date.
 
 ### PIE video recording requires a real RHI and Windows
 
@@ -1289,28 +1297,43 @@ advertise parameters the old plugin binary ignores (see GAP-076).
   `bp_get_variable_details {variable_name:"Speed"}` → `default_value` ≈ `123.5`,
   `default_source:"cdo"`, `defaults_differ:true`.
 
-## Live verification status of GAP-072 … GAP-089 (as of 2026-11-29)
+## Live verification status of GAP-072 … GAP-096 (as of 2026-11-29, second live pass)
 
-The entries above were written before their C++ had been compiled ("uncompiled" in
-their headings). They have since been compiled by a consuming project and exercised
-against its running editor. What that established — and, precisely, what it did not:
+The entries in this range were written before their C++ had been compiled ("uncompiled"
+/ "plugin rebuild" in their headings). They have since been compiled by a consuming
+project and exercised against its running editor, in two passes: the first covered
+GAP-072 … 089, the second (plugin protocol 3) re-checked the lease / map / modal / PIE
+world items and covered GAP-090 … 096. What that established — and, precisely, what it
+did not:
 
 | GAP | Live result |
 |---|---|
 | 072, 073, 074 | Verified. |
-| 075 | Cases (1), (2), (4) verified. **Case (3) NOT verified** — see the entry's "Live status". |
-| 076 | Cases (1), (3), (4) verified; (2) and (5) **partly** — see the entry's "Live status". |
+| 075 | Cases (1), (2), (4) verified. **Case (3) — the focus case — NOT verified**; see the entry's "Live status". |
+| 076 | Cases (1), (3), (4) verified; **(2) background window and (5) new window only partly** — the focus cases; see the entry's "Live status". |
 | 077 | No live result recorded (unit-tested only). |
 | 078 | Arguments verified by use (`MSYS_NO_PATHCONV=1`); the `scripts/*.sh` wrappers themselves were not exercised live. Environment variables were NOT covered → GAP-094. |
 | 079 | **Not verified live** (`start-server --restart` would have bounced the server the pass was using). Tested only with a stand-in process. |
-| 080, 081, 082, 083, 086, 089 | Verified. |
-| 084 | `pie_lease_release` verified for the free-lease case. A killed-client eviction was **not staged**. Found a defect in the same area → GAP-090. |
-| 085 | Reporting verified. `restore_editor_map` was deliberately **not run**: the recorded map was stale → GAP-091. |
+| 080 | Verified (strict parameters, both passes). |
+| 081 | Verified, both passes. Second pass: `actor_spawn world:"pie"` spawned a gameplay actor into the running session and the game interacted with it. The 2-player listen-server case (`net_mode:"listen_server"`) was **not staged**. |
+| 082, 083, 086, 089 | Verified (first pass). |
+| 084 | `pie_lease_release` verified for the free-lease case. A killed-client eviction (`session_gone`) was **not staged** in either pass. |
+| 085 | Verified in the second pass, together with GAP-091 (below). |
 | 087 | Dry run verified (reports an in-package redirector). **The real removal was not run.** |
-| 088 | Verified, with one defect in the reply → GAP-093. |
+| 088 | Verified in both passes; the defect found in the reply (→ GAP-093) is fixed and verified. |
+| 090 | **Verified:** a holder in continuous use for 10 min 20 s still held the lease (`you_hold:true`, `expires_in_ms` at the idle limit) and its first `pie_stop` succeeded (`pie_lease.state: released`). **Not staged:** the 6-minute-silence lapse followed by the holder's own `pie_stop` (`lease_lapsed`), and the killed-client eviction. The plugin-side `pie_get_state` session-id fix was not observed separately. |
+| 091 | **Verified:** `pie_start {map_path}` from another map → `editor_map_before_pie_start` names the displaced map during the session; `pie_stop {restore_editor_map:true}` → `editor_map_record:"current"`, `editor_map_restore.restored:true`, the editor back on the displaced map; afterwards the field is absent, as it was in three sessions that displaced nothing. **Not run:** `restore_editor_map:true` on a session that displaced nothing (expected `restored:false`). |
+| 092 | **FAILED live** — every capture was taken from the world origin and reported `captured` → **GAP-097** (fixed in source, uncompiled). |
+| 093 | **Verified** on a real two-button dialog: `mcp_status.modal_dialog.active:true`; another tool → `engine_modal_dialog … was NOT run`; `editor_modal_dismiss {button:"Cancel"}` → `dismissed:true, followup_dialog:false, modal_dialog:{active:false}`; a second dismiss → `dismissed:false`. **Not staged:** a dialog that opens a second dialog (`followup_dialog:true`). |
+| 094 | Tested in Git Bash with a stand-in wrapper only (see the entry); not part of either live pass. Not tested on MSYS2 proper. |
+| 095 | **Verified with PIE running:** `mcp_pie_world()` named the PIE world and `mcp_pie_spawn_actor()` spawned into it. New defect found while using the tool → **GAP-098** (a script that outlives the caller's patience took the bridge with it). |
+| 096 | **Verified** on a scratch copy of a real tree: `statetree_transition_move` dry run lists `transitions_moved`, the real move swaps `transition_order` and `statetree_read`'s `index`; `statetree_transition_add index:1` lands at position 1 of 3; the tree compiles. |
+
+Fixed in source after the second pass and **not yet compiled or run anywhere**: GAP-097,
+GAP-098 (plugin protocol 4).
 
 The automated suites that attach to an editor (`src/server/test/integration/*`, all of
-`tests/` pytest) have **not been run against any of GAP-067 … GAP-096**: they need the
+`tests/` pytest) have **not been run against any of GAP-067 … GAP-098**: they need the
 harness's own test-project editor (`docs/TESTING.md` §7), and the verification above was
 done by hand against a different project's editor.
 
@@ -1416,6 +1439,11 @@ done by hand against a different project's editor.
   image is the requested pose (not the spectated view), `view_target_was_own_pawn:false`,
   and after the call the spectator view is back. (3) Capture twice to the same filename →
   second image is fresh. The failure paths were reasoned from engine source only.
+- **Live status (2026-11-29, a consuming project's pass): FAILED.** Compiled and run, the
+  tool reported `status:captured, pose_enforced:true` for every pose and every image was
+  the same view from the world origin. This entry's fix did what it describes — but the
+  pose it enforced, and then "verified" against, was a zero vector: the request had never
+  been parsed. Root cause, redesign and what replaced the fields above: **GAP-097**.
 
 ## GAP-093 — `editor_modal_dismiss` described the dialog it had just closed as active — FIXED 2026-11-29 (plugin rebuild)
 - **Symptom:** `{dismissed:true, modal_dialog:{active:true, title:<the dialog just closed>}}`.
@@ -1487,3 +1515,213 @@ done by hand against a different project's editor.
 - **Tests:** server forwarding / gating in `pie_lease_heartbeat.test.ts` ("statetree
   transition ordering"); live: `tests/integration/test_statetree.py::test_transition_order`
   (not yet run).
+
+## GAP-097 — `pie_capture_from_pose` captured from the world origin and reported success — FIXED 2026-11-29 (plugin rebuild + server restart; uncompiled)
+- **Symptom (live, plugin protocol 3):** request `location (-1600,-1300,900)`, pitch -89,
+  `restore:false` → `status:captured, pose_enforced:true`; `pie_query players` →
+  `view_target: CameraActor_0, camera_pov: (0,0,0)/(0,0,0)`, the camera actor itself at
+  the origin. Every pose produced the same picture. A later `restore:true` call
+  "restored" to the parked capture camera and left the player on it. No error anywhere.
+  The same symptom is the 2026-07-03 entry "pixels do not track the requested pose".
+- **Root cause — three separate defects:**
+  1. *The pose was never read.* The server sends the pose as objects — `location
+     {x,y,z}`, `rotation {pitch,yaw,roll}` (`src/server/src/domains/pie.ts`, `PoseVec3` /
+     `PoseRotator`), the shape `editor_viewport_get_camera` returns. The handler read
+     them with `FMCPCommonUtils::GetVectorFromJson` / `GetRotatorFromJson`
+     (`MCPAutomationCommands.cpp:1217-1218` at ab137e7), which parse a JSON **array**
+     only and return a zero vector for anything else (`MCPCommonUtils.cpp:616-654`:
+     `TryGetArrayField … Num() >= 3`, otherwise the initial `(0,0,0)`). `fov` / `aspect`
+     are plain numbers and were read correctly — hence the letterboxed picture of the
+     origin. Nothing was wrong with the spawn transform, the camera component's
+     relative/world transform, or the camera cache: the camera was spawned exactly where
+     it was told, at zero.
+  2. *The verification compared the request with itself.* GAP-092's check read the
+     camera cache (`GetCameraCacheView()`, `:1383`) — which the same handler had just
+     written from the camera standing at the parsed-zero pose — and compared it with
+     `Capture->Loc` (`:1384`), the same parsed zero. It could only fail if something
+     else overwrote the cache. It never looked at what was rendered, nor at what was
+     requested on the wire.
+  3. *Restore recorded the wrong "previous".* `PrevViewTarget = PC->GetViewTarget()`
+     (`:1265`) on every call. After a `restore:false` call the view target **is** the
+     parked capture camera, so the next call recorded that, "restored" to it, and
+     destroyed only its own new camera — the first camera leaked and stayed the view.
+- **Engine facts checked (UE 5.7 source):** a camera-actor view target is read through
+  `CamActor->GetCameraComponent()->GetCameraView` (`PlayerCameraManager.cpp:381`); the
+  scene view is built from the camera cache, with FOV from `GetFOVAngle()` (`LockedFOV`
+  wins, `:704`) and location/rotation from `PlayerController->GetPlayerViewPoint`, then
+  scene view extensions (`LocalPlayer.cpp:704-733`); `UWorld::Tick` updates camera
+  managers (`LevelTick.cpp:1818`), resets the rendered-view record (`:2009`) and
+  broadcasts `OnWorldTickEnd` (`:2031`); the PIE viewport is drawn later in the same
+  engine tick (`EditorEngine.cpp:2428-2438`) and `UGameViewportClient::Draw` appends
+  each drawn view's matrices to `World->CachedViewInfoRenderedLastFrame`
+  (`GameViewportClient.cpp:1814-1819`); the core ticker runs after both
+  (`LaunchEngineLoop.cpp:5828`, `:6072`).
+- **Design decision — the view-target approach is kept; a scene capture was rejected.**
+  The tool's documented contract is "the real game render path" (USAGE §2.18,
+  `capture-pose` and `video-critique` skills): the frame includes the HUD/UMG layer and
+  the game's post-process chain, it is what `pie_record_*` records, and `restore:false`
+  parks the **live** view for a recording. A `USceneCaptureComponent2D` renders a second
+  view of the scene to a render target — no Slate/UMG, its own post-process and exposure
+  state, different show flags — and cannot park the live viewport. It would be a
+  different tool with a different contract. So: same mechanism, made unable to lie.
+- **Fix** (`MCPAutomationCommands_PoseCapture.cpp`, `MCPPoseCapture_Rig.cpp`,
+  `MCPPoseCapture_Internal.h`; the handler moved out of `MCPAutomationCommands.cpp`):
+  - *Strict pose parsing* (`ReadTriple`): `{x,y,z}` / `{pitch,yaw,roll}` objects, or
+    3-number arrays; anything else — a missing key, a string, a non-finite number — is
+    `invalid_argument`. `fov` outside (0,180) is `out_of_range`.
+  - *Explicit placement:* the rig camera's ACTOR transform and its component's FOV /
+    aspect constraint are set on every call, then read back through `GetCameraView`; a
+    mismatch is an `internal` error before the view is touched.
+  - *Verification against the drawn frame:* each frame, from the core ticker (after the
+    world tick and the viewport draw), the handler reads
+    `World->CachedViewInfoRenderedLastFrame` — written by the draw itself — derives the
+    rendered location and orientation from `ViewToWorld`, and compares them with the
+    request (1 unit / 0.1°, measured between direction vectors so a near-vertical pitch
+    is exact; `fov` within 0.05° of `GetFOVAngle()` when `fov` was passed). Three
+    consecutive matching frames are required before `FlushRenderingCommands` and the
+    grab. After 8 s without them it fails with `engine_busy` and no file, telling apart
+    "world not ticking", "viewport drew nothing" and "drawn from another pose".
+  - *The result says what was rendered:* `requested_pose`, `rendered_pose {location,
+    rotation, fov, horizontal_fov}`, `pose_error {location_units, rotation_degrees,
+    fov_degrees}`, `pose_verified`, `verified_frames`, `viewport_size`,
+    `view_target_reasserted_frames`, `view_target_before`, `view_target_restored_to`,
+    `restored`, `parked`, `view_was_parked` — on success and on failure
+    (`MCPEditorState::ReportCaptureDetails`, merged by `MCPAwaitScreenshotFile`).
+  - *One rig per PIE session* (`MCPPoseCapture::FRig`): one tagged camera, reused while
+    parked; the GAME's view target is recorded only when the view is not on a rig
+    camera, and updated whenever the game moves the view while the rig holds it.
+    `restore:true` hands the view to that target (else the pawn, else the controller)
+    and destroys every rig camera — including one left by an earlier `restore:false`.
+  - *Parked means held:* with `restore:false` the pose stays enforced at every world
+    tick end until a `restore:true` call or the end of PIE.
+  - *Local player:* the first PIE world with a local player controller is used (a
+    dedicated-server world has none).
+  - *Server:* the tool is refused with `feature_disabled` against a plugin below
+    protocol 4 — an older binary would return the origin. `fov` is range-checked.
+- **Differences from an ordinary frame of play (unchanged, now documented):** the frame
+  is the live viewport, so HUD/UMG, post-processing and the game's own letterboxing are
+  IN it. Camera modifiers / shakes are bypassed (the cache is written after them).
+  "Owner no see" / "only owner see" visibility follows the view target, which is the rig
+  camera. `rendered_pose.fov` is what the camera manager hands the renderer;
+  `horizontal_fov` is measured from the drawn projection matrix and differs from it when
+  the player's aspect-ratio axis constraint is not "maintain X FOV".
+- **Not covered:** `verified_frames` proves the draw calls used the pose; the image is
+  then read from the OS window (`PrintWindow`) after a render flush. A window that the
+  OS does not recomposite (fully occluded on some drivers) could still yield an older
+  surface — there is no pixel-level proof. Split screen: the drawn view closest to the
+  request is the one compared.
+- **Breaking:** result field `pose_enforced` is gone (`pose_verified` replaces it and is
+  only true when the drawn frames matched). `restore:false` now keeps the view locked on
+  the pose (the game cannot take it back) and reuses one camera. `view_target_before` is
+  the game's view target, never a rig camera. The call takes ≥ 3 rendered frames.
+  Against a plugin below protocol 4 the tool is refused.
+- **Tests:** `src/server/test/pose-capture.test.ts` (wire shape, schema refusals, old-plugin
+  refusal, and a source contract on the C++: object parsing, no array-only readers,
+  verification against the draw record, result fields). Live, **not run**:
+  `tests/integration/test_pie.py::test_pie_capture_from_pose_and_inject_input_action`
+  (extended: rendered pose, `pie_query` cross-check, park, un-park) and the still-xfailed
+  `tests/skills/test_capture_pose_framing.py`.
+- **Verify live:** (1) normal play, `location {x:-1600,y:-1300,z:900}`, `rotation
+  {pitch:-89,yaw:0,roll:0}`, `restore:false` → `status:captured, pose_verified:true`,
+  `rendered_pose.location` within 1 unit, `pose_error.rotation_degrees` ≤ 0.1,
+  `parked:true`; `pie_query players` → `camera_pov` = that pose; the image is top-down.
+  (2) A second, different pose → a different image; `rendered_pose` follows it. (3)
+  Then `restore:true` → `view_was_parked:true`, `view_target_restored_to` = the pawn (or
+  whatever the game viewed), `pie_query players.view_target` = that actor, no
+  `CameraActor` tagged `MCPPoseCaptureCamera` left in `pie_query actors`. (4) While the
+  game owns the camera (spectating): the image is the requested pose,
+  `view_target_reasserted_frames` > 0, and after `restore:true` the spectator view is
+  back. (5) `fov:60` → `rendered_pose.fov` 60. (6) With the PIE window minimized →
+  `engine_busy` "drew no frame", no file. (7) Capture twice to the same filename → the
+  second image is fresh.
+
+## GAP-098 — a stalled `editor_python_run` took the whole bridge down with it — FIXED 2026-11-29 (plugin rebuild + server restart; uncompiled)
+- **Symptom (live):** during PIE, a script that called `unreal.load_asset` on a mesh not
+  yet in memory did not answer within 120 s (two `LogUtils: Error: The Editor is
+  currently in a play mode.` lines in the log; the editor kept ticking), and every call
+  made after it timed out as well.
+- **Root cause:** the plugin bridge has **one** thread. It hands each command to the game
+  thread and waits for the result in `ExecuteCommand`; that wait gave up only for an
+  engine modal dialog (`MCPBridge.cpp:1408` at ab137e7 — `while
+  (!Future.WaitFor(100 ms))` with no deadline). The server's own receive timer (30 s,
+  `bridge/connection.ts`) answered the caller with `engine_busy`, but the bridge thread
+  stayed in the wait, so later connections sat in the listen backlog: `mcp_status`
+  (answered on that same thread) timed out too, which also re-armed the server's boot
+  gate, so each further call cost another 30 s. `editor_python_run` had no timeout
+  parameter. **Not established:** why that script stalled. No live editor was available
+  to reproduce it. The two log lines are the editor scripting helpers refusing to work
+  during PIE (`EditorScriptingHelpers.cpp:157`, a check that returns at once), so the
+  stall came from something else in the script or in a load it triggered.
+- **Fix:**
+  - *Wire:* every command carries a top-level `wait_budget_ms` next to `type` / `params`
+    (`connection.ts`, `waitBudgetFor`): the command's receive timeout minus 2.5 s (27.5 s
+    by default, 297.5 s for the long-running set, less for screenshots, whose reply is
+    confirmed on the bridge thread afterwards). An older plugin ignores the key.
+  - *Plugin:* `FMCPServerRunnable::Run` passes it to `UMCPBridge::ExecuteCommand`
+    (`WaitBudgetSeconds`). When it runs out: a command that never started is withdrawn
+    and answered `engine_busy` (`command_executed:false`); one that is running is
+    answered `timeout` (`command_executed:true, still_running:true, waited_ms,
+    wait_budget_ms`) and flagged abandoned — it cannot be stopped. The handler is
+    bracketed by `MCPEditorState::BeginGameThreadCommand` / `EndGameThreadCommand`, so
+    the server thread knows what the game thread is running.
+  - *Busy gate:* while an abandoned command is still running, every other command is
+    refused **immediately** with `engine_busy` naming it (`game_thread_command`), instead
+    of queueing behind it. `mcp_status` and `editor_modal_dismiss` are answered as before.
+  - *Status:* `mcp_status` reports `game_thread_command` (`null` or `{command,
+    running_for_ms, abandoned, python}`) and `python_in_flight`.
+  - *`editor_python_run timeout_ms`* (1000–600000, default 60000) is that budget for the
+    call; the server's receive timer moves with it. The `py` form of
+    `editor_console_exec` is flagged as Python too (default 27.5 s budget).
+  - *Lease:* the PIE-lease reconciler treats "alive but busy" (`abandoned:true`) as
+    neither down nor stopped (`LivenessState "busy"`), so a long script does not cost
+    its owner the lease after the 30 s editor-down grace.
+- **What it does not do:** it does not stop the script. Nothing can interrupt code
+  running on the game thread; the editor stays frozen for as long as it runs, and its
+  output is lost once the caller has been answered. The bound is on the WAIT.
+- **Documented:** synchronous asset loads from a script while PIE runs have been seen to
+  stall for minutes — load before `pie_start`, or stop PIE first (tool description,
+  USAGE §2.17 "Running Python").
+- **The same unbounded wait applied to every command.** With the wire budget all of them
+  are now bounded. The ones whose game-thread time depends on content or on caller code,
+  i.e. the ones that can realistically hit it:
+  - 297.5 s budget (already in the long-running set): `asset_import_mesh`,
+    `asset_textures_import`, `asset_save`, `asset_fixup_redirectors`,
+    `asset_bake_dynamic_to_static_mesh`, `asset_list`, `material_get_available`,
+    `material_read`, `material_read_instance`, `material_instance_set_parameter`,
+    `material_reparent_instance`, `pie_start` (map load), `pie_stop`.
+  - 27.5 s budget, although they can legitimately run longer on a large project:
+    `editor_console_exec` (any console command, incl. `py`), `level_load`, `level_new`,
+    `level_save`, `level_save_as`, `editor_build_reflection_captures`,
+    `ik_retarget_run_batch`, `pcg_component_generate`, `asset_import_audio`,
+    `asset_import_font`, `asset_duplicate` / `asset_move` / `asset_rename` /
+    `asset_delete` (reference fix-up), `bp_compile`, `material_compile`,
+    `statetree_compile`, `landscape_read_heightmap`, `anim_*` batch edits
+    (`anim_smooth_sequence`, `anim_extract_between_notifies`), `asset_references`.
+    Before this change the caller got the server's 30 s `engine_busy` and the bridge
+    hung until the command finished; now the caller gets `timeout` at 27.5 s and other
+    commands are refused until it finishes. **Not changed:** which of these deserve the
+    long budget — left for a decision.
+  - Not affected: `editor_live_coding_compile` (already ticket + poll, GAP-060),
+    `editor_build_game_target` and `editor_read_logs` (run in the server, not the
+    editor), `mcp_status` / `editor_modal_dismiss` (answered on the bridge thread).
+- **Breaking:** a command that outlives its budget now returns `timeout` (was the
+  server's `engine_busy` "did not return a response in time") and, until it finishes,
+  other commands return `engine_busy` at once (they used to hang until it finished — a
+  caller that relied on that implicit wait must poll `mcp_status.game_thread_command`).
+  `editor_python_run` calls longer than 60 s need `timeout_ms`.
+- **Tests:** `src/server/test/wait-budget.test.ts` (wire key and values, `timeout_ms`
+  bounds and mapping, pass-through of `timeout` / `engine_busy`, a never-answering bridge
+  is bounded at `timeout_ms` + margin, source parity with the plugin's field names);
+  `pie_lease.test.ts` "a busy editor … never counts as down". Live, **not run**:
+  `tests/integration/test_guardrails.py::test_python_run_timeout_answers_the_caller_and_keeps_the_bridge_answering`.
+- **Verify live:** (1) `editor_python_run {source:"import time\ntime.sleep(8)",
+  timeout_ms:2000}` → error `timeout`, `result.still_running:true`, after ~2 s. (2)
+  Immediately: `mcp_status` → `python_in_flight:true`, `game_thread_command
+  {command:"editor_python_run", abandoned:true}`; any other tool → `engine_busy` at once,
+  `command_executed:false`. (3) ~6 s later: `mcp_status.game_thread_command:null`; the
+  editor log has `'editor_python_run' returned after 8.0s … result was discarded`;
+  tools work again. (4) A script under the budget behaves exactly as before. (5) During
+  PIE, with the lease held, repeat (1) with `time.sleep(45)`, `timeout_ms:2000`: the
+  lease is still held afterwards. (6) Re-run the original stalling script (load an
+  unloaded mesh during PIE) with `timeout_ms:10000` and record what the log shows — the
+  cause of that stall is still unknown.

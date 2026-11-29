@@ -41,7 +41,7 @@ Server callers: use the envelope helpers in `src/server/src/bridge/envelope.ts` 
 | **Authority / safety** | `would_break_references`, `circular_dependency` |
 | **Engine** | `engine_busy`, `engine_modal_dialog`, `live_coding_unavailable`, `compile_in_progress`, `timeout`, `internal` |
 
-`timeout` means an engine-side operation did not complete within its bounded budget (e.g. an editor-viewport screenshot that never rendered a qualifying frame — see GAP-007 in `docs/BUGS.md`); it is environmental, not a caller-input error.
+`timeout` means an engine-side operation did not complete within its bounded budget; it is environmental, not a caller-input error. Two cases: an editor-viewport screenshot that never rendered a qualifying frame (GAP-007 in `docs/BUGS.md`), and a command that was **still running on the game thread** when its wait budget ran out — `result.still_running: true`, the command was not stopped (§1.13).
 
 `invalid_params` vs `invalid_argument`: `invalid_params` is the **server's** refusal of a call that does not fit the tool's schema — an unknown parameter, a wrong type, a missing required one — raised before anything is sent to the editor (§1.9). `invalid_argument` is a **handler's** rejection of a well-formed call (a value outside a closed set, a mutually exclusive pair). `engine_modal_dialog` means the editor is alive but its game thread is parked in an engine modal dialog (§1.10); `feature_disabled` is also what the server returns when a parameter needs a newer editor plugin than the one loaded (§1.11).
 
@@ -135,7 +135,7 @@ The plugin's TCP listener binds during editor subsystem init — long before the
 
 Net effect: after an editor relaunch, just issue your command — no manual delay or log-scrape needed. Call `mcp_status` directly to check boot state on demand; it and `ping` are the only calls safe to issue during init.
 
-`mcp_status` is the one call that is answered whatever the game thread is doing. Its result: `ready`, `phase`, `pie_active`, `live_coding_in_progress`, `stream`, and — plugin protocol 2+ — `protocol` (plugin feature level, §1.11), `pid`, `editor_map` (package path of the map loaded in the editor, §2.18) and `modal_dialog` (§1.10).
+`mcp_status` is the one call that is answered whatever the game thread is doing. Its result: `ready`, `phase`, `pie_active`, `live_coding_in_progress`, `stream`, and — plugin protocol 2+ — `protocol` (plugin feature level, §1.11), `pid`, `editor_map` (package path of the map loaded in the editor, §2.18) and `modal_dialog` (§1.10); plugin protocol 4+ — `game_thread_command` and `python_in_flight` (§1.13).
 
 ### 1.9. Parameters are validated strictly — an unknown parameter is an error
 
@@ -186,7 +186,7 @@ How it works, for maintainers: `FSlateApplication::AddModalWindow` broadcasts `G
 
 ### 1.11. Server and plugin are deployed separately — plugin protocol level
 
-The MCP server restarts in a second; the plugin changes only when the consuming project rebuilds it. A new server therefore routinely talks to an older plugin binary, and a parameter the old binary has never heard of would simply be ignored by it. So the plugin reports a feature level — `mcp_status.result.protocol` (absent = 1) — and **a parameter that changes what happens is refused with `feature_disabled` when the loaded plugin is too old**, before anything is sent: `actor_spawn world:"pie"`, `pie_send_keystrokes game_only`, `pie_start fail_on_blueprint_errors`, `editor_python_run session`, `bp_inspect graph_guid` / `node_guid`, `asset_save dry_run` / `include_maps:false`, `editor_modal_dismiss` (all level 2); `statetree_transition_add index` (level 3). `pie_stop restore_editor_map` degrades instead of refusing: PIE is still stopped, and the restore is skipped with the reason when the plugin is below level 3 (§2.18). Parameters that only add reporting need no check. Authors: bump `MCPEditorState::PluginProtocol` and add a `PLUGIN_PROTOCOL` entry (`src/server/src/domains/_shared.ts`) when a command gains such a parameter, and guard the tool with `pluginTooOld`.
+The MCP server restarts in a second; the plugin changes only when the consuming project rebuilds it. A new server therefore routinely talks to an older plugin binary, and a parameter the old binary has never heard of would simply be ignored by it. So the plugin reports a feature level — `mcp_status.result.protocol` (absent = 1) — and **a parameter that changes what happens is refused with `feature_disabled` when the loaded plugin is too old**, before anything is sent: `actor_spawn world:"pie"`, `pie_send_keystrokes game_only`, `pie_start fail_on_blueprint_errors`, `editor_python_run session`, `bp_inspect graph_guid` / `node_guid`, `asset_save dry_run` / `include_maps:false`, `editor_modal_dismiss` (all level 2); `statetree_transition_add index` (level 3); `pie_capture_from_pose` as a whole (level 4 — every earlier binary read the pose as the world origin and reported success, §2.18). `pie_stop restore_editor_map` degrades instead of refusing: PIE is still stopped, and the restore is skipped with the reason when the plugin is below level 3 (§2.18). Parameters that only add reporting need no check. Authors: bump `MCPEditorState::PluginProtocol` and add a `PLUGIN_PROTOCOL` entry (`src/server/src/domains/_shared.ts`) when a command gains such a parameter, and guard the tool with `pluginTooOld`.
 
 ### 1.12. Driving the harness from a shell (Git Bash, scripts, curl)
 
@@ -220,6 +220,23 @@ The MCP server restarts in a second; the plugin changes only when the consuming 
 | | `-ServerCommand <cmd>` | Command the detached shell runs from the repo root (default `bun run mcp`). |
 
 Exit 0 = a server is listening; 1 = it did not come up (the log tail is printed). The port is `UNREAL_MCP_PORT` (default 8765); the server inherits the caller's environment (`UNREAL_PROJECT_ROOT`, `UNREAL_ENGINE_ROOT`, …). A consuming project's own start/restart wrapper should call this rather than backgrounding `run-server.sh` itself: on Windows, `nohup run-server.sh > log 2>&1 &` launched from a package script (`bun run mcp:start`) leaves the server holding the caller's output pipe, so `bun run mcp:start | tail` — or an agent harness capturing the command's output — never returns ([`BUGS.md` GAP-079](BUGS.md)).
+
+### 1.13. Every command has a wait budget — "busy" is not "down"
+
+A command runs on the editor's **game thread**, and nothing can interrupt code running there. The bridge has a single thread of its own that hands the command over and waits for the result. That wait is bounded, so one slow command cannot make the whole editor unreachable:
+
+- **The budget.** Every wire message carries a top-level `wait_budget_ms` (next to `type` / `params`; set by the server, not a tool parameter): the command's receive timeout minus 2.5 s — **27.5 s** by default, **297.5 s** for the long-running set (`asset_import_mesh`, `asset_textures_import`, `asset_save`, `asset_fixup_redirectors`, `asset_bake_dynamic_to_static_mesh`, `asset_list`, `material_get_available`, `material_read`, `material_read_instance`, `material_instance_set_parameter`, `material_reparent_instance`, `pie_start`, `pie_stop`), and whatever `timeout_ms` says for `editor_python_run` (default 60 s).
+- **When it runs out,** the caller is answered and the bridge goes back to accepting connections:
+  - `error_code: engine_busy`, `result.command_executed: false` — the game thread never picked the command up (a long hitch, a blocking load, a debugger break). It was withdrawn: **safe to retry.**
+  - `error_code: timeout`, `result.command_executed: true`, `result.still_running: true` — the command **is still running** and will finish (or not) on its own. Its result is discarded. **Do not blindly retry** — read back the state it was changing.
+  Both carry `waited_ms` and `wait_budget_ms`.
+- **While a timed-out command is still running,** every other tool is refused **at once** with `engine_busy`, `result.command_executed: false` and `result.game_thread_command: { command, running_for_ms, abandoned: true, python }` — it is not queued behind the running one. The editor itself is frozen for that time (the game thread is busy), so this is "wait", not "restart".
+- **`mcp_status`** is still answered, and reports `game_thread_command` (`null`, or the same object for whatever the game thread is running for the bridge right now) and `python_in_flight`. Poll it until `game_thread_command` is `null`, then carry on. The editor log records `'<command>' returned after N s … result was discarded` when it ends.
+- The PIE lease is not affected: its keep-alive reads the same status and treats "alive but busy" as neither "editor down" nor "PIE ended".
+
+Needs plugin protocol 4. Against an older plugin the key is ignored: the caller still gets the server's own `engine_busy` when its receive timer fires, but the bridge stays stuck until the command ends, and `mcp_status` with it.
+
+Which commands can realistically run into the budget, and which of them still have only the default: `docs/BUGS.md` GAP-098.
 
 ---
 
@@ -755,7 +772,7 @@ Primitive asset creators. All auto-save; all enforce path uniqueness; all use cl
 | Tool | Behavior |
 |---|---|
 | `editor_console_exec(command)` | Run a console command in the PIE world (if playing) or the editor world; returns `{command, output, pie_active}`. `exit`/`quit` are refused. The `py` verb follows the engine's own rule — `py "<path>.py" [args]` runs that **file**, anything else after `py` is literal code — but prefer `editor_python_run` for Python. |
-| `editor_python_run(file \| source, args?, session?, reset_session?)` | Run editor Python and get its output back; `unreal` is pre-imported, globals are fresh per call unless `session` names a persistent namespace. See **Running Python** below. |
+| `editor_python_run(file \| source, args?, session?, reset_session?, timeout_ms?)` | Run editor Python and get its output back; `unreal` is pre-imported, globals are fresh per call unless `session` names a persistent namespace. `timeout_ms` (default 60000) bounds the wait, not the script. See **Running Python** below. |
 | `editor_modal_dismiss(button \| button_index \| close)` | Close an engine modal dialog that is blocking the editor (§1.10). Works while every other tool returns `engine_modal_dialog`. |
 | `editor_read_logs(category?, sources?, since_seq?, limit?)` | Server-side filters; `category` is comma-separated case-insensitive substring on the **inner** category portion of `[SOURCE:Category]` tags; `sources` filters the **outer** SOURCE half (`LOG`, `PIE`, `LIVECODING`, …). Both compose. `since_seq` is an opaque tail-token cursor. |
 | `editor_perf_snapshot` | Frame timing (`GAverageFPS`, `GAverageMS`, `GFrameCounter`, `FApp::GetDeltaTime`), memory (`FPlatformMemory::GetStats` in MB), GPU descriptor (`GDynamicRHI->GetName`, `GRHIAdapterName`, `GRHIVendorId`, `GMaxRHIShaderPlatform`). **No GPU per-frame timings** yet. |
@@ -792,6 +809,8 @@ Primitive asset creators. All auto-save; all enforce path uniqueness; all use cl
 - **Success:** `{ok: true, mode: "file"|"source", stdout, stderr, exception: null}` — the two streams are returned separately.
 - **The script raised** (any exception, a `SyntaxError`, or a non-zero `sys.exit`): the call is an **error envelope** — `error_code: internal`, `error: "Python raised <Type>: <message>"` — and its `result` still carries `stdout`, `stderr` and `exception: {type, message, traceback}`. A failing script is never reported as success.
 - **Never ran:** a missing file is `invalid_path`; neither or both of `file`/`source` is `invalid_argument`; a project without the Python Editor Script Plugin is `feature_disabled`.
+- **Took longer than `timeout_ms`** (1000–600000 ms, default 60000): the call returns `timeout` with `result.still_running: true` — or `engine_busy` with `command_executed: false` if the script never started. **The script is not stopped** — nothing can interrupt it — and what it prints from then on is lost. Until it returns, every other tool answers `engine_busy` immediately and `mcp_status` shows `python_in_flight: true` (§1.13). Do not re-run a timed-out script blindly; read back the state it was changing. Give a script that is legitimately slow a larger `timeout_ms` rather than letting it time out.
+- **Do not load assets from a script while PIE is running.** The editor's asset-scripting helpers refuse during play (they log `The Editor is currently in a play mode.` and return nothing), and a script that called `unreal.load_asset` on an asset not yet in memory while PIE ran has been observed not to return for over two minutes. Load what the script needs before `pie_start`, or stop PIE first. (Why that call stalled has not been established — `docs/BUGS.md` GAP-098.)
 - Only `print()` / `sys.stdout` / `sys.stderr` are captured. `unreal.log()` writes to the editor log — read it with `editor_read_logs`.
 - It runs synchronously on the editor's game thread, so the editor (and every other agent's call) waits for it: keep scripts short and bounded. No `dry_run`. It is the same trusted-operator escape hatch as `editor_console_exec` — a typed tool is still preferable when one exists.
 
@@ -863,31 +882,73 @@ For AI-agent runtime introspection during PIE, see §2.19. For console commands 
 **Reproducible in-game screenshots (`pie_capture_from_pose`).** This is the
 sanctioned "fixed capture rig" required by CLAUDE.md / `docs/TESTING.md` before any
 screenshot-based visual verdict — a deterministic pose, zero stateful navigation.
-It spawns a transient camera at the pose, swaps the player's view target to it
-(instant), waits a few frames to composite, captures the game viewport, then (with
-`restore:true`, the default) restores the original view and destroys the temp
-camera; `restore:false` parks the view for repeated captures. Feed it
-`location`/`rotation`/`fov`/`aspect` from `editor_viewport_get_camera` to reproduce
-a human-framed editor shot in-game (the `/capture-pose` skill wraps this pairing).
-Returns `result.path` once the bridge confirms the file. Never hand-fly the PIE
-camera to a spot and screenshot — that is the verboten play-acting.
+It puts a rig camera at the pose, points the local player's view at it (instant),
+verifies that the viewport really drew from that pose, captures the game viewport,
+then (with `restore:true`, the default) hands the view back and destroys the rig
+camera. Feed it `location`/`rotation`/`fov`/`aspect` from
+`editor_viewport_get_camera` to reproduce a human-framed editor shot in-game (the
+`/capture-pose` skill wraps this pairing). Returns `result.path` once the bridge
+confirms the file. Never hand-fly the PIE camera to a spot and screenshot — that is
+the verboten play-acting.
 
-The capture does **not depend on the player's view target** staying where the tool
-put it. A game that owns its camera — a spectator following another pawn, a
-cinematic, a camera manager that re-targets every tick — would otherwise take the
-view back before the frame is grabbed. So after every world tick (once the game has
-made all its camera decisions for the frame, before the frame renders) the tool
-re-asserts the capture camera and writes the pose straight into the player's camera
-cache, which is what the renderer reads. Before grabbing it **verifies** the last
-rendered view was the requested pose. If it was not — something writes the camera
-later still (a scene view extension, a locked view) — or the PIE world is not
-ticking, or PIE ended mid-capture, the call fails with `engine_busy`, says what view
-was rendered instead, and writes **no file**. It never returns a picture of some
-other view. The result also carries `view_target_before` and
-`view_target_was_own_pawn` (false = the player was viewing something other than its
-own pawn, e.g. spectating). With `restore:true` the view is handed back only if it is
-still on the capture camera; if the game has already moved it, the game's choice
-stands. A file already at the output path is replaced.
+*What is captured.* The **live game viewport** — the frame a player would see from
+that pose: scene, the game's post-processing, HUD/UMG, and the game's own
+letterboxing. It is deliberately not a scene capture to a render target (that would
+drop the UI and use different post-processing, and could not park the live view for a
+recording). Differences from an ordinary frame of play: camera modifiers and shakes
+are bypassed; "owner no see" / "only owner see" visibility follows the view target,
+which is the rig camera; the image is read from the OS window, so the window must be
+able to composite.
+
+*The pose is parsed strictly.* `location` is `{x,y,z}` and `rotation`
+`{pitch,yaw,roll}` in degrees — the objects `editor_viewport_get_camera` returns.
+Anything the handler cannot read is `invalid_argument` (and `invalid_params` at the
+server); `fov` must be in (0,180). A pose is never silently replaced by a default.
+
+*The pose is enforced, then verified against the drawn frame.* A game that owns its
+camera — a spectator following another pawn, a cinematic, a camera manager that
+re-targets every tick — would otherwise take the view back. So after every world tick
+(once the game has made all its camera decisions for the frame, before the frame is
+drawn) the tool re-asserts the rig camera and writes the pose into the player's
+camera cache. It then reads the engine's own record of the views the game viewport
+**drew** that frame — not the cache it wrote — and requires **three consecutive
+drawn frames** within 1 unit and 0.1° of the request (and `fov` within 0.05°, when
+`fov` was passed) before it grabs the viewport.
+
+*The result says what was rendered:*
+
+| Field | Meaning |
+|---|---|
+| `requested_pose` | `{location, rotation, fov?}` as parsed from the call |
+| `rendered_pose` | `{location, rotation, fov, horizontal_fov}` of the drawn frame; `null` if nothing was drawn. `fov` is what the camera manager hands the renderer; `horizontal_fov` is measured from the drawn projection (differs when the player's aspect-ratio axis constraint is not "maintain X FOV") |
+| `pose_error` | `{location_units, rotation_degrees, fov_degrees}` — rendered vs requested |
+| `pose_verified`, `verified_frames` | `true` / 3 on success |
+| `viewport_size` | `{x,y}` of the game viewport in pixels |
+| `view_target_before`, `view_target_was_own_pawn` | the **game's** view target (never a rig camera); `false` = the player was viewing something other than its own pawn, e.g. spectating |
+| `view_was_parked` | the view was already on the rig camera when the call arrived |
+| `view_target_reasserted_frames` | world ticks in which the game had moved the view away and the rig took it back |
+| `restored`, `parked`, `view_target_restored_to` | what happened to the view afterwards |
+
+*Failure is explicit.* If three matching frames do not arrive within 8 s the call
+fails with `engine_busy` and writes **no file**; the error says which case it was —
+the PIE world did not tick, the viewport drew nothing (window minimized or hidden),
+or the frame was drawn from another pose (a `GetPlayerViewPoint` override, a locked
+FOV, a locked view, a scene view extension) — and its `result` carries the same
+fields as above. It never returns a picture of some other view.
+
+*Restore and park.* The tool keeps one rig per PIE session. It records the game's
+view target only when the view is not already on its own camera, and keeps that
+record current if the game moves the view while the rig holds it. `restore:true`
+hands the view to that target (else the pawn, else the controller) and destroys the
+rig camera — **including a view an earlier `restore:false` call left parked**.
+`restore:false` **parks** the view: the rig camera stays and the pose stays enforced
+every tick — the game cannot take the view back — until a later call with
+`restore:true` or the end of PIE; a further `restore:false` call moves the same
+camera. A file already at the output path is replaced.
+
+Needs plugin protocol 4: against an older plugin the tool is refused with
+`feature_disabled` — those binaries read the pose as the world origin and reported
+success (`docs/BUGS.md` GAP-097).
 
 **PIE lease (multi-agent coordination).** One editor runs one PIE world, so
 `pie_start`/`pie_stop` are serialized by an in-process **lease** keyed by MCP
