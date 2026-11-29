@@ -1606,6 +1606,22 @@ TSharedPtr<FJsonObject> FMCPBlueprintCommands::HandleSetComponentProperty(const 
         return Wrapped;
     }
 
+    // A write that would fail on its property path or value is refused here, read-only,
+    // BEFORE the template is acquired and Modify()'d: Modify() marks the Blueprint's
+    // package dirty, so a rejected write used to leave a dirty Blueprint behind although
+    // nothing changed. A path the preview cannot judge (it leaves the template) still
+    // goes through the real setter below.
+    {
+        MCPBlueprintComponentTemplates::FWritePreview Check;
+        FString CheckError;
+        if (!MCPBlueprintComponentTemplates::PreviewPropertyWrite(Blueprint, Resolved, PropertyName, ValueField, Check, CheckError)
+            && Check.bRejected)
+            return FMCPCommonUtils::CreateErrorResponse(
+                FString::Printf(TEXT("Failed to set %s.%s: %s"), *ComponentName, *PropertyName, *CheckError),
+                EMCPErrorCode::InvalidArgument,
+                TEXT("The property name or value type didn't match the component's reflected UPROPERTY. Nothing was changed. Verify the exact property name (dotted paths into structs/sub-objects are allowed) and a compatible value shape."));
+    }
+
     bool bCreatedOverride = false;
     FString AcquireError;
     UActorComponent* Template = MCPBlueprintComponentTemplates::AcquireEditableTemplate(Blueprint, Resolved, bCreatedOverride, AcquireError);

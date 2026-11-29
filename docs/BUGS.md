@@ -2058,3 +2058,24 @@ done by hand against a different project's editor.
   True`, `after False`). (3) A dotted struct path on an override template
   (`BodyInstance.bNotifyRigidBodyCollision`) → before/after, no crash. (4) Run the live
   pytest above and `test_component_property_dry_run_previews_and_changes_nothing`.
+
+## GAP-104 — a rejected `bp_set_component_property` left the Blueprint package dirty — FIXED 2026-11-29 (plugin rebuild; uncompiled)
+- **Symptom (verification pass 9):** a REAL call whose property does not exist answered
+  `invalid_argument` "Failed to set …" — and the Blueprint's package was dirty afterwards
+  although nothing had changed (it showed in `asset_save {all_dirty:true, dry_run:true}`).
+- **Root cause:** `HandleSetComponentProperty` (`MCPBlueprintCommands.cpp`) acquired the
+  editable template and called `Template->Modify()` **before** `SetObjectPropertyByPath`
+  found out the path did not resolve. `UObject::Modify` marks the outer package dirty.
+- **Fix:** before the template is acquired, the handler runs the read-only GAP-103
+  preview (`PreviewPropertyWrite`). When it fails because the path or the value is
+  invalid for the component (`FWritePreview::bRejected` — set only by the path walk and
+  the two value conversions), the call is refused with the same `invalid_argument`
+  "Failed to set …" and nothing — no override, no `Modify`, no dirty flag — is touched.
+  A path the preview cannot judge (it leaves the template) still goes through the real
+  setter, as before.
+- **Tests:** `src/server/test/navigation.test.ts` "GAP-104" (source contract: the check
+  precedes `AcquireEditableTemplate` and `Template->Modify()`; `bRejected` is set at
+  exactly the three rejection points).
+- **Verify live after the rebuild:** save a Blueprint clean, call
+  `bp_set_component_property` with a property that does not exist → `invalid_argument`;
+  `asset_save {all_dirty:true, dry_run:true}` does not list the Blueprint.

@@ -103,6 +103,13 @@ namespace MCPBlueprintComponentTemplates
         FString Before;
         FString After;
         bool bWouldChange = false;
+        /**
+         * Set when the preview failed because the property path or the value is
+         * invalid for this component — the real write would fail the same way. (A
+         * failure for any other reason — no template to read, a path that leaves the
+         * template — leaves it false: the preview could not judge the write.)
+         */
+        bool bRejected = false;
     };
 
     /**

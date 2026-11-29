@@ -307,6 +307,25 @@ describe("bp_set_component_property dry_run", () => {
     expect(scratch).toBeGreaterThan(leaves);
   });
 
+  test("GAP-104: a real write with a bad path or value is refused before Modify() can dirty the package", () => {
+    const handler = BP_CPP.slice(BP_CPP.indexOf("FMCPBlueprintCommands::HandleSetComponentProperty("));
+    const body = code(handler.slice(0, handler.indexOf("\n}\n")));
+    const dryRunEnd = body.indexOf("return Wrapped;");
+    const check = body.indexOf("PreviewPropertyWrite(", dryRunEnd);
+    const rejected = body.indexOf("Check.bRejected", dryRunEnd);
+    const acquire = body.indexOf("AcquireEditableTemplate(");
+    const modify = body.indexOf("Template->Modify()");
+    expect(dryRunEnd).toBeGreaterThan(0);
+    expect(check).toBeGreaterThan(dryRunEnd);
+    expect(rejected).toBeGreaterThan(check);
+    expect(acquire).toBeGreaterThan(rejected);
+    expect(modify).toBeGreaterThan(acquire);
+    // bRejected is set only on the path walk and the two value conversions.
+    const src = code(PREVIEW_CPP);
+    expect(src.split("OutPreview.bRejected = true;").length - 1).toBe(3);
+    expect(read("Public", "Commands", "MCPBlueprintComponentTemplates.h")).toContain("bool bRejected = false;");
+  });
+
   test("GAP-103: SetObjectProperty and the preview share one per-type conversion", () => {
     const wrapper = UTILS_CPP.slice(UTILS_CPP.indexOf("bool FMCPCommonUtils::SetObjectProperty("));
     const body = code(wrapper.slice(0, wrapper.indexOf("\n}\n")));

@@ -167,6 +167,7 @@ namespace MCPBlueprintComponentTemplates
         bool bLeavesTemplate = false;
         if (!ResolveLeafByPath(Effective, DottedPath, Ref, bLeavesTemplate, OutError))
         {
+            OutPreview.bRejected = true;
             return false;
         }
         if (bLeavesTemplate)
@@ -193,11 +194,13 @@ namespace MCPBlueprintComponentTemplates
         {
             if (!FMCPCommonUtils::SetPropertyValueFromJson(Ref.Leaf, ScratchPtr, Ref.OwnerObject, Value, OutError))
             {
+                OutPreview.bRejected = true;
                 return false;
             }
         }
         else if (!FJsonObjectConverter::JsonValueToUProperty(Value, Ref.Leaf, ScratchPtr, 0, 0))
         {
+            OutPreview.bRejected = true;
             OutError = FString::Printf(TEXT("Failed to convert value for '%s' (type=%s)"), *Ref.Leaf->GetName(), *Ref.Leaf->GetCPPType());
             return false;
         }
