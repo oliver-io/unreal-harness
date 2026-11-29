@@ -105,12 +105,15 @@ with the framing held perfectly constant across every iteration.
 - **Perspective only.** An ortho viewport has no meaningful FOV; the reproduction will be wrong. Reframe.
 - **Pass `aspect`.** Without it the capture fills the game window's aspect, which usually differs from the
   editor viewport → different vertical framing. Passing the recorded aspect letterboxes to match exactly.
-- **The window must be able to composite — and must not be minimized.** `pie_capture_from_pose` grabs the
-  OS window surface. A hidden PIE window draws no frame; a MINIMIZED one keeps "drawing" into a viewport
-  of about one pixel. Either way you get an honest `engine_busy` and no file (the result carries
-  `viewport_size`, `window_minimized`, `viewport_usable`) — with plugin protocol 5; an older plugin wrote a
-  1 x 1 image for a minimized window and called it captured. Never minimize the PIE window to get it out
-  of the way: leave it behind other windows.
+- **Minimized or on another desktop: the capture goes offscreen — without the UI.** With the PIE window
+  visible, `pie_capture_from_pose` grabs the window (scene + HUD + Slate/UMG, `render_path:"window"`).
+  With plugin protocol 6, `render:"auto"` (the default) renders OFFSCREEN when the window is minimized,
+  cloaked on another virtual desktop or too small: the same pose, post-processing and HUD canvas, but
+  **no Slate/UMG layer** (`ui_layer_included:false`, `render_path:"offscreen"`). Check those fields
+  before judging a frame: if the UI matters, pass `require_ui:true` (refused instead of going offscreen)
+  and keep the window un-minimized — behind other windows is fine. `width`/`height` set the offscreen
+  size. Unattended passes (the editor minimized while the owner works) rely on this — USAGE §1.15.
+  Protocol 5 and older refuse a minimized window (`engine_busy`, no file).
 - **Pass the pose as objects.** `location {x,y,z}`, `rotation {pitch,yaw,roll}` — exactly what
   `editor_viewport_get_camera` returns. A pose in any other shape is rejected, never defaulted.
 - **`restore:false` holds the view.** The view stays on the rig camera, enforced every tick, until a
