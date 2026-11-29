@@ -209,7 +209,11 @@ place of undo (`docs/ARCHITECTURE.md` §5) — there is no undo to lean on.
   `editorSuite` treats an editor hosting any *other* project (someone's real game)
   as not-live and skips, and pytest `--ue-attach` refuses to run. Target a specific
   project deliberately via `UE_MCP_TEST_PROJECT`; `UE_MCP_ATTACH_ANY=1` bypasses the
-  guard entirely (you own the consequences).
+  guard entirely (you own the consequences). **Every** editor-dependent Bun suite must
+  go through that guard — use `editorSuite(...)`, or `LIVE` / `liveTestEditor()` from
+  `test/harness/suite.ts` if the suite needs its own lifecycle. Never gate on bare
+  `editorReady()`: it only answers "is *an* editor up", and a suite gated that way
+  drove a foreign project's editor (`BUGS.md`, 2026-11-27 test-safety entry).
 - **A test launch owns the machine-level environment.** When the harness launches
   its own editor, anything already holding the bridge port — a zombie test editor
   *or another project's live editor* — is stopped first (precise port-owner

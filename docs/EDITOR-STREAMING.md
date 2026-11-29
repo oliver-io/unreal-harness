@@ -189,13 +189,13 @@ real page loads; a clean `onLoadEnd` refreshes the budget so a later transient d
 
 - **External-plugin stale DLL after a build.** UnrealMCP is loaded via
   `AdditionalPluginDirectories` (not under the project's `Plugins/`). `scripts/build-editor.ps1`
-  compiles it, but UBT writes the fresh `UnrealEditor-UnrealMCP.dll` into the **project** Binaries
-  while the editor LOADS it from the **plugin's own** Binaries. The script's `Sync-ExternalPluginBinaries`
-  silently skips when the plugin Binaries has no `UnrealEditor.modules` (which it doesn't), so the
-  editor keeps loading the STALE DLL. **A "successful build" then runs old code** (this is why an
-  orbit build once "did nothing"). **After every build, manually copy** the fresh `.dll`+`.pdb` from
-  `MedievalCS/Binaries/Win64` → `mcp/src/Plugin/UnrealMCP/Binaries/Win64` and verify the timestamps
-  match before relaunching. See also `docs/DEBUGGING.md`.
+  compiles it, and UBT writes the fresh `UnrealEditor-UnrealMCP.dll` into the **project** Binaries.
+  Which copy the editor LOADS is decided by `.modules` manifests: with no `UnrealEditor.modules` in
+  the plugin's own `Binaries/Win64` it is the project copy (nothing to sync); a plugin-dir manifest
+  with a matching BuildId makes the **plugin-dir** copy the loaded one, and **a "successful build"
+  then runs old code** unless that copy was synced (the likely cause of an orbit build that once
+  "did nothing"). If a build has no effect, check for that manifest first — the full rule and the
+  fix are in `docs/DEBUGGING.md` §7.
 - **`GCurrentLevelEditingViewportClient` is null on an untouched streamed editor** → use
   `GetFirstActiveLevelViewport()` (§3.1).
 - **RNGH is dead inside a core RN Modal** → give the Modal its own `GestureHandlerRootView` (§4.1).
@@ -210,9 +210,10 @@ real page loads; a clean `onLoadEnd` refreshes the budget so a later transient d
 ## 8. Rebuild + deploy loop (quick reference)
 
 1. Close the editor (DLL lock).
-2. `UNREAL_ENGINE_ROOT=… UNREAL_PROJECT_ROOT=…/MedievalCS.uproject
+2. `UNREAL_ENGINE_ROOT=… UNREAL_PROJECT_ROOT=…/<Project>.uproject
    powershell -File scripts/build-editor.ps1` (incremental; ~40–90s).
-3. **Manually sync** the fresh DLL+PDB into the plugin Binaries (§7, first bullet).
+3. Confirm the plugin's own `Binaries/Win64` holds no `UnrealEditor.modules` (§7, first bullet) —
+   then the project copy UBT just wrote is the one that loads and there is nothing to sync.
 4. Relaunch the editor; harness `/status` → `editorUp:true` confirms the module loaded.
 5. Mobile: edit `StreamPlayerView.tsx` / reload the JS bundle — **no C++ rebuild needed for
    feel/inversion tuning** (all in the exported constants). C++ rebuild only for engine behavior.
@@ -227,10 +228,10 @@ the public docs. Verified end-to-end on `unreal/mobile-game` (FullAutoChess) on 
 **A. Project `.uproject` — two plugins:**
 
 - **UnrealMCP** (via `AdditionalPluginDirectories` → the harness plugin path, e.g.
-  `C:/Users/olive/code/unreal/mcp/src/Plugin`; never copied). `TargetAllowList: ["Editor"]`.
+  `<harness-repo>/src/Plugin`; never copied). `TargetAllowList: ["Editor"]`.
 - **PixelStreaming2**, `TargetAllowList: ["Editor"]`. UnrealMCP's `.uplugin` already declares
   PS2 as a dependency, so it loads transitively — but **list it explicitly** anyway: it's
-  self-documenting and matches the proven reference (MedievalCS). If PS2 isn't loaded,
+  self-documenting and matches the proven reference host project. If PS2 isn't loaded,
   `stream_start` fails with *"Enable the PixelStreaming2 plugin in the host project (.uproject)
   and restart the editor."*
 

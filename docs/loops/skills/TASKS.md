@@ -30,7 +30,7 @@ Category plumbing facts (from the 2026-07-03 scoping pass — reuse, don't redis
 - Critic recipe: POST `generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent`,
   header `x-goog-api-key`, image as `inline_data` base64 PNG, `responseMimeType:"application/json"`,
   temperature 0, PIN the model (no fallback in tests). Copy mechanics from
-  `.claude/skills/visual-critique/critique.ts`; key resolution accepts BOTH
+  `plugin/unreal-skills/skills/visual-critique/critique.ts`; key resolution accepts BOTH
   `GEMINI_API_KEY` and `GOOGLE_STUDIO_API_KEY` (env or repo `.env`, cf.
   `.claude/hooks/gemini-cred-gate.py` `key_configured()`).
 - Gating: `@pytest.mark.render` (auto-skipped unless `--ue-mode=gui`, tests/conftest.py)

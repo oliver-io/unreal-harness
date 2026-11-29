@@ -147,22 +147,61 @@ is bounded by the lock TTL. Contract: [`USAGE.md`](USAGE.md) §2.17 / §3.6.
 and the module loads cleanly, but your C++ change has no effect (e.g. a new command
 "does nothing").
 
-**Cause:** UnrealMCP is loaded via `AdditionalPluginDirectories` (it lives outside the
-project's `Plugins/`). UBT writes the freshly-built `UnrealEditor-UnrealMCP.dll` into
-the **project's** `Binaries/Win64`, but the editor LOADS the plugin from the **plugin's
-own** `Binaries/Win64`. `Sync-ExternalPluginBinaries` in `build-editor.ps1` is meant to
-copy it across, but its guard **silently skips** when the plugin Binaries has no
-`UnrealEditor.modules` file (it doesn't) — so the editor keeps loading the STALE DLL.
+**Which copy the editor loads — the rule.** UnrealMCP is loaded via
+`AdditionalPluginDirectories` (it lives outside the project's `Plugins/`), and UBT writes
+the freshly-built `UnrealEditor-UnrealMCP.dll` into the **project's** `Binaries/Win64`,
+listing it in the project's `UnrealEditor.modules`. The engine resolves a module's DLL as
+*(directory of the `.modules` manifest that lists the module) + (file name)*
+(`FModuleManager::FindModulePathsInDirectory`, `Runtime/Core/Private/Modules/ModuleManager.cpp`):
+every manifest on the search path whose BuildId matches the running build is read into one
+module→path map, and a later-scanned manifest overwrites an earlier entry. So:
 
-**Fix:** after every build, manually copy the fresh binaries and verify the timestamps
-match before relaunching:
+| `UnrealEditor.modules` in the plugin's `Binaries/Win64` | DLL the editor loads |
+|---|---|
+| **absent** (the normal by-reference state) | the **project's** `Binaries/Win64` copy — the one UBT just wrote. Nothing to sync; a DLL sitting in the plugin dir is never loaded. |
+| present, BuildId **≠** the project's | still the project copy (the manifest is skipped as out of date; `LogModuleManager` logs "Skipping out-of-date modules"). |
+| present, BuildId **=** the project's | the **plugin-dir** copy — stale unless it was synced. This is the state that produces the symptom above. |
+
+`Sync-ExternalPluginBinaries` in `build-editor.ps1` exists for the third row: after a
+successful build it brings the plugin-dir DLL/PDB in step with the project's and re-stamps a
+plugin-owned manifest's BuildId, so that copy does not go stale. In the first two rows the
+plugin-dir copy is not the one loaded, so whether it was synced does not matter.
+
+What the sync does, in every row:
+
+- It runs for each plugin directory under the harness's `src/Plugin/`, with or without a
+  `UnrealEditor.modules` in that plugin's `Binaries/Win64`. With a manifest, the module DLLs
+  are the ones it lists; without one, they are derived from the module names in the
+  plugin's `.uplugin` (`UnrealEditor-<Module>.dll`, or the `-Win64-<Config>` variant).
+- It copies only `.dll` and `.pdb` files. It never copies the project's
+  `UnrealEditor.modules` and never creates a manifest in the plugin dir; an existing
+  plugin-owned manifest only has its BuildId re-stamped.
+- Files already identical to the project's copy (same size and SHA-256) are left alone —
+  the script prints `plugin-sync (<Plugin>): already up to date`.
+- It cannot fail the build. If a copy fails — typically the plugin-dir DLL is locked
+  because an editor that loaded it is still running — the sync stops and prints
+  `plugin-sync WARNING: …` followed by a reminder that the editor may load a stale plugin
+  DLL. That reminder matters only in the third row; the remedy is to close the editor and
+  re-run the build.
+- It only runs through that script. A build started any other way (IDE, raw `Build.bat`,
+  the `editor_build_game_target` tool) leaves the plugin dir untouched.
+
+**Fix:** find out which row you are in, then make it the first one.
 
 ```sh
-SRC=".../MedievalCS/Binaries/Win64"
-DST=".../mcp/src/Plugin/UnrealMCP/Binaries/Win64"
-cp -f "$SRC/UnrealEditor-UnrealMCP.dll" "$DST/" && cp -f "$SRC/UnrealEditor-UnrealMCP.pdb" "$DST/"
+PROJ="<project>/Binaries/Win64"
+PLUG="<harness>/src/Plugin/UnrealMCP/Binaries/Win64"
+ls -la "$PROJ/UnrealEditor-UnrealMCP.dll" "$PLUG/" 2>/dev/null   # is there a $PLUG/UnrealEditor.modules?
 ```
 
-The project's `UnrealEditor.modules` governs the load and carries the fresh BuildId, so
-no `.modules` is needed in the plugin dir — just the binaries. See
-[`EDITOR-STREAMING.md`](EDITOR-STREAMING.md) §7.
+- A `UnrealEditor.modules` in `$PLUG` → close the editor and delete **that manifest** (never
+  replace it with a copy of the project's — see the "never copy the project's
+  `UnrealEditor.modules`" rule in `CLAUDE.md`). The project manifest then governs the load.
+- No manifest in `$PLUG` and the change still has no effect → the stale-DLL theory is wrong
+  for this case. Check that the build actually relinked the module (the `$PROJ` DLL timestamp
+  is newer than your edit), that the editor was restarted after the build, and the editor log
+  line that names the `UnrealEditor-UnrealMCP.dll` path it loaded. The log is
+  `<project>/Saved/Logs/editor-gui.log` (`editor-headless.log` for `-Headless`) when the
+  editor was started by `scripts/launch-editor.ps1`, unless `-LogFile` named another file.
+
+See also [`EDITOR-STREAMING.md`](EDITOR-STREAMING.md) §7.

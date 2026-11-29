@@ -35,15 +35,17 @@ Server callers: use the envelope helpers in `src/server/src/bridge/envelope.ts` 
 | Group | Codes |
 |---|---|
 | **Identity / lookup** | `asset_not_found`, `class_not_loaded`, `node_not_found`, `actor_not_found`, `variable_not_found`, `pin_not_found`, `function_not_found`, `unknown_tag`, `window_not_found` |
-| **Input shape** | `invalid_argument`, `invalid_path`, `invalid_pin_type`, `ambiguous_target`, `out_of_range` |
+| **Input shape** | `invalid_params`, `invalid_argument`, `invalid_path`, `invalid_pin_type`, `ambiguous_target`, `out_of_range` |
 | **Asset state** | `asset_dirty`, `asset_compile_failed`, `asset_locked`, `name_collision` |
 | **Capability** | `unsupported_class`, `not_in_pie`, `pie_active`, `editor_not_ready`, `feature_disabled`, `dry_run_unsupported` |
 | **Authority / safety** | `would_break_references`, `circular_dependency` |
-| **Engine** | `engine_busy`, `live_coding_unavailable`, `compile_in_progress`, `timeout`, `internal` |
+| **Engine** | `engine_busy`, `engine_modal_dialog`, `live_coding_unavailable`, `compile_in_progress`, `timeout`, `internal` |
 
 `timeout` means an engine-side operation did not complete within its bounded budget (e.g. an editor-viewport screenshot that never rendered a qualifying frame — see GAP-007 in `docs/BUGS.md`); it is environmental, not a caller-input error.
 
-The set is owned by `EMCPErrorCode` in `src/Plugin/UnrealMCP/Source/UnrealMCP/Public/Commands/MCPCommonUtils.h` and mirrored to `src/server/src/bridge/errors.ts` — those two enumerations are the authoritative list (31 codes as of this writing). Adding a code requires updating both ends. One deliberate exception: the PIE lease codes (`pie_busy`, `pie_lease_lost`, `pie_not_holder`, `pie_takeover_failed`) are synthesized server-side by the lease layer and live outside this set — see §2.18.
+`invalid_params` vs `invalid_argument`: `invalid_params` is the **server's** refusal of a call that does not fit the tool's schema — an unknown parameter, a wrong type, a missing required one — raised before anything is sent to the editor (§1.9). `invalid_argument` is a **handler's** rejection of a well-formed call (a value outside a closed set, a mutually exclusive pair). `engine_modal_dialog` means the editor is alive but its game thread is parked in an engine modal dialog (§1.10); `feature_disabled` is also what the server returns when a parameter needs a newer editor plugin than the one loaded (§1.11).
+
+The set is owned by `EMCPErrorCode` in `src/Plugin/UnrealMCP/Source/UnrealMCP/Public/Commands/MCPCommonUtils.h` and mirrored to `src/server/src/bridge/errors.ts` — those two enumerations are the authoritative list (33 codes as of this writing). Adding a code requires updating both ends. One deliberate exception: the PIE lease codes (`pie_busy`, `pie_lease_lost`, `pie_not_holder`, `pie_takeover_failed`) are synthesized server-side by the lease layer and live outside this set — see §2.18.
 
 **Hint quality bar.** An `error_hint` is good if an agent can act on it without further investigation. Tests:
 - "did you mean X" hints carry a candidate name list (top three by edit distance where the registry can produce them).
@@ -54,26 +56,47 @@ Hints are optional — omit rather than ship filler.
 
 ### 1.3. Auto-save
 
-Every C++ mutator persists its change before returning. The mutation contract:
+The mutation contract a C++ asset mutator is meant to follow (§3.1) ends in a save:
 
 ```
 PreEditChange → mutate → PostEditChange → MarkPackageDirty → UEditorAssetLibrary::SaveAsset(path, /*bOnlyIfIsDirty=*/false)
 ```
 
-Consequence: callers do **not** need to call `asset_save` after a mutation. `asset_save` exists for the rare case where a mutator path is bypassed or for force-flushing a manually-dirtied package. There is no `save_all_dirty` — refused by design (auto-save on mutation makes it redundant, and a bulk flush hides which mutation dirtied what).
+**Not every mutator honors it today.** The save is issued by each C++ handler individually — neither the bridge dispatcher nor the Bun server adds one — so whether a change reaches disk depends on the handler. The matrix below is from the handlers' source (2026-11-27). "Saves" means the handler issues an explicit save call on its apply path (a `dry_run` never applies, so never saves); "does not save" means the change is live in the editor but nothing is written to disk until you save it.
+
+| Persistence | Tools |
+|---|---|
+| **Saves on every successful apply** | Materials: `material_create`, `material_create_instance`, `material_set_property`, `material_add_expression`, `material_delete_expression`, `material_connect`, `material_set_expression_property`, `material_compile`, `material_instance_set_parameter`, `material_reparent_instance`. Widgets: all four `widget_*` mutators. GAS authoring: the `gas_*_create` tools, `gas_ability_set_cooldown`, `gas_ability_set_cost`. IK: every `ik_retarget_*` mutator except `ik_retarget_run_batch`; the anim batch fixups (`anim_anchor_feet_to_floor`, `anim_normalize_z_offset`, `anim_smooth_sequence`). Animation assets: `anim_montage_create` / `_add_section` / `_set_blend`, `anim_notify_remove`, `anim_extract_between_notifies`, `anim_blueprint_create`, `anim_blend_space_create` / `_add_sample` / `_remove_sample`, `anim_sequence_set_property`, `anim_skeleton_add_socket` / `_modify_socket` / `_remove_socket`, `anim_skeletal_mesh_set_section_disabled`. Asset factory (§2.16): all of them, plus `input_add_mapping`. Data assets: `asset_dataasset_create`, `asset_dataasset_set_property`. EQS: `eqs_create`, `eqs_option_add`, `eqs_set_property`. Niagara: `niagara_system_create`, `niagara_emitter_add`, `niagara_emitter_add_renderer`, `niagara_emitter_set_local_space`, `niagara_mesh_renderer_set_mesh`, `niagara_module_add`, `niagara_module_set_input`, `niagara_renderer_set_alignment` / `_set_enabled` / `_set_material` / `_set_material_binding`, `niagara_user_parameter_add`. PCG graphs: `pcg_graph_create`, `pcg_node_add`, `pcg_node_connect`, `pcg_node_set_property`. Static meshes: `mesh_add_socket` / `mesh_modify_socket` / `mesh_remove_socket`, `mesh_set_static_mesh_material`, `mesh_build_bend_chain`, `asset_bake_dynamic_to_static_mesh`. Imports: `asset_textures_import`, `asset_import_font`, `asset_import_audio`, and `asset_import_mesh` (through the import task's own save flag). Blueprints: `bp_set_default_value`, `bp_set_class_replication`, `bp_disconnect_pin`, `bp_remove_component` (the last two compile, then save). Asset CRUD: `asset_duplicate`, `asset_fixup_redirectors`. StateTree: `statetree_create`. Levels: `level_set_gamemode_override` (writes the `.umap`). |
+| **Saves unless told not to** (`save`, default `true`) | `mesh_set_collision`, `mesh_set_physics_asset`, `physics_set_body_collision`, `physics_set_constraint_motion`, `editor_build_reflection_captures` (its save is a save-all-dirty: maps and content packages). |
+| **Saves only when asked** (default off) | `bp_compile(save: true)`, `statetree_compile(auto_save: true)`, `actor_set_property(save: true)` (saves the actor's owning package — the `.umap` for a level actor). |
+| **Does not save — in memory only** | **Blueprint graph and member authoring:** `bp_add_node`, `bp_add_event_node`, `bp_add_custom_event`, `bp_connect_pins`, `bp_delete_node`, `bp_set_node_property`, `bp_create_variable`, `bp_set_variable_properties`, `bp_delete_variable`, `bp_create_function`, `bp_delete_function`, `bp_rename_function`, `bp_add_function_input` / `_output`, `bp_remove_function_input` / `_output`, `bp_create_dispatcher`. **Other Blueprint mutators:** `bp_create_blueprint` (the new asset exists only in memory), `bp_add_component` and `bp_reparent` (both compile, neither saves), `bp_set_component_property`, `bp_set_component_transform`, `physics_set_properties`, `mesh_set_static_mesh_properties`, `material_apply_to_blueprint`. **Anim Blueprint graphs:** every `anim_state_machine_*` mutator, `anim_node_bind_property`, `bp_set_inner_node_property`, `anim_blueprint_set_skeleton` (compiles, does not save). **Animation assets:** `anim_notify_add`, `anim_montage_set_section_link`. **EQS:** `eqs_test_add`, `eqs_test_remove`, `eqs_option_remove`. **Niagara:** `niagara_emitter_set_enabled`, `niagara_user_parameter_set`, `niagara_user_parameter_remove`, `niagara_scratch_pad_module_add`. **StateTree:** every state / node / transition / binding mutator (`statetree_state_*`, `statetree_node_add` / `_remove` / `_set_property`, `statetree_transition_*`, `statetree_binding_add` / `_remove`). |
+| **Not a package save** | Level edits (`actor_spawn`, `actor_delete`, `actor_set_transform`, `material_apply_to_actor`, `pcg_component_add`) change the loaded level and persist only through `level_save` / `level_save_as`. `tag_add` / `tag_remove` / `tag_move` write the project's gameplay-tag INI directly. `asset_rename`, `asset_move`, `asset_delete` delegate to `UEditorAssetLibrary` and issue no save call of their own. `ik_retarget_run_batch` delegates to the engine's batch retarget operation and issues no save call of its own. |
+
+Consequences for callers:
+
+- After any tool in the "does not save" row, persist explicitly: `bp_compile(save: true)` for Blueprints, `statetree_compile(auto_save: true)` or `statetree_save` for StateTrees, `asset_save([path, …])` for everything else. Until then the change is lost on editor restart.
+- `asset_save(asset_paths)` saves the listed packages. **An empty call saves nothing — it is refused** (`invalid_argument`). Saving every dirty package (maps and content) is a separate, explicit request: `asset_save(all_dirty: true)` — and because that also flushes packages other sessions dirtied (an unsaved level with scratch actors in it, for instance), preview it first with `dry_run: true`, which returns the full list under `result.diff.would_save` and writes nothing. `include_maps: false` limits a blanket save to content packages. (Before GAP-080 an empty list meant "save everything", and a misspelled path parameter was silently dropped — together those wrote an unsaved level to disk.)
+- Do not infer a save from `status: success` alone. The tools that take a `save` / `auto_save` flag report the outcome as `saved` in the result; the handlers' own error hints note that `SaveAsset` does not write while PIE is active.
 
 ### 1.4. Dry-run
 
 Most mutators accept `dry_run: true` and return `result.diff` instead of applying. Validation parity is the invariant: a passing dry-run implies a passing commit absent races. Only the apply step is skipped.
 
-**Bridge-level safety net.** Mutators that don't yet support dry-run return `error_code = dry_run_unsupported` when called with `dry_run = true`, instead of silently applying. The blocklist is **~40 tools**, not a one-off — by category: all `ik_retarget_*` mutators, the `gas_*` creators, `level_*` (new/save/save_as/load), asset-factory creators (`enum_create`, `struct_create`, `datatable_create`, `input_create`, `mpc_create`, `material_function_create`, `niagara_script_create`, `physics_material_create`), the `pie_record_*` lifecycle, the `widget_*` mutators, the anim batch fixups (`anim_anchor_feet_to_floor`, `anim_normalize_z_offset`, `anim_smooth_sequence`), `asset_import_mesh`, `input_add_mapping`, `editor_build_reflection_captures`, and `bp_add_node`. Don't enumerate from this doc — the authoritative lists are `FMCPCommonUtils::IsBlockedFromDryRun(CommandType)` (C++, where the bridge enforces the intercept before dispatch) and its mirror `DRY_RUN_UNSUPPORTED` in `src/server/src/bridge/gates.ts` (used for capability disclosure, e.g. `catalog_describe`).
+**`dry_run` is never silently ignored.** A state-changing tool either implements a preview or refuses `dry_run: true` with `error_code = dry_run_unsupported` (nothing applied). The refusal is enforced in two places, and both matter:
+
+- **Server gate** (`src/server/src/registry/dryRunGate.ts`). Tool inputs are plain Zod objects, and Zod drops keys a schema does not declare — so for a tool with no `dry_run` field the flag used to be stripped during validation and the call **applied for real**, without the bridge ever seeing it. Every non-read-only tool that lacks a native `dry_run` field is now wrapped: its schema gains a `dry_run` field described as unsupported, and `dry_run: true` is refused before any bridge traffic. The gate keys on the schema, so it cannot drift from a list.
+- **Bridge intercept** (`FMCPCommonUtils::IsBlockedFromDryRun`). The same refusal for callers that speak raw TCP to the plugin, before dispatch.
+
+The unsupported set is **large (~150 tools)** — it is the majority of mutators, not a handful: most `anim_*`, `niagara_*`, `statetree_*` node/binding/property, `pcg_*`, `gas_*`, `ik_retarget_*`, `widget_*`, `level_*`, the asset-factory creators, imports, and most `bp_*` member/function mutators. Don't enumerate from this doc. Ask the tool: `catalog_describe(name).annotations.dryRunUnsupported`. The authoritative lists are `IsBlockedFromDryRun` (C++) and its mirror `DRY_RUN_UNSUPPORTED` (plus `DRY_RUN_UNSUPPORTED_LOCAL` for server-local composites and session tools) in `src/server/src/bridge/gates.ts`. Tests keep the surface honest: `gate-error-parity.test.ts` (C++ list == TS list) and `dry-run-gate.test.ts` (every mutator is native-or-disclosed, never neither; an unsupported tool really refuses; a tool that declares `dry_run` has a C++ handler that reads it).
+
+Tools with a real preview today (~45): the `actor_*` mutators, `asset_delete` / `_rename` / `_move` / `_duplicate` / `_fixup_redirectors`, `bp_add_component`, `bp_remove_component`, `bp_set_component_transform`, `bp_connect_pins`, `bp_disconnect_pin`, `bp_delete_node`, `bp_set_node_property`, `bp_create_variable`, `bp_set_variable_properties`, `bp_create_dispatcher`, the material graph mutators, `material_instance_set_parameter`, the `eqs_option_*` / `eqs_test_*` pairs, `statetree_state_add` / `_remove`, `statetree_transition_add` / `_remove`, `anim_notify_add` / `_remove`, `anim_blend_space_add_sample` / `_remove_sample`, `anim_skeleton_add_socket`, the `mesh_*_socket` trio, `mesh_build_bend_chain`, and `tag_add` / `_remove` / `_move`.
 
 **Diff shapes per subsystem.**
 
 | Subsystem | Shape |
 |---|---|
 | Asset CRUD | `created[]`, `deleted[]`, `renamed[{from, to}]`, `moved[{from, to}]` |
-| BP authoring | `nodes_added[]`, `nodes_removed[]`, `connections_added[]`, `connections_removed[]`, `properties_changed[{node, prop, before, after}]` |
+| BP authoring | `nodes_added[]`, `nodes_removed[]`, `connections_added[]`, `connections_removed[]`, `properties_changed[{node, prop, before, after}]`; components: `components_added[]` / `components_updated[]` (`bp_add_component`: `{name, requested_name?, class, is_scene_component, parent_component?, parent_origin?}`), `components_removed[]` (`bp_remove_component`) |
 | Material | `expressions_added[]`, `expressions_removed[]`, `connections_changed[]`, `parameters_changed[{name, before, after}]` |
 | Animation | `montage_sections[]`, `notifies[]`, `blend_space_samples[]` |
 | StateTree / EQS | `states[]`, `transitions[]`, `properties[]` |
@@ -93,7 +116,7 @@ Lint: `bun run lint:names` (exit code 0 = clean, 1 = violations).
 
 ### 1.6. Pagination & cursors
 
-Any tool whose unbounded result could exceed ~1000 entries paginates by default. Pass `cursor` + `limit` (default 200, max 1000). Stable sort by canonical key (path / name) keeps pagination deterministic across calls.
+Any tool whose unbounded result could exceed ~1000 entries paginates by default. Pass `cursor` + `limit` (default 200, max 1000). Stable sort by canonical key (path / name) keeps pagination deterministic across calls. A response carries `next_cursor` while more remains — pass it back as `cursor`; its absence means the listing is complete. Paginated today: `class_query`, `asset_references`, `asset_list`, `asset_datatable_read` (and `bp_inspect` via `max_nodes` / `offset`).
 
 Tail tokens (`since_seq` on `editor_read_logs`, etc.) are opaque cookies — agents must not parse them.
 
@@ -112,6 +135,92 @@ The plugin's TCP listener binds during editor subsystem init — long before the
 
 Net effect: after an editor relaunch, just issue your command — no manual delay or log-scrape needed. Call `mcp_status` directly to check boot state on demand; it and `ping` are the only calls safe to issue during init.
 
+`mcp_status` is the one call that is answered whatever the game thread is doing. Its result: `ready`, `phase`, `pie_active`, `live_coding_in_progress`, `stream`, and — plugin protocol 2+ — `protocol` (plugin feature level, §1.11), `pid`, `editor_map` (package path of the map loaded in the editor, §2.18) and `modal_dialog` (§1.10).
+
+### 1.9. Parameters are validated strictly — an unknown parameter is an error
+
+**Every tool call is checked against the tool's registry schema, and a parameter the schema does not declare is a hard error — it is never dropped.** This holds for every tool, at every nesting level (a stray key inside a vector or a per-item spec counts), and through all three ways to call a tool: directly, through `catalog_call`, and from `code_run`.
+
+```json
+// asset_save { "asset_path": "/Game/Foo" }      ← the real key is asset_paths
+{ "status": "error", "error_code": "invalid_params",
+  "error": "Unknown parameter for tool 'asset_save': 'asset_path' — did you mean 'asset_paths'? Valid parameters: asset_paths, all_dirty, include_maps, dry_run. The call was rejected.",
+  "error_hint": "Nothing was sent to the editor. Call catalog_describe with this tool's name for its exact parameters.",
+  "result": { "tool": "asset_save",
+              "unknown_params": [{ "path": "asset_path", "suggestions": ["asset_paths"] }],
+              "valid_params": ["asset_paths", "all_dirty", "include_maps", "dry_run"] } }
+```
+
+- The error names each unknown key by its dotted path (`images[1].setings`), up to three closest declared keys by edit distance, and the full valid set.
+- A **type mismatch** (`asset_paths: "/Game/Foo"` where an array is required) and a **missing required parameter** fail the same way, with `result.issues[]`.
+- **Nothing reaches the editor** when validation fails; a direct call additionally sets the MCP protocol's `isError` flag.
+- Declared synonyms still work: the parameter aliases of §2.1 (`blueprint_path` / `blueprint_name` / `bp_path`, `path` for `asset_path` / `material_path`) are part of each tool's schema.
+- Why it is a hard error: a tool's defaults are chosen for a caller that *meant* to omit an argument. A caller whose argument was misspelled did not — and when the default is broad ("no paths given"), the call does something the caller never asked for. `asset_save {asset_path: …}` used to save every dirty package for exactly this reason.
+
+**No tool reads "act on everything" out of a missing argument.** Where a tool can act on one thing or on all of them, "all" is its own explicit parameter:
+
+| Tool | One | All (must be asked for) |
+|---|---|---|
+| `asset_save` | `asset_paths: [...]` | `all_dirty: true` (+ `dry_run` to preview) |
+| `asset_fixup_redirectors` | `directory_path: "/Game/Sub"` (required) | `directory_path: "/Game/"` — typed deliberately |
+| `physics_set_body_collision` | `body_names: [...]` | `all_bodies: true` |
+
+Audited and left alone because they already name their target or cannot widen: every `*_delete` / `*_remove` tool requires its identifier; `bp_compile`, `material_compile` and `statetree_compile` require the asset; `level_save` saves the one open level; `anim_state_machine_transition_remove` with no selector resolves to "transition not found" and `physics_set_constraint_motion` with none is refused (`invalid_argument`) — neither widens to "all". Two with a default that is broad but harmless: `editor_content_browser_refresh` (rescans `/Game`, changes no asset) and `editor_build_reflection_captures` (documented: its `save` is a save-all-dirty — pass `save: false` to bake without writing). One to scope by hand: `bp_delete_node` without `function_name` searches every graph for the node id, and ids repeat across graphs — pass the graph.
+
+*For tool authors.* A tool's `input` is a closed `z.object`. A tool that legitimately takes arbitrary keys — a property bag forwarded to the engine — must declare that in the schema; there is no implicit leniency: `z.record(z.string(), z.unknown())` for a free-form map, `.passthrough()` on an object for "these keys plus anything else", `z.unknown()` for an opaque value. The validator is `src/server/src/registry/validate.ts`; `test/strict-params.test.ts` sweeps every registered tool.
+
+### 1.10. Engine modal dialogs — "alive but blocked" is not "down"
+
+An engine **modal dialog** (a message box, a save prompt, "Blueprint Compilation Errors") runs its own loop on the editor's game thread until someone answers it. While it is up, no command can run. The harness makes that state visible and recoverable instead of looking like a dead editor:
+
+- **`mcp_status`** still answers, with `result.modal_dialog: { active: true, title, text, buttons: ["Play in Editor", "Cancel"], blocked_for_ms }` (`{ active: false }` otherwise). `text` is the dialog's visible text (capped at 4000 characters); `buttons` are its labelled buttons in order.
+- **Any other tool** called while a dialog blocks returns, after ~1.5 s, `error_code: engine_modal_dialog` with the same `modal_dialog` block in `result` and `command_executed`: `false` = the command was withdrawn and never ran — safe to retry once the dialog is gone; `true` = the dialog opened *while* the command was running, so its outcome depends on the dialog's answer — read back the state before retrying.
+- **`editor_modal_dismiss`** closes it. Pass exactly one of `button: "<label>"` (case-insensitive), `button_index: <n>` (position in `modal_dialog.buttons`), or `close: true` (the window's X — the dialog's cancel/default outcome). It returns `{dismissed, title, pressed, followup_dialog, modal_dialog}`, and answers only once the press has been **processed** (it waits for the dialog's own loop to settle — about 0.2 s, 1.5 s at most): `modal_dialog` is the state *after* the press — `{active: false}` when the dialog is gone, or the dialog now blocking, with `followup_dialog: true` when that is a different one (a second dialog can follow). `dismissed` is `true` only when the dialog you acted on is gone; a button that leaves its dialog open returns `dismissed: false` with a `message`. `mcp_status` agrees immediately afterwards. With nothing blocking it returns `dismissed: false`. It works during boot too.
+- **`GET /status`** (the plain-HTTP liveness surface) reports `blocked: { reason: "modal_dialog" | "unresponsive", sinceMs, title?, text?, buttons? }` and `meta.blocked` while the editor is alive but not serving; `phase` keeps its last value and `ready` / `editorUp` stay `true`. `reason: "unresponsive"` covers a bridge that accepts connections but does not answer (a long-running command, a hang) and a refused connection while the editor's process still exists. `phase: "down"` now means the process is gone or was never seen.
+
+Choosing a button is a decision with consequences — read `text` first. `close: true` is the conservative choice.
+
+Two dialogs never appear for MCP-initiated work in the first place: prompts raised *inside* a command (the bridge runs every command as an unattended script, so the engine takes each prompt's default), and the **"Blueprint Compilation Errors"** prompt at PIE start (§2.18, "Blueprints with compile errors") — `pie_start` lists the errored Blueprints instead.
+
+How it works, for maintainers: `FSlateApplication::AddModalWindow` broadcasts `GetOnModalLoopTickEvent()` on every iteration of the modal loop — the one hook that still fires on the game thread. `MCPEditorState` (plugin) subscribes to it, keeps a lock-protected description of the active modal window, and services dismissal requests from inside the loop (`SButton::SimulateClick` / `SWindow::RequestDestroyWindow`). The bridge's single server thread no longer waits unconditionally for a dispatched command: it polls, and when the modal loop has been ticking for 1.5 s it withdraws the command (if it had not started) and returns — which is what keeps `mcp_status` and `editor_modal_dismiss` answerable.
+
+### 1.11. Server and plugin are deployed separately — plugin protocol level
+
+The MCP server restarts in a second; the plugin changes only when the consuming project rebuilds it. A new server therefore routinely talks to an older plugin binary, and a parameter the old binary has never heard of would simply be ignored by it. So the plugin reports a feature level — `mcp_status.result.protocol` (absent = 1) — and **a parameter that changes what happens is refused with `feature_disabled` when the loaded plugin is too old**, before anything is sent: `actor_spawn world:"pie"`, `pie_send_keystrokes game_only`, `pie_start fail_on_blueprint_errors`, `editor_python_run session`, `bp_inspect graph_guid` / `node_guid`, `asset_save dry_run` / `include_maps:false`, `editor_modal_dismiss` (all level 2); `statetree_transition_add index` (level 3). `pie_stop restore_editor_map` degrades instead of refusing: PIE is still stopped, and the restore is skipped with the reason when the plugin is below level 3 (§2.18). Parameters that only add reporting need no check. Authors: bump `MCPEditorState::PluginProtocol` and add a `PLUGIN_PROTOCOL` entry (`src/server/src/domains/_shared.ts`) when a command gains such a parameter, and guard the tool with `pluginTooOld`.
+
+### 1.12. Driving the harness from a shell (Git Bash, scripts, curl)
+
+**Content paths in Git Bash — arguments AND environment variables.** Git Bash / MSYS2 rewrites anything that *looks like* a POSIX path before a native Windows program (bun, powershell, curl, python) receives it. An Unreal content path looks exactly like one, so `/Game/Maps/Arena` silently arrives as `C:/Program Files/Git/Game/Maps/Arena` — and the callee reports a missing asset. The same happens to `/Script/…`, `/Engine/…`, and to `--key=/Game/…`. **It happens to the values of environment variables too**: `MAP=/Game/Maps/Arena python run.py` delivers `MAP=C:/Program Files/Git/Game/Maps/Arena`.
+
+- **This repo's bash wrappers handle both for you** (`scripts/*.sh`, `tests/run.sh`, the `/neo4j` skill's `neo4j.sh`), by one rule (`scripts/_msys-args.sh`): a value naming an *existing* filesystem path is converted to Windows form explicitly — every argument (`-Project /c/Projects/MyGame`), and the path-valued variables the wrappers forward (`UNREAL_ENGINE_ROOT`, `UNREAL_PROJECT_ROOT`, `UE_MCP_TEST_PROJECT`) — everything else is forwarded untouched, and MSYS's automatic rewriting is switched off, for arguments and environment, for the wrapped program. So `MAP=/Game/Maps/Arena tests/run.sh …` reaches pytest unchanged. One consequence: any *other* environment variable holding a POSIX-form filesystem path (`MY_OUT=/c/tmp/out`) is no longer converted for you behind a wrapper — give it in Windows form (`MY_OUT="$(cygpath -w /c/tmp/out)"`); a wrapper of your own can source `_msys-args.sh` and call `msys_native_env MY_OUT`.
+- **For anything you type yourself** — raw `curl` against `http://127.0.0.1:8765`, `bun src/server/scripts/bridge-call.ts`, a one-off `bun -e`, a script you launch with `VAR=/Game/… python …` — switch the rewriting off on that command:
+
+  | Variable | Honoured by | Turns off rewriting of |
+  |---|---|---|
+  | `MSYS_NO_PATHCONV=1` | Git for Windows (Git Bash) only | arguments **and** environment values |
+  | `MSYS2_ARG_CONV_EXCL='*'` | MSYS2 (and Git for Windows) | arguments only |
+  | `MSYS2_ENV_CONV_EXCL='*'` | MSYS2 and Git for Windows | environment values only (`'MAP;UE_'` = only names with those prefixes) |
+
+  ```bash
+  MSYS_NO_PATHCONV=1 bun src/server/scripts/bridge-call.ts asset_list '{"path":"/Game/Maps"}'
+  MSYS_NO_PATHCONV=1 curl -s http://127.0.0.1:8765/status
+  MSYS_NO_PATHCONV=1 MAP=/Game/Maps/Arena python my_scenario.py          # Git Bash
+  MSYS2_ARG_CONV_EXCL='*' MSYS2_ENV_CONV_EXCL='*' MAP=/Game/Maps/Arena python my_scenario.py   # MSYS2
+  ```
+
+  With the conversion off, real filesystem arguments and variables must already be in Windows form (`cygpath -w /c/dir`), and `cmd.exe //c` style escapes stop working (write `/c`). `PATH` (and `HOME`/`TMP`/`TEMP`, which MSYS always translates itself) are unaffected by all three. A JSON body that *starts* with `{` is not rewritten, but a bare `/Game/…` argument, a `key=/Game/…` pair or a `/Game/…` variable value is — when a path "does not exist" and you are in Git Bash, suspect this first. PowerShell and cmd are unaffected.
+
+**Starting the server.** `scripts/run-server.{sh,ps1}` runs it in the foreground. `scripts/start-server.{sh,ps1}` starts it **detached**, with stdout+stderr in a log file, and returns once the port is listening:
+
+| `start-server.sh` | `start-server.ps1` | Effect |
+|---|---|---|
+| `--log <file>` | `-LogFile <file>` | Log file, truncated on each start. Default `<repo>/tmp/mcp-server.log`. |
+| `--restart` (`--force`, `-f`) | `-Restart` | Stop whatever listens on the port first. Without it, an existing listener means "already up" (exit 0). |
+| `--timeout <s>` | `-TimeoutSec <s>` | How long to wait for the port (default 60). |
+| | `-ServerCommand <cmd>` | Command the detached shell runs from the repo root (default `bun run mcp`). |
+
+Exit 0 = a server is listening; 1 = it did not come up (the log tail is printed). The port is `UNREAL_MCP_PORT` (default 8765); the server inherits the caller's environment (`UNREAL_PROJECT_ROOT`, `UNREAL_ENGINE_ROOT`, …). A consuming project's own start/restart wrapper should call this rather than backgrounding `run-server.sh` itself: on Windows, `nohup run-server.sh > log 2>&1 &` launched from a package script (`bun run mcp:start`) leaves the server holding the caller's output pipe, so `bun run mcp:start | tail` — or an agent harness capturing the command's output — never returns ([`BUGS.md` GAP-079](BUGS.md)).
+
 ---
 
 ## 2. Per-domain guidance
@@ -127,15 +236,46 @@ bp_create_blueprint(parent_class=…)
   → bp_add_node / bp_add_event_node              (populate graphs)
   → bp_connect_pins                              (wire)
   → bp_set_node_property / bp_set_default_value  (configure)
-  → bp_compile                                    (verify)
-  → [auto-saved]
+  → bp_compile(save=true)                         (verify + write to disk)
 ```
+
+**Nothing in that chain saves until the last step.** `bp_create_blueprint` creates the asset in memory only, and the component / variable / function / node / pin tools edit the in-memory Blueprint without writing the package (§1.3 has the full list). `bp_compile` saves only when called with `save: true` — it then reports `saved` in the result, and a failed compile is never saved; without the flag, follow up with `asset_save([bp_path])`. The Blueprint mutators that do save on their own are `bp_set_default_value`, `bp_set_class_replication`, `bp_disconnect_pin`, and `bp_remove_component`.
 
 **Component management:**
 
 - `bp_add_component`, `bp_list_components`, `bp_remove_component(reparent_children=true)` — invariants: removal with `reparent_children=false` and existing children returns `would_break_references`.
+- **`bp_add_component` contract.** Recompiles, does **not** save. `dry_run: true` runs every validation and returns `diff.components_added[]` (or `components_updated[]`) plus `would_create_construction_script` / `would_compile` / `would_save: false`, changing nothing (`component_properties` are not validated by a dry run — on commit a bad entry lands in `property_errors` without failing the add). A re-add with an existing name **of the same class** updates that component in place (`updated: true`); a different class is `name_collision`. A name that collides with a variable, function or inherited component is disambiguated by the engine (`Foo` → `Foo1`) — the result's `component_name` is the real one and `requested_name` echoes yours. `parent_component` may name one of the Blueprint's own components, a parent Blueprint's, or a native component of the parent class (by member name, e.g. `Mesh`, or subobject name); `parent_origin` reports which (`blueprint` / `inherited_blueprint` / `native`). Only scene components can be nested. Omitted `location` / `rotation` / `scale` leave the template's defaults (or, on update, its current values) untouched.
+- **`bp_add_component` refusals** (all structured, nothing changed): an **orphaned** Blueprint — parent class unresolved, `bp_get_parent_class` → `orphaned: true` — is `unsupported_class` (restore the parent first; `bp_reparent` also refuses an orphan); a Blueprint with no generated class, or one that is not Actor-based (ActorComponent / AnimInstance / UserWidget / UObject children, interfaces, macro and function libraries), is `unsupported_class`; an abstract, deprecated or "Within" component class is `unsupported_class`; an unknown class is `class_not_loaded`; an illegal `component_name` is `invalid_argument`; a non-scene component given a parent, or a non-scene parent, is `invalid_argument`; re-parenting a component under itself or its own descendant is `circular_dependency`. An Actor Blueprint that merely lacks a construction script gets one created (as the engine does on load) and the result says `created_construction_script: true`. If the Blueprint fails to compile **after** the component was added, the reply is `asset_compile_failed` with `component_applied: true` and the compiler `errors[]` — do not re-add; fix and `bp_compile`. Why each guard exists: [`BUGS.md`](BUGS.md) → "`bp_add_component` engine preconditions".
+- `bp_set_component_transform` supports `dry_run` (`diff.properties_changed[]`, one entry per transform field).
+- **`bp_set_component_property` reaches inherited components.** `component_name` resolves in this order: the Blueprint's **own** construction-script component → a component declared by a **parent Blueprint** → a **native** (C++) component of the parent class (by member-variable name such as `CharacterMovement`, else by subobject name). Where the value is written depends on which:
+  - *own* — the component's template, as before (`origin: "blueprint"`).
+  - *inherited from a parent Blueprint* — the child's **override template**. A child Blueprint never edits its parent's template (that would change the parent and every sibling); the engine keeps a per-child copy keyed to the parent's component, created on the first edit, and that copy is what this tool writes — the same thing the Blueprint editor does when you change an inherited component's default. The result carries `origin: "inherited_blueprint"` and `created_override: true` on the write that created the copy. The parent Blueprint is not modified or dirtied. A write that fails on a freshly created override removes it again.
+  - *native* — the component instance on **this Blueprint's class defaults** (`origin: "native"`); the C++ class and other Blueprints are unaffected.
+
+  The tool does not recompile or save: call `bp_compile` so placed instances and child Blueprints pick the value up, and save (§1.3). `bp_set_default_value` with a dotted `Component.Property` path uses the same resolution. `bp_set_component_transform`, `physics_set_*`, `mesh_set_static_mesh_properties` and the material-on-Blueprint tools still address **own** components only.
+- **`bp_list_components`** lists all three kinds (`include_inherited: false` restores own-only). Each entry has `inherited` (bool) and `origin` (`blueprint` / `inherited_blueprint` / `native`); inherited entries add `owner_class`, Blueprint-inherited ones add `has_override` (does this Blueprint already hold its own override?), native ones add `object_name`. `count` is the total, with `own_count` / `inherited_count` alongside.
 - Physics components: `physics_set_properties`, `physics_set_body_collision`.
 - Static-mesh component properties: `mesh_set_static_mesh_properties`.
+
+**Property value types (the shared reflective setter).** `bp_add_component.component_properties`, `bp_set_component_property`, the dotted-component form of `bp_set_default_value`, `widget_set_property` and `pcg_node_set_property` all write through one setter (`FMCPCommonUtils::SetObjectProperty`). A dotted path (`BodyInstance.CollisionProfileName`) walks structs and sub-objects to the leaf.
+
+| Property type | JSON value | Notes |
+|---|---|---|
+| `bool` | `true` / `false` | |
+| `int32`, `float`, `double`, `int8/16/64`, `uint8/16/32/64` | number | `double` is the type of every Blueprint-declared "Float" variable |
+| `FString` | string | |
+| `FName` | string; `null` → `None` | at most 1023 characters |
+| `FText` | string, or `{"string": "…"}` | stored culture-invariant |
+| enum (`enum class` or `TEnumAsByte`) | value name (`"Player0"` or `"EAutoReceiveInput::Player0"`) or number | an unknown name is refused; a number is not range-checked |
+| struct | JSON object keyed by the struct's field names (merges — omitted fields keep their value), **or** a UE export-text string (`"(X=1,Y=2,Z=3)"`) | a JSON **array** (`[1,2,3]`) is not accepted for a vector |
+| object / class reference (`UObject*`, `TSubclassOf`, `TSoftObjectPtr`, `TSoftClassPtr`) | asset or class path string (`"/Game/Meshes/SM_Cube.SM_Cube"`, Blueprint classes end in `_C`); `null` / `""` / `"None"` clears | the asset must exist and be class-compatible |
+| `TArray`, `TSet` | JSON array | **replaces** the whole container |
+| `TMap` | JSON object (key → value) | **replaces** the whole container |
+| `TOptional` | the inner value | |
+
+**Not settable** through this setter: delegates (single and multicast), interface references (`TScriptInterface`), `FFieldPath`. The error is `Unsupported property type: <Class>`.
+
+The other reflective writers are separate code paths with their own conventions: `actor_set_property` and `asset_dataasset_set_property` take the same JSON shapes (plus array `append`/`insert`/`remove` actions on data assets); `anim_sequence_set_property`, `eqs_set_property` and `statetree_node_set_property` take UE **export-text** values (`"(X=1,Y=2,Z=3)"`, enum element names, asset paths) — an FName there is just the bare string.
 
 **Pin operations:**
 
@@ -150,7 +290,7 @@ bp_create_blueprint(parent_class=…)
 
 **Inner-node property writes:** `bp_set_inner_node_property` for reflection-based property writes against nested anim-graph node bindings and similar embedded structs.
 
-**Reparenting:** `bp_reparent(bp_path, new_parent_class)` — auto-compiles and saves.
+**Reparenting:** `bp_reparent(bp_path, new_parent_class)` — recompiles the Blueprint but does not save it; persist with `bp_compile(save=true)` or `asset_save`.
 
 **Parameter alias:** every BP tool accepts `bp_path` (canonical) or `blueprint_name` / `blueprint_path` (legacy). Net-add.
 
@@ -160,16 +300,23 @@ Multi-resolution rung:
 
 | Resolution | Tool | Returns |
 |---|---|---|
-| Counts only | `bp_brief` | `parent_class`, `variables_count`, `functions_count`, `components_count`, `graphs[]`, `blueprint_type`, `has_scs` |
+| Counts only | `bp_brief` | `parent_class` (path, or `null` when orphaned), `orphaned`, `variables_count`, `functions_count`, `components_count`, `graphs[]`, `blueprint_type`, `has_scs` |
 | Full structure | `bp_read` | Complete BP dump (variables, functions, components, graphs, nodes, pins) |
-| Graph analysis | `bp_inspect` | Per-graph node + connection topology |
-| Per-variable | `bp_get_variable_details(var_name)` | Type, default, replication, metadata flags |
+| Graph analysis | `bp_inspect(graph_name \| graph_guid \| node_guid)` | Per-graph node + connection topology — any graph at any depth (see **Collapsed and macro graphs**) |
+| Per-variable | `bp_get_variable_details(var_name)` | Type, replication, metadata flags, and the defaults: `default_value` = the **effective** value on the class default object (what an instance starts with; what `bp_set_default_value` writes), `description_default` = the literal on the variable's declaration, `default_source` (`cdo` \| `description`), `defaults_differ`, `cpp_type` |
 | Per-function | `bp_get_function_details(function_name)` | Parameter list, return type, BP-callable flags |
-| Parent | `bp_get_parent_class` | First-class parent UClass lookup |
-| Components only | `bp_list_components` | Flat list with `parent_component` / `child_count` per entry |
+| Parent | `bp_get_parent_class` | `parent_class` (path), `parent_class_name`, `generated_class`, `orphaned` — all four always present. An **orphaned** Blueprint (parent asset renamed/removed, or the parent's C++ module not loaded) returns `parent_class: null`, `parent_class_name: null`, `orphaned: true` |
+| Components only | `bp_list_components(include_inherited=true)` | Flat list with `parent_component` / `child_count` per entry, own **and inherited** — each entry marked `inherited` + `origin` (§2.1) |
 | Cross-references | `bp_function_references(direction=callers|callees)` | Symmetric row shape: `counterpart_function`, `blueprint_path`, `graph_name`, `node_id`, `node_name`. Inbound iterates loaded BPs only (`scanned_loaded_blueprints_only=true` in response) |
 | Node pins | `bp_list_node_pins(node_id)` | Pin names + types + directions |
-| Graphs | `bp_list_graphs` | Every graph the BP owns |
+| Graphs | `bp_list_graphs` | Every graph the BP owns, at any depth: event graph, functions, **macros**, interface graphs, **collapsed sub-graphs**, state machines. Each with `name`, `graph_guid`, `category`, and for nested graphs `parent_graph` / `parent_node_guid` |
+
+**Collapsed and macro graphs.** A collapsed node ("Collapse Nodes" in the Blueprint editor) keeps its nodes in a graph of its own, nested inside the graph the node sits in; a macro is a graph in the Blueprint's macro list. Neither is a function, and neither is in the event graph's node list — the collapsed node appears there as a single `K2Node_Composite`.
+
+- `bp_list_graphs` lists them (`category: "collapsed"` / `"macro"`), nested ones with `parent_graph`, `parent_graph_guid`, `parent_node`, `parent_node_guid`, `parent_node_title`. `bp_read` adds `macros[]` and `collapsed_graphs[]` summaries.
+- `bp_inspect` opens one three ways: `graph_name` (exact, as listed); `graph_guid` (from the listing); or `node_guid` — the `node_guid` of the collapsed node itself, or of a macro-instance node, opens the graph it contains. In any `bp_inspect` output a node that contains a graph carries `bound_graph`, `bound_graph_guid`, `bound_graph_kind` (`subgraph` \| `macro`) and `bound_graph_node_count`, so you can descend level by level.
+- Names are not unique and not tidy: a collapsed graph is named after its node's title and can end in whitespace, and two collapsed nodes in different graphs can share a name. An exact `graph_name` match wins; otherwise a name that matches after trimming and ignoring case is accepted **when it is unique**; when several graphs match, the call fails with `ambiguous_target` and a `candidates[]` list (`name`, `graph_guid`, `parent_graph`) — use `graph_guid`.
+- The same resolution applies to every tool that takes a graph name (`bp_list_node_pins`, `bp_add_node`, `bp_connect_pins`, `bp_delete_node`, `bp_set_node_property`), so nodes inside a collapsed graph are editable too.
 
 **Node-id round-trip contract (GAP-066):** every read that enumerates graph nodes
 (`bp_read`, `bp_inspect`/`analyze_blueprint_graph`, `bp_get_function_details`,
@@ -231,7 +378,14 @@ Multiple-family inheritance merges all contributions into one `key_properties` o
 
 Iterates already-loaded sublevels only — reports `skipped_sublevels[]` so the caller can decide whether to stream.
 
-**Spawning:** `actor_spawn(class, transform, name?, tags?, folder_path?, scale?)`. Validates UClass loadability up front. **Pawns do NOT auto-possess** — wire the Controller separately.
+**Spawning:** `actor_spawn(class, transform, name?, tags?, folder_path?, scale?, world?)`. Validates UClass loadability up front. **Pawns do NOT auto-possess** — wire the Controller separately.
+
+`world` says which world the actor goes into, and the result always reports `world`, `world_type` and `pie_running`:
+
+- `world: "editor"` (**default**) — the level open in the editor, **even while PIE is running**. The running game is a separate copy of the level and never sees that actor. When PIE is running and you did not pass `world`, the result carries a `note` saying exactly that — a spawn during PIE no longer lands in the editor level unannounced.
+- `world: "pie"` — the running game world. Requires PIE (`not_in_pie` otherwise). The actor is destroyed when PIE ends.
+- **Networked PIE.** With `"pie"` the actor is spawned in the world that has **authority**: the standalone world, or the listen-server / dedicated-server world when PIE runs several players in one process. `net_mode` (`standalone` \| `listen_server` \| `dedicated_server`) and `replicates` are in the result: an actor whose class does not replicate exists on the server only, and the `note` says so. Client worlds are never targeted. If the server runs as a **separate process** (Play settings: "Run Under One Process" off), this editor hosts only client worlds and `world: "pie"` is refused with `feature_disabled` — a client-side spawn would be a local-only actor the game's authority does not know about.
+- `actor_query` / `actor_inspect` / `actor_delete` still read the editor world; read PIE-world actors with `pie_query`.
 
 **Other scene tools:**
 - `actor_set_transform`, `actor_delete`, `find_actors_by_name` (legacy parallel to `actor_query(name_pattern=…)` — kept as an alias-map exemption since the two have different semantic shape)
@@ -484,7 +638,8 @@ UE 5.4+ replacement for Behavior Trees + Blackboard. The full surface ships unde
 | `statetree_list_node_types` / `statetree_list_schemas` | Discover available task / condition / consideration types |
 | `statetree_state_add` / `_remove` / `_rename` / `_move` / `_duplicate` / `_set_properties` / `_list` | State CRUD |
 | `statetree_node_add` / `_remove` / `_set_property` / `_get_properties` | Inline node (task / condition / consideration) |
-| `statetree_transition_add` / `_remove` / `_set_properties` | Transition CRUD. Event-driven transitions: `trigger="OnEvent"` + `event_tag=<registered gameplay tag>` writes the transition's `RequiredEvent.Tag` (unregistered tags → `unknown_tag` error; empty string on the setter clears; the read emits `event_tag` when set) |
+| `statetree_transition_add` / `_remove` / `_set_properties` | Transition CRUD. Event-driven transitions: `trigger="OnEvent"` + `event_tag=<registered gameplay tag>` writes the transition's `RequiredEvent.Tag` (unregistered tags → `unknown_tag` error; empty string on the setter clears; the read emits `event_tag` when set). `_add` takes `index` (0-based position in the state's transition array; omitted = append; beyond the count → `out_of_range`) and returns `index` + `transition_count` |
+| `statetree_transition_move(transition_id, index)` | Reorder a transition **within its state**: it ends up at `index` (0 = first; `out_of_range` beyond the last). Array order is the order transitions of **equal priority** are evaluated in, so "check this one first" is a position — do not raise a transition's priority just to order it. Keeps the transition's id, conditions and bindings; returns `from_index`, `index`, `moved`, `transition_order`. `statetree_read` reports each transition's `index`. Supports `dry_run` (`transitions_moved`). Child **states** are reordered with `statetree_state_move` |
 | `statetree_binding_add` / `_remove` / `_list` / `_list_bindable` | Property bindings — the Blackboard equivalent |
 
 There is no "entry state" tool because StateTree has no entry-state designator: runtime selection starts at the root and tries root-level states **in tree order**, entering the first whose conditions pass (per each state's `selection_behavior`). Control that order with `insert_index` on `statetree_state_add` or with `statetree_state_move`; set `selection_behavior` at add time or via `statetree_state_set_properties`.
@@ -497,9 +652,11 @@ statetree_create
   → statetree_node_add(task | condition | consideration) per state
   → statetree_transition_add × N
   → statetree_binding_add (property → state's input)
-  → statetree_compile → statetree_save (auto-saved)
+  → statetree_compile → statetree_save
   → statetree_verify (post-rebuild)
 ```
+
+Only `statetree_create` saves on its own. The state / node / transition / binding mutators edit the in-memory tree; it reaches disk through `statetree_save`, or through `statetree_compile(auto_save=true)` (default `false`; saves only after a successful compile and reports `saved`).
 
 **Important:** after any C++ rebuild touching task instance data or schema types, call `statetree_save` via MCP — `ValidateStateTreeReference` silently fails otherwise.
 
@@ -560,17 +717,17 @@ The system/emitter **stack** is fully authorable (modules + renderers above), bu
 
 | Tool | Behavior |
 |---|---|
-| `asset_list(filter_type?, filter_name?, filter_path?, recursive?)` | Search by type / name / path |
+| `asset_list(directory_path?, recursive?, class_filter?, cursor?, limit?, include_subobjects?)` | List assets under a directory, **paginated** (§1.6), sorted by object path. The payload is nested: `result.data = {count, total_matched, cursor, limit, next_cursor?, subobjects_excluded, assets[{path, class, name}]}` (`count` = this page). `class_filter` is a substring match on the asset class. Entries stored inside another asset's package (a World Partition map's external actors — object path contains `:`) are excluded unless `include_subobjects: true` |
 | `asset_rename(path, new_name, dry_run?)` | Rename with redirector |
 | `asset_move(from_path, to_path, dry_run?)` | Move with redirector |
 | `asset_duplicate(from_path, to_path)` | Duplicate |
 | `asset_delete(path, dry_run?)` | Delete |
-| `asset_save(path)` | Force flush a manually-dirtied package (rare — mutators auto-save) |
+| `asset_save(asset_paths[] \| all_dirty, include_maps?, dry_run?)` | Write the listed packages to disk — required after any mutator that does not save on its own (§1.3). **An empty call is refused**; `all_dirty: true` saves every dirty package (maps and content) and must be requested explicitly — preview with `dry_run: true` (`diff.would_save[]`). PIE-blocked. |
 | `asset_open(path)` | Open in the appropriate asset editor |
-| `asset_fixup_redirectors(path?)` | Resolve redirectors |
+| `asset_fixup_redirectors(directory_path, fix_in_package?, dry_run?)` | Resolve the redirectors under one folder (**required** — no project-wide default): rewrite and save every referencer, then remove the redirectors. `redirectors_deleted` counts redirectors (one each); `redirector_packages_deleted` their stub packages; `redirectors_kept` those whose referencers could not be saved or are C++ code. A redirector stored **inside a real asset's package** (`/Game/Foo/SK_Foo.SK_Foo1` beside the mesh) is reported under `in_package_redirectors[]` (`path`, `owning_package`, `destination`, `removed`, `reason?`) and — unless `fix_in_package: false` — removed by detaching it and **resaving the owning package**; `dry_run` lists them with `would_resave`. |
 | `asset_textures_import(destination_folder, images[])` | Bulk image → texture import; per-image `settings`: `sRGB`, `compression`, `lod_group` (`"UI"` = never streamed — HUD art without it renders a blurry mip on first open), `mip_gen` (`"NoMipmaps"` for near-1:1 UI), `composite_*` |
 | `asset_bake_dynamic_to_static_mesh(actor, destination_path)` | DynamicMesh → StaticMesh bake |
-| `asset_datatable_read(path)` | DataTable rows |
+| `asset_datatable_read(table_path, cursor?, limit?, row_name_prefix?, columns?)` | DataTable rows, **paginated** (§1.6) and sorted by row name. Returns `columns[{name,type}]` (always the full schema), `rows[{row_name, fields[{name,value}]}]`, `row_count` (total rows in the table), `total_matched` (after `row_name_prefix`), `returned_count`, `next_cursor?`. A wide table is large — pass `columns` to emit only those fields (`columns: []` = row names only, the cheap way to enumerate keys); an unknown column is `invalid_argument` listing the valid ones |
 | `asset_dataasset_create` / `_read` / `_set_property` | DataAsset CRUD |
 | `asset_references(asset_path, direction, ...)` | See §2.5 |
 
@@ -597,7 +754,9 @@ Primitive asset creators. All auto-save; all enforce path uniqueness; all use cl
 
 | Tool | Behavior |
 |---|---|
-| `editor_console_exec(command)` | Run a console command |
+| `editor_console_exec(command)` | Run a console command in the PIE world (if playing) or the editor world; returns `{command, output, pie_active}`. `exit`/`quit` are refused. The `py` verb follows the engine's own rule — `py "<path>.py" [args]` runs that **file**, anything else after `py` is literal code — but prefer `editor_python_run` for Python. |
+| `editor_python_run(file \| source, args?, session?, reset_session?)` | Run editor Python and get its output back; `unreal` is pre-imported, globals are fresh per call unless `session` names a persistent namespace. See **Running Python** below. |
+| `editor_modal_dismiss(button \| button_index \| close)` | Close an engine modal dialog that is blocking the editor (§1.10). Works while every other tool returns `engine_modal_dialog`. |
 | `editor_read_logs(category?, sources?, since_seq?, limit?)` | Server-side filters; `category` is comma-separated case-insensitive substring on the **inner** category portion of `[SOURCE:Category]` tags; `sources` filters the **outer** SOURCE half (`LOG`, `PIE`, `LIVECODING`, …). Both compose. `since_seq` is an opaque tail-token cursor. |
 | `editor_perf_snapshot` | Frame timing (`GAverageFPS`, `GAverageMS`, `GFrameCounter`, `FApp::GetDeltaTime`), memory (`FPlatformMemory::GetStats` in MB), GPU descriptor (`GDynamicRHI->GetName`, `GRHIAdapterName`, `GRHIVendorId`, `GMaxRHIShaderPlatform`). **No GPU per-frame timings** yet. |
 | `editor_screenshot` | Viewport screenshot |
@@ -607,6 +766,36 @@ Primitive asset creators. All auto-save; all enforce path uniqueness; all use cl
 | `editor_build_reflection_captures(save?)` | Bake every reflection-capture cubemap into the current level's MapBuildData (headless Build → Build Reflection Captures). Fixes the editor-vs-PIE divergence where a reflective scene looks correct in the viewport (transient live re-capture) but washed-out grey in PIE / cooked builds (which read the serialized build data). `save` defaults true. PIE-blocked; no dry_run. |
 | `editor_live_coding_compile` | Ctrl+Alt+F11 equivalent — hot-patches compiled code into the running editor without restart. Use whenever the change is confined to function bodies in existing `.cpp` files. |
 | `editor_build_game_target(project_root?, target?)` | Full UBT rebuild of the host project's game target. Project resolution: `project_root` param → `UNREAL_PROJECT_ROOT` env → structured error; the `.uproject` is discovered by glob inside the root and the UBT target name defaults to its filename stem (`target` overrides). The engine is located via `UNREAL_ENGINE_ROOT` (must contain `Engine/Build/BatchFiles/Build.bat`). Unset env vars produce a structured error naming the variable. |
+
+**Running Python.** `editor_python_run` executes Python in the editor's interpreter — pass exactly one of `file` (a `.py` on the editor machine: absolute, or relative to the project directory; not a `/Game` content path) or `source` (inline code, any number of lines). `args` become `sys.argv[1:]`; the script runs as `__main__` with `__file__` set.
+
+- **`unreal` is pre-imported.** The script's globals already contain the `unreal` module, so `unreal.EditorAssetLibrary.…` works with no import line (writing `import unreal` anyway is harmless). Other modules are imported as usual.
+- **Reaching the running game: `mcp_pie_world()` and `mcp_pie_spawn_actor()`.** Editor Python names the *editor* world everywhere — `unreal.EditorLevelLibrary`, `unreal.EditorActorSubsystem` and `UnrealEditorSubsystem.get_editor_world()` all act on the level open in the editor, also while PIE runs — and the engine exposes no world-targeted spawn call to Python. Two helpers are therefore pre-defined in every script's globals (and re-bound on every run of a named session, so they always describe the *current* PIE session):
+
+  | Helper | Returns |
+  |---|---|
+  | `mcp_pie_world()` | The **authoritative** PIE world — the standalone world, or the listen/dedicated server world of a networked session — or `None` when PIE is not running. Never a client world. Use it as the world-context object: `unreal.GameplayStatics.get_all_actors_of_class(mcp_pie_world(), unreal.Pawn)`. |
+  | `mcp_pie_spawn_actor(actor_class, location=None, rotation=None)` | The actor spawned into that world (`unreal.Vector` / `unreal.Rotator`; spawned regardless of collision). Raises `RuntimeError` when PIE is not running or the spawn fails. |
+
+  ```python
+  world = mcp_pie_world()
+  if world is None:
+      raise SystemExit("start PIE first")
+  cube = mcp_pie_spawn_actor(unreal.StaticMeshActor, unreal.Vector(0, 0, 200))
+  print(cube.get_path_name(), world.get_name())
+  ```
+
+  Both are thin wrappers over reflected functions any Python in the editor can call: `unreal.MCPPythonLibrary.get_pie_world()` and `unreal.MCPPythonLibrary.spawn_actor_in_pie_world(actor_class, location, rotation)`. Do not keep the returned world or actors in a named session across a PIE restart — they belong to the session that has ended. Needs plugin protocol ≥ 3 (an older plugin raises `NameError`).
+- **Each call is isolated.** A call gets fresh globals: a variable, import or function defined by one call does not exist in the next. This is the default and what you want for one-off scripts.
+- **`session: "<name>"` opts into persistence.** Calls that pass the same name share one namespace for the life of the editor process — build state up over several calls (`session_names` in the result lists what it holds). `reset_session: true` empties it first. Different names are independent; a call without `session` never sees any of them. Names are 1–64 characters of letters, digits, `_`, `.`, `-`. The `py` path of `editor_console_exec` gets the pre-import too but has no sessions.
+
+- **Success:** `{ok: true, mode: "file"|"source", stdout, stderr, exception: null}` — the two streams are returned separately.
+- **The script raised** (any exception, a `SyntaxError`, or a non-zero `sys.exit`): the call is an **error envelope** — `error_code: internal`, `error: "Python raised <Type>: <message>"` — and its `result` still carries `stdout`, `stderr` and `exception: {type, message, traceback}`. A failing script is never reported as success.
+- **Never ran:** a missing file is `invalid_path`; neither or both of `file`/`source` is `invalid_argument`; a project without the Python Editor Script Plugin is `feature_disabled`.
+- Only `print()` / `sys.stdout` / `sys.stderr` are captured. `unreal.log()` writes to the editor log — read it with `editor_read_logs`.
+- It runs synchronously on the editor's game thread, so the editor (and every other agent's call) waits for it: keep scripts short and bounded. No `dry_run`. It is the same trusted-operator escape hatch as `editor_console_exec` — a typed tool is still preferable when one exists.
+
+`editor_console_exec` with a `py …` command goes through the same runner. Its result keeps the old shape (`output` = stdout followed by a `[stderr]` section) and adds `python_ok`, `python_mode`, and — when the script raised — `python_exception`; it stays a *success* envelope, so check `python_ok`. `py "<path>.py"` naming a file that does not exist is `invalid_path` (it used to evaluate the quoted path as a Python string and report success — [`BUGS.md` GAP-074](BUGS.md)).
 
 **Build lock (multi-agent coordination).** A C++ build (e.g. `scripts/build-editor.ps1`)
 recompiles with the **editor closed**, so during a build every bridge/editor call
@@ -629,20 +818,47 @@ on the MCP server serializes builds:
   build, NOT a crashed session") instead of a bare connection failure.
 - In-memory: a server restart clears the lock. Builds run **exclusively**; everything
   else (file edits, reads) proceeds side-by-side.
+- **Only the build scripts take the lock.** `editor_build_game_target` launches
+  `Build.bat` without acquiring it, so it neither waits for nor is visible to a
+  script-driven build ([`BUGS.md` GAP-067](BUGS.md)).
 
 ### 2.18. PIE — Play In Editor (`pie_*`)
 
 | Tool | Behavior |
 |---|---|
-| `pie_start(map_path?, requester?)` / `pie_stop(session_id?)` | Lifecycle (lease-serialized — see below) |
-| `pie_get_state` | Current PIE state (running, world info) + the full lease/queue readout |
+| `pie_start(map_path?, requester?, fail_on_blueprint_errors?, in_viewport?)` / `pie_stop(session_id?, restore_editor_map?)` | Lifecycle (lease-serialized — see below). `map_path` replaces the editor's loaded map and it **stays** loaded — see **The map `pie_start` loads stays loaded** |
+| `pie_lease_release(force?, stop_pie?)` | Release the PIE lease and report who held it; `force: true` takes it from a dead/stuck holder |
+| `pie_get_state` | Current PIE state (running, world info), the editor's loaded map (`editor_map`, `editor_map_dirty`, `editor_map_before_pie_start`) + the full lease/queue readout |
 | `pie_query(query?, filter?, limit?)` | Read the **live PIE world** — the editor-world actor tools never see PIE-spawned actors. `query`: `summary` (default), `players`/`player`/`pawn` (piloted pawn + camera POV), `actors` (substring-filtered, capped by `limit`), `all` |
-| `pie_send_keystrokes(actions, focus_viewport?)` | Synthetic keyboard events in order (per-event `delay_ms`/modifiers). `focus_viewport:true` only for sustained *polled* (held-key) input — it steals editor focus |
-| `pie_send_mouse(x, y, event_type?, button?)` | Synthetic mouse (`move`/`pressed`/`released`) |
+| `pie_send_keystrokes(actions, injection?, focus_viewport?, game_only?)` | Synthetic keyboard events in order (per-event `delay_ms`/modifiers). `injection`: `slate` (default) or `player_controller` — see **Synthetic input** below. **`Escape` ends PIE unless `game_only: true`** |
+| `pie_send_mouse(x, y, event_type?, button?, coordinate_space?, modifiers?)` | Synthetic mouse event (`move`/`pressed`/`released`/`click`). `x`/`y` are **PIE-viewport pixels** by default — see **Synthetic input** below |
 | `pie_inject_input_action(action_path, value?)` | Fire an **Enhanced Input** action (one-shot press) on the PIE player — the typed way to trigger event-driven actions (jump, vault, dash) that synthetic keystrokes can't fire; only continuous/axis input survives key simulation |
 | `pie_capture_from_pose(location, rotation, fov?, aspect?, restore?, filename?, directory?)` | Screenshot from an **exact camera pose** through the real game render path — the sanctioned capture rig (below) |
 
 For AI-agent runtime introspection during PIE, see §2.19. For console commands during PIE, use `editor_console_exec`.
+
+**Synthetic input (`pie_send_keystrokes`, `pie_send_mouse`).** Read the VERBOTEN rule at the top of `CLAUDE.md` first: these exist to *stimulate* a scenario a deterministic test then observes, not to play the game. Where an event enters the engine decides who sees it:
+
+| `injection` (keys) | Enters at | Seen by |
+|---|---|---|
+| `slate` (**default**) | the Slate application — `FSlateApplication::ProcessKeyDownEvent` / `ProcessKeyUpEvent`, where a hardware key enters | Slate input preprocessors (`IInputProcessor` chains — a global Escape handler, an input-mode detector), then the focused widget (in-game UI included), then the game viewport → PlayerController → Enhanced Input |
+| `player_controller` | `APlayerController::InputKey` directly | the PlayerController and Enhanced Input only — **no** preprocessor, widget or viewport |
+
+`slate` is the default because it is the path a real key press takes: a test that passes with it exercises the same routing a player does, and a key consumed by a preprocessor or by focused UI is consumed here too. `player_controller` is the previous behaviour, kept for pure gameplay input that must not depend on (or disturb) keyboard focus. Each event's result reports the `injection` actually used — a mouse-button key (`LeftMouseButton` is a pointer event in Slate, not a key) or a PIE world without a viewport falls back to `player_controller` and says so in `note` — plus `handled`, `focus_changed` and `focused_widget`.
+
+- **Focus.** A Slate key goes to whatever holds keyboard focus. With `focus_viewport` omitted, the PIE viewport is focused **only when focus is currently outside the game** (so the key cannot land in an editor panel), and an in-game menu that already holds focus keeps it. `focus_viewport: true` always focuses the viewport itself (taking focus from in-game UI); `false` never touches focus. Focusing the viewport takes keyboard focus from the editor window. Under `player_controller`, `focus_viewport: true` is the old opt-in that keeps a *held* key alive across the engine's flush-on-focus-loss.
+- **⚠ Escape ENDS the PIE session — unless you pass `game_only: true`.** The editor binds its play-session commands to plain keys — **Stop is `Escape`** by default (`FPlayWorldCommands::StopPlaySession`) — and consults them *before* the PlayerController is offered the key (`UGameViewportClient::InputKey` → `UEditorEngine::ProcessDebuggerCommands`), so gameplay input (Enhanced Input, `InputKey` bindings) never gets to "consume" it first; only something earlier in Slate's routing does — an input preprocessor, or a focused in-game widget, that reports the key handled. A Slate-injected `Escape` that reaches the game viewport therefore stops PIE exactly as a hardware one does, and your next call finds no session. To press Escape *in the game* (close a menu, open a pause screen), send it with **`game_only: true`**: for that one event the matching editor command is switched off, while Slate preprocessors, the focused widget and the PlayerController receive the key normally. Every key-down result reports `editor_play_command` (e.g. `"StopPlaySession"`, or `null`) and `editor_play_command_suppressed`; a result with a command and `suppressed: false` carries a `warning` — the editor acted on the key and the game did not see it. `game_only` covers every play-session shortcut (Stop, Pause, Step…) under whatever key the user has bound; it is per-event and persists nothing. `injection: "player_controller"` also never triggers them, but skips Slate entirely (no preprocessor or widget sees the key).
+- **No text entry.** Only key down/up events are generated, not character events — this does not type into a text box.
+- A key sent as `pressed` stays down until you send `released`.
+
+`pie_send_mouse` always enters at the Slate application (preprocessors → the mouse captor, else the widget under the point → game viewport → PlayerController), built like a hardware event (the mouse user, the cursor pointer, the live pressed-button set). The real OS cursor is not moved.
+
+- **`coordinate_space`** — `viewport` (**default**): pixels from the top-left of the PIE game viewport, i.e. the pixels of a game-viewport screenshot; a point outside the viewport is `out_of_range`. `window`: pixels from the top-left of the window hosting the PIE viewport (title bar, tabs and toolbars included — the two differ by exactly that chrome). `screen`: absolute desktop pixels; the only space available outside PIE. The result echoes `screen_x`/`screen_y` and the viewport's on-screen rectangle. *Before GAP-076 the tool took desktop pixels only and called them "screen (x,y)".*
+- **`event_type: "click"`** delivers move + press + release in one editor tick. Use it to actuate a UI button: a button fires on release only while it is still hovered, and hover is re-evaluated from the *real* cursor position on the next tick, so a separate `pressed` then `released` can lose the click. Use separate `pressed` / `released` events when gameplay needs the button **held** across frames.
+- **`modifiers`** `{shift, ctrl, alt, cmd}` are carried on the pointer event — what Slate/UMG widgets read (`ctrl`+click). Gameplay code that *polls* a modifier key needs that key held with `pie_send_keystrokes`.
+- **Diagnostics in the result:** `widget_under_point` (the Slate widget type that was hit), `over_pie_viewport`, `handled`, `app_active`, `viewport_button_down` (does the game viewport consider the button held), and on a release `release_forced_to_viewport`.
+- **Releases always reach the game.** A hardware release returns to whatever saw the press because the viewport captures the mouse on press — but only while the editor is the foreground application. In an agent-driven editor it often is not, the release is then hit-tested, and anything that appeared under the point since the press swallows it, leaving the game's button stuck down (no Enhanced Input `Completed`). When the PIE viewport still reports the button down after a release was routed, the tool delivers the release to the viewport directly and sets `release_forced_to_viewport: true`.
+- For event-driven actions prefer `pie_inject_input_action`; for anything a deterministic arrange/observe primitive can do, prefer that over input.
 
 **Reproducible in-game screenshots (`pie_capture_from_pose`).** This is the
 sanctioned "fixed capture rig" required by CLAUDE.md / `docs/TESTING.md` before any
@@ -656,6 +872,23 @@ a human-framed editor shot in-game (the `/capture-pose` skill wraps this pairing
 Returns `result.path` once the bridge confirms the file. Never hand-fly the PIE
 camera to a spot and screenshot — that is the verboten play-acting.
 
+The capture does **not depend on the player's view target** staying where the tool
+put it. A game that owns its camera — a spectator following another pawn, a
+cinematic, a camera manager that re-targets every tick — would otherwise take the
+view back before the frame is grabbed. So after every world tick (once the game has
+made all its camera decisions for the frame, before the frame renders) the tool
+re-asserts the capture camera and writes the pose straight into the player's camera
+cache, which is what the renderer reads. Before grabbing it **verifies** the last
+rendered view was the requested pose. If it was not — something writes the camera
+later still (a scene view extension, a locked view) — or the PIE world is not
+ticking, or PIE ended mid-capture, the call fails with `engine_busy`, says what view
+was rendered instead, and writes **no file**. It never returns a picture of some
+other view. The result also carries `view_target_before` and
+`view_target_was_own_pawn` (false = the player was viewing something other than its
+own pawn, e.g. spectating). With `restore:true` the view is handed back only if it is
+still on the capture camera; if the game has already moved it, the game's choice
+stands. A file already at the output path is replaced.
+
 **PIE lease (multi-agent coordination).** One editor runs one PIE world, so
 `pie_start`/`pie_stop` are serialized by an in-process **lease** keyed by MCP
 session (one agent = one session). Behaviour an agent must handle:
@@ -665,13 +898,38 @@ session (one agent = one session). Behaviour an agent must handle:
 - `pie_start` when **another agent holds it** → `status:"error"`,
   `error_code:"pie_busy"`, with your FIFO `result.pie_lease.position`. **This is not
   a failure to abort on — call `pie_start` again to keep your place.** You are
-  promoted when the holder calls `pie_stop` or its lease times out. `pie_start`
+  promoted when the holder calls `pie_stop` or goes silent. `pie_start`
   long-polls (~25s) so it often resolves the moment the holder finishes.
-- A holder is reaped after a **10-minute** lease TTL (stuck/forgetful agent). On
-  changeover the lease **stops the stale PIE before the next agent starts** — a
-  promoted agent never inherits a session already in use. The reaped agent's next
-  `pie_stop` returns `error_code:"pie_lease_lost"` (its session was reassigned;
-  it must not stop the new holder's PIE).
+- **The lease has no time limit while its holder is active.** There is exactly one
+  way to lose it without calling `pie_stop` (or PIE/the editor dying): **silence**.
+  Every request the holder's session makes — any tool call, from its start until it
+  returns — is activity and pushes the lapse point forward
+  (`pie_lease.holder.expires_at = last activity + idle_limit_ms`). A holder calling
+  tools keeps PIE for hours. The limits on silence:
+
+  | Holder's session | Silent for | Lease lost as |
+  |---|---|---|
+  | event stream open (`session_state: connected`) | 10 min (`UNREAL_MCP_PIE_LEASE_TTL_MS`) | `expired` |
+  | no event stream (`idle`) — typical for a script client | 5 min (`UNREAL_MCP_PIE_HOLDER_IDLE_MS`; 0 = use the 10 min) | `session_idle` |
+  | event stream dropped (client killed) | ~45 s (`UNREAL_MCP_SESSION_GONE_GRACE_MS`) | `session_gone` |
+
+  (Before 2026-11-29 the lease *also* expired a fixed 10 minutes after `pie_start`
+  no matter how active the holder was — GAP-090.)
+- On changeover the lease **stops the stale PIE before the next agent starts** — a
+  promoted agent never inherits a session already in use.
+- **A holder's own `pie_stop` after a lapse.** If your lease lapsed through silence
+  and **nobody has taken it since**, the PIE in the editor is still the one you
+  started: `pie_stop` is forwarded (`pie_lease.state:"released"`,
+  `pie_lease.lease_lapsed:"<reason>"`), pinned to the engine session id your
+  `pie_start` returned so it can only ever stop that session. Only when **another
+  session took the lease** in between (or took it with `pie_lease_release
+  force:true`) do you get `error_code:"pie_lease_lost"` — the editor's PIE is theirs
+  now, and nothing is forwarded.
+- **The lease belongs to the MCP session that called `pie_start`.** A different
+  client process is a different session: a runner that starts PIE in one process and
+  tries to stop it from the next gets `pie_not_holder` (naming the holder, how long
+  it has been silent, and when it lapses). Keep one MCP session for the life of a
+  PIE run, or take the lease over explicitly with `pie_lease_release force:true`.
 - If that stale PIE **cannot be stopped** within the takeover timeout (30s default,
   `UNREAL_MCP_PIE_TAKEOVER_TIMEOUT_MS`), the promoted agent's `pie_start` returns
   `status:"error"`, `error_code:"pie_takeover_failed"` — a clean session could not
@@ -686,17 +944,78 @@ session (one agent = one session). Behaviour an agent must handle:
   `result.pie_lease` (holder, queue, `you_hold`, `your_position`).
 - A **keep-alive reconciler** polls real editor PIE state while the lease is held,
   so a crashed PIE / crashed editor frees the lease *early* (`pie_ended` /
-  `pie_failed_start` / `editor_down`) instead of waiting out the TTL. The 10-min
-  TTL is the backstop for a holder that is stuck but whose PIE is still genuinely
-  running (and for an agent that hard-crashes without releasing — see next point).
+  `pie_failed_start` / `editor_down`) without waiting for the holder to go silent.
+  A holder evicted this way gets `pie_lease_lost` from a later `pie_stop` (its
+  session is known to be gone).
 - A holder that **gracefully disconnects** (MCP session terminate) frees the lease
-  immediately; a *hard-crashed* agent that leaves PIE running is reclaimed by the
-  keep-alive (if PIE also died) or the TTL (if PIE is still up). Reconnect is a new
-  session → back of the line.
+  immediately. Reconnect is a new session → back of the line.
+- **A killed agent's lease is reclaimed automatically** by the same silence rule
+  (table above): a client that is killed never closes its MCP session, but its
+  **event stream** (the long-lived `GET /mcp` most clients hold open) drops, and
+  ~45 s of silence after that evicts it (`session_gone`). A **queued** session that
+  stops re-calling `pie_start` for 2 min, or whose session is gone, loses its slot —
+  so a silent waiter at the front cannot block everyone behind it.
+
+  The next agent's `pie_start` then stops the orphaned PIE as on any changeover.
+  `pie_get_state` shows the holder's `idle_ms`, `idle_limit_ms`, `expires_in_ms` and
+  `session_state` (`connected` | `idle` | `gone`).
+- **`pie_lease_release(force?, stop_pie?)`** is the explicit override, and always
+  reports who held the lease (`result.previous_holder`: `session_id`, `label`,
+  `held_ms`, `idle_ms`, `session_state`). Without `force` it releases only your own
+  lease; if another session holds it you get `pie_not_holder` with that holder's
+  details. `force: true` takes it from whoever holds it — for a holder that is gone
+  or stuck — and, with `stop_pie` (default `true`), stops the PIE it was running.
+  You should rarely need it; do not use `DELETE /mcp` on someone else's session id.
 - State is **in-memory**: a server restart resets the lease and everyone re-queues.
   Tunable via `UNREAL_MCP_PIE_LEASE_TTL_MS` / `_ACQUIRE_CAP_MS` /
   `_TAKEOVER_TIMEOUT_MS` / `_LIVENESS_POLL_MS` / `_STARTUP_GRACE_MS` /
-  `_EDITOR_DOWN_GRACE_MS`.
+  `_EDITOR_DOWN_GRACE_MS` / `_HOLDER_IDLE_MS` (0 disables the idle rule) /
+  `_WAITER_IDLE_MS`, and `UNREAL_MCP_SESSION_GONE_GRACE_MS`.
+
+**The map `pie_start` loads stays loaded.** `pie_start(map_path)` opens that map in
+the *editor* and then plays it; when PIE ends the editor is still on it, so a later
+`pie_start` without `map_path` — yours or another agent's — silently plays that map,
+not the one the project was on. To keep this from being a surprise:
+
+- `pie_start` returns `editor_map_before` (what the editor had loaded), `editor_map`
+  (what PIE plays) and `map_loaded` (whether a load happened).
+- `pie_get_state` and `mcp_status` report `editor_map`; `pie_get_state` adds
+  `editor_map_dirty`. Assert on these before a run that depends on the map.
+- The "map to go back to" is a **per-session record**: every `pie_start` writes it
+  afresh (the editor map it found, the map it plays, its session id) and it is
+  cleared when that session ends — by `pie_stop`, or by the engine when PIE ends any
+  other way. `pie_get_state` reports `editor_map_before_pie_start` only **while the
+  session that displaced the map is running**; it is absent once PIE has stopped and
+  is never carried into a later session. (Before 2026-11-29 it was one process-wide
+  value that outlived its session and could name a map from hours earlier — GAP-091.)
+- `pie_stop` returns the record of the session it stopped: `editor_map_record`
+  (`"current"` — written by this session's `pie_start`; `"other_session"` /
+  `"none"` — this PIE was not started by that `pie_start`),
+  `editor_map_before_pie_start` and `editor_map_played`.
+- `pie_stop(restore_editor_map: true)` waits for PIE to end and reloads the earlier
+  map, reporting `result.editor_map_restore { restored, editor_map, reason? }`. It
+  restores **only from a `"current"` record**, and skips — with the reason — when the
+  session has no record of its own, loaded no other map, the current map has unsaved
+  changes, the editor is no longer on the map this session played (someone loaded
+  another since), `pie_stop` stopped nothing, or the loaded plugin predates the
+  per-session record (plugin protocol < 3). It is off by default.
+
+**Blueprints with compile errors.** The engine answers a PIE start with errored
+Blueprints by opening a modal "Blueprint Compilation Errors" dialog, which parks the
+editor until a human clicks. For a session started through `pie_start` that dialog is
+not shown — the start is treated as the engine treats any unattended run, and
+proceeds — and the result carries `blueprint_errors: [{name, path}]` plus a `warning`.
+Pass `fail_on_blueprint_errors: true` to have the start refused instead
+(`asset_compile_failed`, nothing started, lease released). The check covers
+Blueprints already in the error state; one that only fails when PIE recompiles it is
+not caught up front (the dialog is still suppressed). A dialog from any other source
+is handled as in §1.10.
+
+**Spawning into the running game.** `actor_spawn` targets the editor's level by
+default — also while PIE runs, where the game never sees the actor (the result then
+says so in `note`). `actor_spawn(world: "pie")` spawns into the game world; see §2.4.
+From a script, `editor_python_run` pre-defines `mcp_pie_world()` and
+`mcp_pie_spawn_actor(...)` for the same world (§2.17, *Running Python*).
 
 The lease codes — `pie_busy`, `pie_lease_lost`, `pie_not_holder`,
 `pie_takeover_failed` — are **deliberate
@@ -842,10 +1161,14 @@ Five server-side tools (no C++ handler, no bridge round-trip) that let an agent 
 | `catalog_domains()` | List every tool domain + tool count (the shape of the toolset). Hides the meta-domains themselves (`catalog`, `code`). |
 | `catalog_search(query, domain?, limit=20)` | Keyword search over tool names + descriptions. Returns compact summaries (name, domain, one-liner) — **not** schemas. Empty query lists all. |
 | `catalog_describe(name)` | One tool's full input JSON Schema + annotations, including `blockedDuringPie` and `dryRunUnsupported`. Call before `catalog_call`. |
-| `catalog_call(name, params={})` | Invoke **any canonical tool** by name. Identical to a direct call — same Zod validation, same gates, same `{status,result,error}` envelope. Not read-only (it can reach mutators). |
+| `catalog_call(name, params={})` | Invoke **any canonical tool** by name. Identical to a direct call — same strict validation (an undeclared key in `params` is `invalid_params`, §1.9), same gates, same `{status,result,error}` envelope. Not read-only (it can reach mutators). |
 | `result_read(handle, offset=0, length=8000)` | Page a compacted result back by its `_handle` (raw JSON slice + `next_offset`, `null` when done). Only relevant when result compaction is on (`UNREAL_MCP_MAX_RESULT_BYTES > 0`; default 0 = off). Handles are a bounded LRU — an expired handle means re-run the original tool. For large data, prefer filtering in code mode over paging it into context. |
 
 Foot-gun: `catalog_search` results are summaries — never guess parameters from the one-liner; `catalog_describe` first.
+
+**One source for every schema.** The `tools/list` response an MCP client loads when it connects, `catalog_describe`, and the generated pytest reference `tests/harness/tool_schemas.json` are all produced by the same registry function (`ToolRegistry.inputJsonSchema`), so within one running server they cannot disagree; `src/server/test/advertised-schema.test.ts` fails if they do, or if the generated file is stale (regenerate: `bun run src/server/scripts/gen-tool-schemas.ts`).
+
+**A client's tool list can still be older than the server.** An MCP client fetches `tools/list` once and keeps it. If the server is restarted with changed tool definitions while a client session is alive, the client re-initializes transparently but may go on using the list it fetched from the previous server process — its schemas then lack newly added parameters (a new `dry_run`, new pagination arguments) even though the server accepts them. Two things mitigate this: the server sends a `tools/list_changed` notification the first time a session calls a tool without having listed tools in that session (clients that honour it re-fetch), and **`catalog_describe` always reflects the running server** — when a parameter documented here is missing from a tool's schema in your session, trust `catalog_describe`, call through `catalog_call`, or reconnect the MCP client. Server-side schema changes only take effect at a server restart in the first place.
 
 Deeper internals — the surface-mode table, compaction thresholds/digests, and code mode (`code_api`/`code_run`) — live in [`src/server/README.md`](../src/server/README.md) ("Token efficiency — progressive disclosure").
 
@@ -867,7 +1190,7 @@ Target->MarkPackageDirty();
 UEditorAssetLibrary::SaveAsset(Target->GetPathName(), /*bOnlyIfIsDirty=*/false);
 ```
 
-Skipping any step breaks the auto-save invariant. For Blueprint authoring specifically: `MarkBlueprintAsStructurallyModified` + `FKismetEditorUtilities::CompileBlueprint` before save.
+Skipping any step breaks the auto-save invariant — and several existing handler families do skip the save (§1.3 lists them); a new handler must not add to that list. For Blueprint authoring specifically: `MarkBlueprintAsStructurallyModified` + `FKismetEditorUtilities::CompileBlueprint` before save.
 
 ### 3.2. Error response construction
 
@@ -889,7 +1212,9 @@ If the handler is a mutator, support `dry_run`:
 2. On `dry_run = true`: run `validate` + `diff`, skip `apply`, return `result.diff` per the subsystem shape (§1.4).
 3. On `dry_run = false`: run all three.
 
-If the handler can't support dry-run (e.g., the apply path is co-mingled with construction), add the command name to **both** blocklists — `FMCPCommonUtils::IsBlockedFromDryRun` (C++, the enforcing side: the bridge returns `dry_run_unsupported` before dispatch) and `DRY_RUN_UNSUPPORTED` in `src/server/src/bridge/gates.ts` (the TS mirror driving capability disclosure). The set is large (~40 tools across `ik_retarget_*`, `gas_*`, `level_*`, factory creators, `pie_record_*`, widget mutators, …; see §1.4) — joining it is normal, but shipping dry-run support later means removing the entry from both sides in the same commit.
+A handler that supports dry-run must (a) call `FMCPCommonUtils::ParseDryRun(Params)` **after** every validation and **before** the first mutation, and (b) have `dry_run: dryRun` in its server tool schema — the schema field is what lets the flag reach the handler at all (§1.4).
+
+If the handler can't support dry-run (e.g., the apply path is co-mingled with construction), add the command name to **both** blocklists — `FMCPCommonUtils::IsBlockedFromDryRun` (C++: the bridge returns `dry_run_unsupported` before dispatch) and `DRY_RUN_UNSUPPORTED` in `src/server/src/bridge/gates.ts` (the TS mirror driving disclosure; the server gate itself needs no entry — it refuses any mutator without a native `dry_run` field). The set is large (~150 tools; see §1.4) — joining it is normal, but shipping dry-run support later means removing the entry from both sides in the same commit. A new mutator that does neither fails `bun test` (`dry-run-gate.test.ts`), as does a schema that declares `dry_run` over a handler that never reads it.
 
 ### 3.4. File size limit
 
@@ -907,9 +1232,11 @@ UE's Unity build aggregates `.cpp` files into one translation unit. Anonymous-na
 | Change | Use |
 |---|---|
 | `.cpp` body change only | `editor_live_coding_compile` (Ctrl+Alt+F11 equivalent) |
-| Header change / new file / `UCLASS` / `UFUNCTION` / `.Build.cs` | `editor_build_game_target` or the full rebuild cycle below, after stopping the editor |
+| Header change / new file / `UCLASS` / `UFUNCTION` / `.Build.cs` | The full rebuild cycle below, after stopping the editor |
 
 Headers can't be hot-patched — Live Coding skips them entirely. The full rebuild also requires the editor to be stopped (Live Coding mutex collision otherwise).
+
+`editor_build_game_target` (§2.17) also runs `Build.bat`, but it is not a substitute for the cycle: its default target is the `.uproject` stem — the **Game** target, not `<Project>Editor` — and unlike `build-editor.ps1` it neither takes the build lock nor passes `-NoUBA` ([`BUGS.md` GAP-067](BUGS.md)).
 
 **The full rebuild cycle.** Restarting the editor kills every agent's live session — get
 permission for the current task first (the full-rebuild gate in `CLAUDE.md`):
@@ -919,6 +1246,22 @@ scripts/stop-editor.ps1     # frees the locked editor/plugin DLLs (leaves the MC
 scripts/build-editor.ps1    # builds <Project>Editor — the game module + the UnrealMCP plugin
 scripts/launch-editor.ps1   # GUI; add -Headless for unattended MCP driving (nullrhi)
 ```
+
+Each has a `.sh` twin that forwards its arguments to the `.ps1` (`launch-editor.sh` additionally accepts the `--` form below). The twins convert only arguments that name an existing filesystem path and pass everything else — `/Game/…` content paths included — through untouched (§1.12). Script options:
+
+| Script | Option | Effect |
+|---|---|---|
+| `build-editor.ps1` | `-Project <dir or .uproject>` | Project to build (default `UNREAL_PROJECT_ROOT`). |
+| | `-Target <name>` / `-Configuration <cfg>` | Default `<Project>Editor` / `Development`. Always `Win64`. |
+| | `-UseUBA` | Drop the `-NoUBA` the script passes by default. |
+| `launch-editor.ps1` | `-Project <dir or .uproject>` | Project to open (default `UNREAL_PROJECT_ROOT`). |
+| | `-Headless` | `UnrealEditor-Cmd.exe -nullrhi -nosound -unattended` instead of the GUI editor. |
+| | `-LogFile <name or path>` | Editor log (`-AbsLog`). A bare file name lands in `<project>/Saved/Logs/`; a rooted path is used as-is. Default `editor-gui.log`, or `editor-headless.log` with `-Headless`. |
+| | `-Focus` | GUI only: wait (up to 5 minutes) for the editor's main window, then bring it to the foreground. Off by default, so an unattended launch never takes focus. |
+| | `-ExtraArgs '<fragment>'` | One string appended verbatim to the editor's command line after the launcher's own flags, e.g. `-ExtraArgs '-MySwitch -MyKey="a b"'`. Deliberately a single string, not an array: under `powershell -File` a second dash-prefixed token would bind as a launcher parameter (`-log` prefix-matches `-LogFile`). |
+| `launch-editor.sh` | `-- <arg>...` | Everything after a literal `--` is an engine argument, one per shell word; the shim joins them into `-ExtraArgs` (passed as one `-ExtraArgs:<fragment>` token). A word with whitespace is quoted for the engine (`"-MyKey=a b"` → `-MyKey="a b"`), a word already containing `"` is passed verbatim, and the words are exempt from MSYS path conversion (`/Game/Maps/Foo` stays as typed). Do not combine with an explicit `-ExtraArgs`. |
+
+`build-editor.ps1` runs `Build.bat <Target> Win64 <Configuration> -Project=<uproject> -WaitMutex` (plus `-NoUBA` unless `-UseUBA`) under the build lock. `launch-editor.ps1` always passes `-AutoDeclinePackageRecovery`, which skips the "Restore Packages" dialog after an unclean shutdown and discards that recovery data.
 
 A full rebuild is **non-destructive and shared**: `Build.bat` compiles whatever is on disk,
 so it picks up *every* agent's saved edits, not just yours — it never clobbers another
@@ -947,11 +1290,24 @@ stop-editor → build → launch. Expect contention with concurrent sessions: an
 relaunch the editor between your poll and your build, re-locking the plugin DLL and failing
 your link step — re-run `stop-editor.ps1` and retry.
 
-**Plugin-only DLL gotcha.** A plugin rebuild can land `UnrealEditor-UnrealMCP.dll` in the
-host project's `Binaries/Win64` while the editor loads it from
-`src/Plugin/UnrealMCP/Binaries/Win64` — same BuildId, so close the editor and copy the
-fresh DLL across before relaunching. The game-module DLL loads from the project dir and is
-unaffected. (A real fix is owed here.)
+**Plugin-only DLL gotcha.** A plugin rebuild lands `UnrealEditor-UnrealMCP.dll` in the
+host project's `Binaries/Win64`. The editor loads a module from the directory of whichever
+`.modules` manifest lists it: normally that is the project's (so the fresh DLL loads), but a
+`UnrealEditor.modules` left in `src/Plugin/UnrealMCP/Binaries/Win64` with the same BuildId
+redirects the load to the plugin-dir copy, which is then stale unless it was synced. If a
+rebuilt plugin change has no effect, look for that manifest — rule, table, and fix in
+`DEBUGGING.md` §7. The game-module DLL loads from the project dir and is unaffected.
+
+**Post-build plugin sync.** After a successful build, `build-editor.ps1` copies each
+harness plugin's module `.dll` / `.pdb` from the project's `Binaries/Win64` into that
+plugin's own `Binaries/Win64`, to keep the two copies in step. It works whether or not the
+plugin dir has a `UnrealEditor.modules`: with one, the DLL names come from that manifest and
+its `BuildId` is re-stamped to the project's; without one (the normal case), they come from
+the module names declared in the plugin's `.uplugin`, and no manifest is created. Only
+`.dll` / `.pdb` files are copied — never the project's manifest — files already identical to
+the project's copy are skipped, and a failed copy (for example a DLL locked by a running
+editor) ends the sync with a `plugin-sync WARNING` instead of failing the build. A build started any
+other way (IDE, raw `Build.bat`, `editor_build_game_target`) does not run the sync.
 
 ### 3.7. Cook commandlet hazards
 

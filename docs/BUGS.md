@@ -80,6 +80,12 @@ rather than inventing detail.
   input specifically, `pie_send_keystrokes` has an opt-in `focus_viewport: true`
   (steals keyboard focus from the editor window — leave off otherwise).
 - **Bites:** TESTING §5, `/automated-tester` §2 (Tier-2 specifics).
+- **Status (2026-11-29): partly addressed by GAP-075 / GAP-076 — verified live for the
+  foreground, in-viewport cases only; the focus-outside-the-game, background-editor and
+  new-window cases are unverified (see those entries' "Live status").** Keys now enter at the Slate application by default and the PIE
+  viewport is focused when focus is outside the game; `pie_send_mouse` has a one-tick
+  `click` and hardware-shaped pointer events. The advice above stands regardless:
+  input injection is a stimulus, not a test.
 
 ## GAP-063 — streamed/synthetic taps near the top of the viewport hit the PIE toolbar, not the game
 
@@ -100,7 +106,7 @@ rather than inventing detail.
   during a PIE session.
 - **Workaround:** orchestrate from a **placed** `BP_*Director` actor in the level
   instead of the GameMode (`docs/TESTING.md` §5,
-  `.claude/skills/automated-tester/SKILL.md` Tier-2 specifics).
+  `plugin/unreal-skills/skills/automated-tester/SKILL.md` Tier-2 specifics).
 - **Status: open.** The original ledger entry is lost and the engine-level root
   cause has not been re-established from code — this entry is reconstructed from
   the citing docs only. Treat the workaround as the contract.
@@ -178,6 +184,9 @@ which xfails on exactly this signature). The handler exists and is wired inside
 (mirroring `bp_set_class_replication` at `:753`); the xfailed test's full six-step
 battery goes green with zero test changes once it lands. Consider a server↔bridge
 dispatch-parity guard so a registered-but-unrouted tool can't ship silently again.
+**Update 2026-11-27:** the dispatch line was added to `FMCPBridge::ExecuteCommand`
+(next to `bp_set_class_replication`). Uncompiled and unverified until the next plugin
+build — re-run the xfailed test then and close this entry if it goes green.
 
 ### `pie_capture_from_pose` result echoes no pose — rig application has no non-pixel oracle
 
@@ -619,3 +628,862 @@ BarrelSpinAngle → ModifyBone Rotation.Roll) using node ids taken straight from
 tool, and the orphan `LocalToComponentSpace_1` deleted via `bp_delete_node` — both
 using read-emitted ids. Was: "tool limitation." Now: fixed, read/connect node-id
 contract reconciled.
+
+## GAP-067 — `editor_build_game_target` bypasses the build lock and omits `-NoUBA`
+**Observed 2026-11-27 (code read, not a runtime repro):** the tool launches UBT on its
+own, with neither of the two safeguards `scripts/build-editor.ps1` applies.
+
+**Evidence (`src/server/src/domains/editor.ts`):**
+- The handler (`editorBuildGameTarget`, :218-349) builds its command at :308 —
+  `"<Build.bat>" <target> Win64 Development "<uproject>" -waitmutex` — and runs it with
+  `spawnSync` (:312). There is no `-NoUBA` in that string.
+- The file imports nothing from `src/server/src/build/lock.ts` (imports are :12-18), and
+  the handler never calls the lock's `acquire` / `release`. The only importers of the lock
+  module are `build/http.ts` (the `/build/*` REST surface), `domains/build.ts`
+  (`build_status`), and `bridge/connection.ts` (`buildInProgress`, for the "editor
+  unreachable because a build is running" error).
+- By contrast `scripts/build-editor.ps1` takes the lock at :153 (`Enter-BuildLock`),
+  releases it in a `finally` at :168, and appends `-NoUBA` at :159 unless `-UseUBA` is
+  passed (the script's header comment records why: UBA kills compile workers when system
+  commit is near its limit).
+
+**Consequences that follow from the code:**
+- A tool-driven build and a script-driven build can run at the same time. The script
+  cannot see the tool's build (`/build/acquire` succeeds), and the tool does not wait for
+  the script's. The lock never records the tool's build, so nothing that reads the lock
+  (`build_status`, `GET /build/status`, the bridge's "a C++ build is in progress" error)
+  can attribute it. Only UBT's own `-waitmutex` stands between the two.
+- The tool's build runs with UBA enabled, the configuration the script was moved off.
+- `spawnSync` blocks the server's single JS thread for the whole build (up to its
+  10-minute `timeout`, :315), so the server answers nothing else — MCP calls, `/status`,
+  `/build/*` — until UBT returns.
+
+The tool's default target is the `.uproject` stem (the Game target, :283-284), not
+`<Project>Editor`, so it is not the routine editor-rebuild path; that path is the script
+cycle in `docs/USAGE.md` §3.6.
+
+**Workaround:** rebuild through `scripts/build-editor.ps1`. If the tool must be used,
+check `GET /build/status` first and make sure no other session is building.
+**Fix wanted:** acquire and release the build lock in-process around the spawn (the
+server's own PID as holder), pass `-NoUBA` with the same opt-in as the script, and run UBT
+asynchronously so the server stays responsive. **Status: open** — behaviour deliberately
+unchanged in the pass that recorded this.
+
+## GAP-068 — `dry_run: true` was silently dropped and the call APPLIED, for every tool whose schema lacked the field — FIXED 2026-11-27 (TS live on server restart; C++ on next plugin build)
+**Reported as:** `bp_add_component` has no `dry_run` field, is in neither blocklist, yet
+`catalog_describe` says `dryRunUnsupported:false`.
+
+**Root cause — wider than the report.** Tool inputs are `z.object(...)`, and Zod strips
+undeclared keys. At all three dispatch sites — the MCP SDK's validator (it rebuilds
+`z.object(shape)` from `inputSchema: def.input.shape`, `src/server/src/server.ts`),
+`catalog_call` and code mode (`def.input.safeParse`) — a `dry_run: true` sent to a tool
+whose schema did not declare it was removed before the handler ran. The bridge then got a
+plain call and executed it. So the C++ "safety net" (`IsBlockedFromDryRun`, checked in
+`FMCPBridge::ExecuteCommand`) could never fire for a server-originated call: the ~44
+blocklisted tools declared no `dry_run` field either, so the flag never reached it. And 104
+further bridge mutators (plus 9 server-local ones) were in **no** list and had no
+`ParseDryRun` call — `bp_add_component` was one of 113.
+
+**Fix.**
+- Server gate, `src/server/src/registry/dryRunGate.ts`, applied to every domain in
+  `register.ts`: a non-read-only tool with no native `dry_run` field gets the field
+  (described as unsupported) and a handler wrapper that returns `dry_run_unsupported`
+  before any bridge traffic. Keyed on the schema, not a list.
+- Real dry-run implemented for `bp_add_component` and `bp_set_component_transform`.
+- The other 102 bridge mutators added to both blocklists (`IsBlockedFromDryRun` and
+  `DRY_RUN_UNSUPPORTED`); the 9 server-local ones to `DRY_RUN_UNSUPPORTED_LOCAL`.
+- `test/dry-run-gate.test.ts`: every mutator is native XOR disclosed; unsupported tools
+  refuse through direct, `catalog_call` and protocol paths; every tool that declares
+  `dry_run` has a C++ handler reading it (source scan).
+
+**Candidates for real dry-run later** (validation already precedes mutation, so the branch
+is mechanical): `bp_delete_variable`, `bp_delete_function`, `bp_rename_function`,
+`bp_remove_function_input` / `_output`, `anim_skeleton_modify_socket` / `_remove_socket`,
+`anim_montage_add_section`, `statetree_state_rename` / `_move`. `bp_set_component_property`
+is NOT mechanical — its value conversion is validated inside the setter that also writes.
+
+## GAP-069 — `bp_add_component` engine preconditions (crash / corruption paths) — FIXED 2026-11-27 (uncompiled until the next plugin build)
+The handler called `USimpleConstructionScript::CreateNode` behind a single guard (null
+SCS). Read against UE 5.7 source, these inputs reached an engine `check()` or null
+dereference; each is now a structured refusal in
+`Private/Commands/MCPBlueprintComponentPreflight.cpp`, shared by dry-run and commit.
+
+| Input | What the engine does (UE 5.7 `Runtime/Engine/Private/SimpleConstructionScript.cpp`) | Now |
+|---|---|---|
+| **Orphaned Blueprint** — `ParentClass` null, SCS still present | `CreateNode` (:1386) → `GenerateNewComponentName` → `GenerateListOfExistingNames` :1260-1262: `FindFirstNativeClass(Blueprint->ParentClass)` returns null for a null class (`BlueprintEditorUtils.cpp:904`), then `FirstNativeClass->GetDefaultObject()` — **null dereference, access violation** | `unsupported_class`, hint: restore the parent |
+| `GeneratedClass` null | same function, :1255 `ForEachObjectWithOuter(Blueprint->GeneratedClass, …)` → `checkf(Outer != nullptr)` (`UObjectHash.cpp:1617`) — **fatal assert**; and `CreateNode` would leave the template in the transient package (`Rename` to a null outer, :1411) | `unsupported_class`, hint: `bp_compile` |
+| SCS not owned by this Blueprint's class | `GenerateListOfExistingNames` :1245-1253 resolves the Blueprint from the SCS outer and `check(Blueprint)`s | `unsupported_class` |
+| Abstract component class, by full path | the short-name search skipped abstract classes but the path branch (`LoadClass`) did not; `NewObject` on an abstract class `ensure`s and logs "will be nulled out on save" (`UObjectGlobals.cpp:3444-3449`) — a node whose template vanishes on reload | `unsupported_class` |
+| "Within" component class | the editor's own path refuses it (`SubobjectDataSubsystem.cpp:950`) | `unsupported_class` |
+| `component_name` with `.`/space/`:`… or ≥ 1024 chars | used verbatim as an `FName` and an object name (`Rename`, :1411) | `invalid_argument` |
+| Update path: `parent_component` = itself or its own descendant | `RemoveNode` + `AddChildNode` builds a cyclic SCS tree; every later tree walk recurses without bound | `circular_dependency` |
+| Non-scene component given a parent / non-scene parent | an SCS child node the construction script cannot attach | `invalid_argument` |
+| Blueprint not Actor-based (SCS null by design) | previously the one guarded case | `unsupported_class`, names the parent class |
+
+**"Child Blueprint with `has_scs:false`".** By engine invariant an Actor-based Blueprint
+always has an SCS: `FKismetEditorUtilities::CreateBlueprint` makes one (`Kismet2.cpp:469`)
+and `UBlueprint::PostLoad` re-creates a missing one (`Blueprint.cpp:794`) — both only when
+`FBlueprintEditorUtils::SupportsConstructionScript` is true, which requires a non-null
+Actor-derived `ParentClass` (`BlueprintEditorUtils.cpp:3283`, `:3192`). So `has_scs:false`
+on a Blueprint means it is not Actor-based **or it is orphaned** (the null parent makes
+`SupportsConstructionScript` false, so PostLoad skips the re-create). The reported crash on
+"a child Blueprint with `has_scs:false` / an orphaned Blueprint" is therefore the first two
+rows: with a null SCS the pre-guard handler null-dereferenced `SimpleConstructionScript`
+directly; with a surviving SCS and a null parent it died inside `CreateNode`. For the
+remaining case — an Actor-based Blueprint with a valid parent that still has no SCS (an
+asset authored outside `CreateBlueprint`) — the handler now creates the SCS exactly as
+`FBlueprintEditor::EnsureBlueprintIsUpToDate` does (`BlueprintEditor.cpp:1941-1949`).
+**Not reproduced live** (no build/editor access in the fixing pass): the hypothesis rests
+on the source lines above.
+
+**Why not `USubobjectDataSubsystem::AddNewSubobject`.** It is the editor's path, but it is
+not more robust for these inputs: it `check`s a non-null SCS (`:996`) and then calls the
+same `SimpleConstructionScript->CreateNode` (`:1024`). The handler keeps the direct SCS
+path and adopts what the subsystem does around it: the "Within" refusal, `Blueprint->Modify()`,
+inherited-parent attachment (`AttachSubobject` `:2196-2212`: root node + `USCS_Node::SetParent`),
+`ValidateBlueprintChildVariables` (`:1049`) and `MarkBlueprintAsStructurallyModified` (`:1074`).
+
+**Also fixed in the same handler:**
+- **Zero scale on every add.** The server tool defaulted `location`/`rotation`/`scale` to
+  `[]` and always forwarded them; the handler applied a transform field on mere presence,
+  and `GetVectorFromJson` returns `(0,0,0)` for a short array — so a component added
+  without an explicit scale got **scale (0,0,0)**, and an in-place update reset all three.
+  The tool now omits empty arrays and the handler requires a 3-element array.
+- **Compile failure reported as success.** The post-add compile result was ignored; it now
+  returns `asset_compile_failed` with `component_applied: true` and the compiler errors.
+- Error text named non-existent params (`'type'`, `'name'`).
+
+## GAP-070 — bridge abandons a connection whose payload has not arrived yet (transient `engine_busy` on reads) — FIXED 2026-11-27 (C++ uncompiled until the next plugin build; server-side retry live on server restart)
+**Symptom:** under sustained read load (~600 calls), ~0.5% of calls failed with
+`engine_busy … connection closed before a complete response … NOT retried`, while the
+editor stayed ready and the server log flapped `engine bridge unreachable`. Re-issued, the
+same reads succeeded.
+
+**Root cause (source-derived; not instrumented live).** `FMCPServerRunnable::Run` serves one
+connection at a time and polls for a pending one every 100 ms. The listener is non-blocking
+(`MCPBridge.cpp`, `SetNonBlocking(true)`) and an accepted socket inherits that. On a stream
+socket `FSocketBSD::Recv` reports "no data yet" as **success with `BytesRead == 0`**
+(`SocketsBSD.cpp:339-344`) — and the loop read exactly that shape as "client disconnected"
+and broke out. So when the accept ran in the gap between the client's TCP connect completing
+and its payload landing (or between two TCP segments of one command), the connection was
+dropped unread: the command **never executed**, and the socket stayed open until the next
+accept replaced the pointer and closed it, which the client saw as a mid-response close.
+The window is (connect→payload latency) ÷ (100 ms poll), i.e. a fraction of a percent when
+the client's event loop is busy — matching the observed rate. The `else` branch that
+handled `SE_EWOULDBLOCK` was unreachable for stream sockets.
+The "unreachable" flapping is a second, independent effect of the same single thread: the
+watchdog's `mcp_status` probe (2 s timeout, `lifecycle.ts`) waits in the listen backlog
+behind any command that runs longer than 2 s, and a connected-but-unanswered probe was
+classified `down`.
+
+**Ruled out:** a send-side truncation of large replies — the editor log for the run has no
+`Failed to send response` line (that path logs at Error).
+
+**Fix.**
+- C++ (`MCPServerRunnable.cpp`): wait for readability (`FSocket::Wait`) before `Recv`; a
+  zero-byte successful `Recv` is a spurious wake-up, a failed one is a close. Idle budgets
+  (5 s to first byte, 30 s mid-message) bound a silent client. `EWOULDBLOCK` on `Send` is
+  treated as back-pressure (wait for writability, 30 s no-progress budget). The connection
+  is closed as soon as its loop ends rather than at the next accept; a non-JSON probe is
+  hung up on immediately.
+- Server (`bridge/connection.ts`): `sendCommand(…, {idempotent})`. A connection **dropped**
+  after send is retried with backoff when the tool is declared read-only **and** idempotent
+  (`bridgeTool` derives it from the tool's explicit annotations — never from its name);
+  everything else keeps the GAP-003 no-retry rule, and a receive **timeout** is never
+  retried. `test/connection.test.ts`, `test/read-retry.test.ts`.
+- Watchdog (`bridge/lifecycle.ts`): a probe that connected but got no reply is "busy" — the
+  previous snapshot is kept instead of flipping to `down`; one warning after ~1 min.
+
+**Still true:** the bridge is single-threaded and serial. A long command delays every other
+caller, including `mcp_status`.
+
+## GAP-071 — unbounded reads: `asset_datatable_read`, `asset_list` — FIXED 2026-11-27 (uncompiled until the next plugin build)
+`asset_datatable_read` took only `table_path` and returned every row × every column
+(14.5 MB for a 2,424 × 111 table). `asset_list` returned every registry entry under a path
+(4.7 MB / 26k rows for a content root), including entries nested inside another asset's
+package — a World Partition map's external actors, object path containing `:` — and its
+description promised a flat `count + assets[]` while the payload is `result.data.{…}`.
+Both now follow USAGE §1.6 (`cursor` / `limit`, default 200, max 1000, sorted by key,
+`next_cursor`). `asset_datatable_read` adds `row_name_prefix` and a `columns` projection
+(`[]` = row names only); `asset_list` excludes sub-objects unless `include_subobjects`, and
+its description states the real envelope (the `result.data` nesting is kept — callers and
+the ingester's envelope peel depend on it). The Neo4j ingester pages both.
+**Behaviour change for callers:** a call without `limit` now returns at most 200 entries —
+follow `next_cursor`.
+
+## 2026-11-27 — `editor.test.ts` drove a foreign editor (test-safety) — FIXED
+`src/server/test/integration/editor.test.ts` gated itself on bare `editorReady()` ("is
+anything interactive on :55557") instead of the project-identity guard every `editorSuite`
+uses. A plain `bun test` on a machine where an editor for some other project was running
+sent that editor `actor_get_in_level`, a dry-run `actor_spawn`, a console command, and a
+`BugItGo` that moved its viewport camera. The suite now uses the same guard
+(`LIVE` / `liveTestEditor` from `test/harness/suite.ts`): it attaches only to an editor whose
+`project_context` identity is the test project, or with `UE_MCP_ATTACH_ANY=1`.
+The guard's own probe is one read-only `project_context` call.
+
+---
+
+# 2026-11-28 — eight findings from a consuming project's verification pass
+
+All fixed in source on 2026-11-28. **C++ parts are uncompiled until the next plugin
+build and none of them has been exercised against a live editor yet** — each entry ends
+with what to check once it has. Server (TypeScript) parts take effect at the next server
+restart. Restart the server only after the plugin is rebuilt: several tool schemas now
+advertise parameters the old plugin binary ignores (see GAP-076).
+
+## GAP-072 — shared property setter could not write `FName` (or `double`, or any container) — FIXED 2026-11-28 (uncompiled)
+- **Symptom:** `bp_add_component.component_properties` / `bp_set_component_property` →
+  `Unsupported property type: NameProperty` for a socket name, a tag, any FName.
+- **Root cause:** `FMCPCommonUtils::SetObjectProperty` (`MCPCommonUtils.cpp`) is an
+  if-chain over property classes — bool, `int32`, `float`, FString, FText, byte/enum,
+  struct, object reference — with a bail at the end. `FNameProperty` had no branch. Nor
+  did `FDoubleProperty` (the type of every Blueprint "Float" variable), the other integer
+  widths, or `TArray`/`TSet`/`TMap`/`TOptional`.
+- **Fix:** an explicit `FNameProperty` branch (JSON string; `null` → `None`; length
+  checked against the FName limit before construction), and a fallback through
+  `FJsonObjectConverter::JsonValueToUProperty` for every remaining numeric and container
+  type. Delegates, interface references and `FFieldPath` stay unsupported on purpose.
+  USAGE §2.1 has the supported-type table.
+- **Scope:** the setter is shared by `bp_add_component`, `bp_set_component_property`,
+  dotted `bp_set_default_value`, `widget_set_property`, `pcg_node_set_property` and
+  whole-struct `asset_dataasset_set_property` writes — all gain the types. The sibling
+  writers were checked and did not have the gap: `actor_set_property`,
+  `asset_dataasset_set_property`, `bp_set_default_value` (engine JSON converter, which
+  imports an FName from its string), `anim_sequence_set_property` / `eqs_set_property` /
+  `statetree_node_set_property` (export text), and the anim-graph node setter (explicit
+  FName branch).
+- **Verify live:** `tests/integration/test_blueprint.py::test_component_property_fname_and_name_array`.
+
+## GAP-073 — `bp_set_component_property` could not address an inherited component — FIXED 2026-11-28 (uncompiled)
+- **Symptom:** `Component not found: <Name>` for a component declared in a parent
+  Blueprint (or in the native parent class).
+- **Root cause:** `HandleSetComponentProperty` (`MCPBlueprintCommands.cpp`) searched only
+  `Blueprint->SimpleConstructionScript->GetAllNodes()` — the Blueprint's *own* nodes.
+  `bp_list_components` had the same blind spot, so an inherited component was not even
+  listed.
+- **Fix:** new resolver `MCPBlueprintComponentTemplates` (own → parent-Blueprint → native).
+  A parent-Blueprint component is written through the **child's override template**:
+  `UBlueprint::GetInheritableComponentHandler(true)` →
+  `GetOverridenComponentTemplate(FComponentKey(Node))` →
+  `CreateOverridenComponentTemplate(Key)` when absent — the sequence the Blueprint editor
+  runs in `FSubobjectData::GetObjectForBlueprint`. The parent's template is never written.
+  A native component is written on the Blueprint's own class default object. A write that
+  fails on a just-created override removes the record again. `bp_list_components` marks
+  every entry `inherited` / `origin` and lists inherited ones (`include_inherited`,
+  default true). The dotted-component form of `bp_set_default_value` uses the same
+  resolver.
+- **Behaviour changes:** `bp_list_components` now returns inherited components too, and
+  `count` is the total (`own_count` is the old number). `bp_set_component_property` no
+  longer requires the Blueprint to have a construction script of its own.
+- **Not changed:** `bp_set_component_transform`, `physics_set_*`,
+  `mesh_set_static_mesh_properties` and the material-on-Blueprint tools still address
+  own components only.
+- **Verify live:** `tests/integration/test_blueprint.py::test_inherited_component_property_overrides_child_not_parent`;
+  additionally, on a Character Blueprint, set `CharacterMovement.MaxWalkSpeed` via
+  `bp_set_component_property`, `bp_compile`, spawn it, and read the component's value on
+  the spawned actor with `actor_inspect` — and confirm a sibling Blueprint of the same
+  parent still has the default.
+
+## GAP-074 — `editor_console_exec` `py "<file>.py"` was a silent no-op — FIXED 2026-11-28 (uncompiled)
+- **Symptom:** `py "C:/…/tool.py"` returned success with empty output and did nothing.
+- **Root cause:** `HandleExecuteConsoleCommand` (`MCPAutomationCommands.cpp`) wrote
+  everything after `py` into a temp script and exec'd that. A quoted path therefore
+  became the Python *expression* `"C:/…/tool.py"` — a string literal, evaluated and
+  discarded. The engine's own `py` verb treats a `.py` argument as a file to run.
+- **Fix:** new `MCPPythonRunner` behind both the console `py` path and a new typed tool,
+  **`editor_python_run(file | source, args?)`**, which returns `stdout` and `stderr`
+  separately and turns a raised exception into an error envelope that still carries the
+  output and the traceback. The console path now detects `py <file.py> [args]` like the
+  engine does and refuses a quoted `.py` path that does not exist (`invalid_path`).
+  Caller-supplied text reaches Python only as data in a JSON job file, never spliced into
+  source.
+- **Verify live:** `tests/integration/test_reads.py::test_python_run_file_source_and_exception`.
+
+## GAP-075 — `pie_send_keystrokes` bypassed Slate, so input preprocessors never saw the key — FIXED 2026-11-28 (uncompiled)
+- **Symptom:** a key sent during PIE reached gameplay bindings but not a Slate
+  `IInputProcessor` (e.g. a global Escape handler) nor a focused widget.
+- **Root cause:** `HandleSendKeyInput` called `APlayerController::InputKey` whenever PIE
+  was running. That entry point is *below* Slate: `FSlateApplication::ProcessKeyDownEvent`
+  runs `InputPreProcessors.HandleKeyDownEvent` and the focus-path routing before the game
+  viewport ever forwards a key to the PlayerController.
+- **Fix:** `injection: "slate" | "player_controller"` (`MCPPieInput.cpp`). `slate` is the
+  default: an `FKeyEvent` built as `FSlateApplication::OnKeyDown` builds it (keyboard user
+  index, real key/char codes) goes through `ProcessKeyDownEvent` / `ProcessKeyUpEvent`.
+  Keyboard focus is moved to the PIE viewport only when it is currently outside the game.
+  The old path is `injection: "player_controller"`. Mouse-button keys and viewport-less
+  PIE worlds fall back to it and report that.
+- **Verify live:** (1) with a global input preprocessor installed, send `Escape` pressed +
+  released with default injection and confirm via a log marker / state read that the
+  preprocessor ran; repeat with `injection:"player_controller"` and confirm it did **not**.
+  (2) With an in-game menu focused, send a key and confirm `focus_changed:false` and the
+  menu received it. (3) With focus in the Content Browser, send `W` and confirm
+  `focus_changed:true`, `focused_widget` is the viewport, and no text landed in the editor.
+  (4) Hold `W` (pressed, 500 ms, released) and confirm movement via `pie_query`.
+- **Live status (2026-11-29):** (1), (2) and (4) verified against a consuming project's
+  editor. **(3) is UNVERIFIED — the "keyboard focus is outside the game" branch has never
+  been run.** It needs keyboard focus inside an editor panel (the Content Browser) while
+  PIE runs, which means moving OS/Slate focus by hand or by a focus-stealing step the
+  verification pass did not take. Concretely unproven: that a default-injection key sent
+  in that state (a) moves focus to the PIE viewport (`focus_changed:true`,
+  `focused_widget` = the viewport), (b) reaches the game, and (c) does **not** land in the
+  editor panel that had focus (no text typed into the Content Browser search box). The
+  code path is `MCPPieInput.cpp` (focus policy for `injection:"slate"` with
+  `focus_viewport` omitted); it is unchanged and unexercised. Until someone runs it,
+  treat "the key cannot land in an editor panel" as designed, not demonstrated.
+
+## GAP-076 — `pie_send_mouse`: undeclared coordinate space, no modifiers — FIXED 2026-11-28 (uncompiled)
+- **Symptom:** clicks landed ≈47 px below the intended point; no way to send ctrl/shift/alt.
+- **Root cause:** `HandleSendMouseInput` passed `x`/`y` straight to `FPointerEvent` as
+  absolute **desktop** pixels and always used empty modifier state. A caller working from a
+  viewport screenshot was off by the window chrome above the viewport. The events also
+  differed from hardware ones: pointer index 0 instead of the cursor pointer, and a
+  hand-built pressed-button set.
+- **Fix:** `coordinate_space: "viewport"` (default; converted through the PIE viewport
+  widget's on-screen geometry, out-of-bounds refused) / `"window"` / `"screen"` (the old
+  behaviour); `modifiers {shift,ctrl,alt,cmd}`; events built as
+  `FSlateApplication::OnMouseDown/OnMouseUp` build them; a one-tick `event_type:"click"`;
+  diagnostics (`widget_under_point`, `over_pie_viewport`, `viewport_button_down`).
+- **Synthetic release and Enhanced Input `Completed`.** Engine reading: press and release
+  take the same route *only if the viewport captured the mouse on press*, and
+  `FSceneViewport::OnMouseButtonDown` captures only while `FSlateApplication::IsActive()`
+  (the editor is the foreground application). Without capture the release is hit-tested,
+  so a widget that appeared under the point — or a different point — takes it and the
+  PlayerController never sees `IE_Released`. The fix delivers the release to the PIE
+  viewport directly when the viewport still reports the button down
+  (`release_forced_to_viewport`). **This diagnosis is from source, not from a reproduction**
+  — the original failure was not re-run.
+- **Behaviour change:** `x`/`y` default to viewport pixels. Callers that passed desktop
+  pixels must add `coordinate_space:"screen"`. **Until the plugin is rebuilt the old binary
+  ignores `coordinate_space` and treats `x`/`y` as desktop pixels** whatever the restarted
+  server advertises.
+- **Verify live:** (1) `click` at the centre of a known UMG button using coordinates read
+  off a game-viewport screenshot; confirm the button's handler ran and
+  `widget_under_point` names the button. (2) `pressed` then `released` on the bare
+  viewport bound to an Enhanced Input action with a Released/Completed binding; confirm
+  `Completed` fired (log marker) — once with the editor in the foreground, once with
+  another application in the foreground; note `release_forced_to_viewport` in each.
+  (3) ctrl+`click` on a widget that reads `IsControlDown()`. (4) A point outside the
+  viewport returns `out_of_range`. (5) PIE in a new window and PIE in the level viewport
+  both map (0,0) to the viewport's top-left (compare `viewport.screen_x/y` with the window).
+- **Live status (2026-11-29):** (1), (3) and (4) verified against a consuming project's
+  editor. Two cases are only **half** verified, and both missing halves need OS-level
+  window/focus changes nobody has made:
+  - **(2) press → release with ANOTHER APPLICATION in the foreground — UNVERIFIED.** The
+    foreground half passed (press + release on the bare viewport fired the bound action's
+    release; `release_forced_to_viewport:false`, `app_active:true`). The background half
+    is the one the fix exists for: with the editor not the active application the
+    viewport does not capture the mouse on press, so the release is hit-tested and can
+    miss the game — the code then delivers it to the viewport directly
+    (`release_forced_to_viewport:true`). That fallback has been seen to fire once, during
+    a press–drag–release with the editor in the foreground (and the drop landed), but it
+    has **never been run with the editor in the background**, which is the case it was
+    written for. Unproven: that Enhanced Input `Completed` fires there.
+  - **(5) PIE in a NEW WINDOW — UNVERIFIED.** Only PIE in the level-editor viewport was
+    checked (viewport pixel (10,10) mapped to a screen point consistent with the
+    viewport's origin). `coordinate_space:"viewport"` and `"window"` against a separate
+    PIE window (its own title bar and chrome) have never been run, so the viewport-origin
+    conversion is unproven for that layout.
+
+  The code for both is unchanged. Do not cite GAP-076 as closed for background-editor or
+  new-window PIE use.
+
+## GAP-077 — a client session's tool schemas could disagree with `catalog_describe` — FIXED 2026-11-28 (server restart)
+- **Symptom:** in one session `bp_add_component` had no `dry_run` and
+  `asset_datatable_read` no `cursor`/`limit`/`columns`, while `catalog_describe` showed them.
+- **Root cause:** not two registries — two *moments*. An MCP client fetches `tools/list`
+  once. The server had been restarted with new tool definitions under a live session; the
+  client re-initialized on the stale-session 404 but kept the list fetched from the
+  previous process, while `catalog_describe` answered from the running one. A second,
+  genuinely static copy also existed: `tests/harness/tool_schemas.json`, captured once off
+  a running server and never refreshed (143 duplicate keys, no `dry_run` on
+  `bp_add_component`). Within one process the advertised schema did come from the registry
+  definitions, but through the SDK's own Zod→JSON-Schema call rather than the registry's
+  (they differed for the 12 no-argument tools).
+- **Fix:** `tools/list` is now served from `advertisedTools()` (`src/server/src/server.ts`),
+  which calls `ToolRegistry.inputJsonSchema` — the function `catalog_describe` uses.
+  `tests/harness/tool_schemas.json` is generated from the same function
+  (`src/server/scripts/gen-tool-schemas.ts`). A session that calls a tool without having
+  listed tools in that session is sent one `tools/list_changed` notification.
+  `src/server/test/advertised-schema.test.ts` fails on any difference between the three
+  views, and when the generated file is stale.
+- **Residual:** whether a given client re-fetches on `tools/list_changed` is the client's
+  behaviour. `catalog_describe` is authoritative; reconnecting the client always works.
+
+## GAP-078 — Git Bash rewrote `/Game/…` arguments into Windows paths — FIXED 2026-11-28
+- **Symptom:** a content path passed on a bash command line reached the tool as
+  `C:/Program Files/Git/Game/…`.
+- **Root cause:** MSYS converts POSIX-looking arguments for native programs; the repo's
+  `.sh` wrappers forwarded `"$@"` untouched (only `launch-editor.sh` exempted its
+  `-ExtraArgs` token).
+- **Fix:** `scripts/_msys-args.sh` — convert only arguments that name an existing
+  filesystem path, forward the rest verbatim, export `MSYS_NO_PATHCONV=1` and
+  `MSYS2_ARG_CONV_EXCL='*'`. Used by every forwarding wrapper (`scripts/*.sh`,
+  `tests/run.sh`; inlined in the standalone `/neo4j` wrapper). USAGE §1.12 covers raw
+  `curl` / CLI use. Checked in Git Bash: `/Game/Maps/Arena`, `--map=/Game/X` and
+  `/Script/Engine.Actor` arrive unchanged; `/c/Users/<name>` arrives as `C:\Users\<name>`.
+
+## GAP-079 — a backgrounded server held the caller's pipe; `start | tail` never returned — FIXED 2026-11-28 (needs a one-line change in each consuming wrapper)
+- **Symptom:** a project's `bun run mcp:restart | tail` hung for as long as the server lived.
+- **Root cause:** this repo shipped only a foreground `run-server`; consumers daemonized it
+  themselves with `nohup bash run-server.sh > log 2>&1 &`. Reproduced with a stand-in
+  process: `bun run <script>` → bash → `nohup … > log 2>&1 &` keeps the caller's pipe open
+  for the child's whole lifetime (26 s for a 25 s child), although the child's own stdout
+  and stderr are the log file. The same line from an interactive Git Bash returns at once —
+  the leak needs the native parent in the chain.
+- **Fix:** `scripts/start-server.{ps1,sh}` — start detached through the Windows shell
+  (`Start-Process -WindowStyle Hidden` → no handle inheritance), let the detached shell
+  open the log, wait for the port, return. In the reproducing chain it returned in 3–5 s
+  (Windows PowerShell 5.1 and PowerShell 7) while the stand-in child kept running and
+  logging. Not run against the real server (a server was live on the port).
+- **Consumers must switch:** replace the `nohup … run-server.sh … &` line in a project's
+  start wrapper with `scripts/start-server.sh --log <file>` (add `--restart` for the
+  restart variant).
+- **Verify live:** `scripts/start-server.sh --restart --log <file> | tail -3` returns
+  within seconds, `GET /status` answers, and the log file is being written.
+
+## GAP-080 — unknown tool parameters were silently dropped; an empty `asset_save` meant "save everything" — FIXED 2026-11-28 (server restart; plugin rebuild for the `asset_save` preview)
+- **Symptom:** `asset_save { asset_path: "…" }` (the real parameter is `asset_paths`) saved
+  every dirty package — an unsaved level holding temporary actors included.
+- **Root cause (two defects that compounded):**
+  1. Every tool input is a plain `z.object`, and Zod strips keys a schema does not
+     declare. All three dispatch sites validated that way: the SDK built its own
+     `z.object(shape)` from `inputSchema: def.input.shape` (`server.ts`, pre-fix; SDK
+     `server/mcp.js` `validateToolInput`), `catalog_call` (`disclosure/metatools.ts`) and
+     code mode (`disclosure/codemode/sandbox.ts`) called `def.input.safeParse`. The
+     misspelled key vanished and the handler saw `{}`.
+  2. `asset_save` defaulted `asset_paths` to `[]` and documented "empty list = save all
+     dirty"; the C++ handler fell through to `FEditorFileUtils::SaveDirtyPackages`
+     whenever no path survived (`AssetManager.cpp`, `FAssetManager::SaveAsset`).
+- **Fix:**
+  - `src/server/src/registry/validate.ts` is the single validator for every tool and every
+    dispatch path. An undeclared key — top level or nested — is `invalid_params`, naming
+    the key, up to three closest declared keys (edit distance) and the valid set; type
+    mismatches and missing required parameters fail the same way; nothing reaches the
+    bridge. The SDK is handed a pass-through schema so it no longer strips anything
+    (`server.ts:36,137`). Open-ended objects must be declared (`z.record`,
+    `.passthrough()`, `z.unknown()`). New code `invalid_params` (C++ mirror
+    `EMCPErrorCode::InvalidParams`).
+  - `asset_save` requires `asset_paths` **or** an explicit `all_dirty: true`; an empty
+    call is refused by the server and by the plugin (`AssetManager.cpp:475`). New
+    `dry_run` lists what would be written (`diff.would_save`), `include_maps: false`
+    keeps levels out of a blanket save, and a real blanket save reports `dirty_before`,
+    `saved`, `still_dirty`.
+  - Audit of "omitted argument = act on everything" (USAGE §1.9): `asset_fixup_redirectors`
+    lost its `/Game/` default (`directory_path` required); `physics_set_body_collision`
+    needs `body_names` or `all_bodies: true`. Everything else already names its target.
+  - Plugin protocol level (`mcp_status.protocol`, USAGE §1.11): a new parameter that an
+    older plugin binary would ignore is refused with `feature_disabled` instead.
+- **Breaking for callers (at server restart):** any call that carried an undeclared
+  parameter now fails; `asset_save {}` fails; `asset_fixup_redirectors {}` fails;
+  `physics_set_body_collision` without `body_names` fails; `catalog_call` schema errors
+  are `invalid_params` (were `invalid_argument`).
+- **Tests:** `src/server/test/strict-params.test.ts` (sweeps every registered tool; all
+  three dispatch paths; the asset_save / fixup / body-collision contracts; plugin-level
+  refusals). Editor-side mirror (unrun): `tests/integration/test_guardrails.py`.
+- **Verify live:** (1) `asset_save {asset_path:"/Game/X"}` → `invalid_params` naming
+  `asset_paths`; `asset_save {}` → `invalid_argument`. (2) Dirty a scratch asset, then
+  `asset_save {all_dirty:true, dry_run:true}` lists it and the asset is still dirty
+  afterwards; `asset_save {asset_paths:[it]}` saves only it. (3) `catalog_call
+  {name:"asset_save", params:{asset_path:"x"}}` → `invalid_params`.
+
+## GAP-081 — `actor_spawn` during PIE spawned into the editor world with no warning — FIXED 2026-11-28 (uncompiled)
+- **Symptom:** an actor spawned while PIE ran never appeared in the game.
+- **Root cause:** `HandleActorSpawn` always used `GEditor->GetEditorWorldContext().World()`
+  (`MCPSceneCommands.cpp`, `GetSceneEditorWorld`) and said nothing about PIE.
+- **Fix:** `world: "editor" | "pie"` (default `editor`, unchanged). `"pie"` spawns into the
+  authoritative PIE world — standalone, listen server or dedicated server
+  (`FindAuthoritativePieWorld`, `MCPSceneCommands.cpp:30`) — and reports `net_mode` /
+  `replicates`; client worlds are never targeted, and a session whose server is another
+  process is refused. The result always carries `world_type` and `pie_running`, and a
+  `note` when PIE is running and `world` was omitted.
+- **Verify live:** during PIE, `actor_spawn {class_path:"/Script/Engine.PointLight"}` →
+  `world_type:"editor"` + `note`; with `world:"pie"` → `world_type:"pie"`, and
+  `pie_query {query:"actors", filter:"PointLight"}` lists it while `actor_query` does not.
+  Without PIE, `world:"pie"` → `not_in_pie`. With a 2-player listen-server PIE:
+  `net_mode:"listen_server"`.
+
+## GAP-082 — a Slate-injected `Escape` ends the PIE session — DOCUMENTED + `game_only` added 2026-11-28 (uncompiled)
+- **Symptom:** `pie_send_keystrokes` with `Escape` stopped PIE; the next call found no session.
+- **Root cause (engine behaviour, verified in 5.7 source):** `StopPlaySession` is a UI
+  command with default chord `Escape` (`Editor/UnrealEd/Private/Kismet2/DebuggerCommands.cpp`,
+  `UI_COMMAND(StopPlaySession, …, FInputChord(EKeys::Escape))`), mapped into the shared
+  list `FPlayWorldCommands::GlobalPlayWorldActions`. Every route a key-down takes during
+  PIE consults that list: `UGameViewportClient::InputKey` → `OnGameViewportInputKey` →
+  `UEditorEngine::ProcessDebuggerCommands` (`GameViewportClient.cpp`, `PlayLevel.cpp`) —
+  **before** the PlayerController — plus `SLevelViewport::OnKeyDown`,
+  `SGlobalPlayWorldActions::OnKeyDown` and the main frame's unhandled-key handler. There
+  is no editor preference that exempts Escape ("Game Gets Mouse Control" concerns mouse
+  capture only).
+- **Fix:** suppressing it for one injected event **is** feasible: `game_only: true`
+  unmaps the matching command's `FUIAction` from `GlobalPlayWorldActions` for the
+  duration of the single synchronous `ProcessKeyDownEvent` and remaps it immediately
+  (`FScopedPlayWorldCommandSuppression`, `MCPPieInput.cpp:216`). In-memory only; no key
+  binding is touched; covers whatever key the user bound and every play-session command.
+  Default behaviour is unchanged, but each key-down result now reports
+  `editor_play_command` / `editor_play_command_suppressed` and a `warning` when the
+  editor consumed the key. Tool description and USAGE §2.18 carry the warning prominently.
+- **Verify live:** in PIE with a pause/escape menu: `Escape` pressed+released with
+  `game_only:true` → `editor_play_command:"StopPlaySession"`, `…_suppressed:true`,
+  `pie_get_state.is_running` still true and the game's Escape handling ran. Without
+  `game_only` → `suppressed:false`, a `warning`, and PIE ends. Then press the real
+  Escape key in PIE by hand: it must still stop PIE (the command was restored).
+
+## GAP-083 — `editor_python_run` scripts had no `unreal` in scope — FIXED 2026-11-28 (uncompiled)
+- **Symptom:** `source: "unreal.log('x')"` raised `NameError: name 'unreal' is not defined`.
+- **Root cause:** the wrapper executed the script with a bare namespace —
+  `exec(compile(src), {'__name__': '__main__', '__file__': …})` (`MCPPythonRunner.cpp`,
+  `BuildWrapperSource`).
+- **Fix:** `unreal` is pre-imported into the script's globals (`MCPPythonRunner.cpp:65`).
+  Globals are still fresh per call. Optional `session: "<name>"` reuses a named
+  namespace kept on the interpreter's `sys` module (`reset_session` empties it);
+  the result reports `session` / `session_names`.
+- **Verify live:** `editor_python_run {source:"print(unreal.SystemLibrary.get_engine_version())"}`
+  succeeds; `{source:"a=1"}` then `{source:"print(a)"}` → `NameError`; the same two with
+  `session:"s"` print `1`.
+
+## GAP-084 — a killed client kept the PIE lease; a silent waiter blocked the queue — FIXED 2026-11-28 (server restart)
+- **Symptom:** after an agent was killed, PIE stayed leased to it; the lease had to be
+  freed by sending `DELETE /mcp` for that session id.
+- **Root cause:** the lease was released only from the transport's `onclose`
+  (`main.ts`), which fires on an explicit `DELETE`/close — a killed process sends neither,
+  and streamable HTTP has no connection to notice. The 10-minute TTL was the only
+  backstop while PIE kept running. Separately, a queued session that stopped re-calling
+  `pie_start` kept its slot indefinitely, and claims are front-of-queue only
+  (`lease.ts`, `tryClaim`).
+- **Fix:** `src/server/src/session/liveness.ts` tracks per-session activity and the
+  session's long-lived event stream (`GET /mcp`; its socket closes when the client dies —
+  `main.ts:87`). The lease evicts a holder whose session is `gone` (stream closed + 45 s
+  silent) or idle with no stream for 5 min, and drops waiters that are gone or have not
+  polled for 2 min (`lease.ts:172,206`). New tool `pie_lease_release(force?, stop_pie?)`
+  reports who held the lease and, with `force`, takes it (`lease.ts:404`).
+  `pie_get_state` shows the holder's `idle_ms` / `session_state`.
+- **Tests:** `src/server/test/pie_lease_heartbeat.test.ts`.
+- **Verify live:** agent A `pie_start`s, then its client process is killed (not exited
+  cleanly). Within ~1 minute agent B's `pie_start` succeeds with no manual step, and the
+  server log shows `PIE lease released … session_gone`. Separately: A holds, B calls
+  `pie_lease_release {}` → `pie_not_holder` with A's details; `{force:true}` → released,
+  `previous_holder` = A, PIE stopped.
+
+## GAP-085 — the map `pie_start` loads stays loaded in the editor — FIXED (made visible + restorable) 2026-11-28 (uncompiled)
+- **Symptom:** after `pie_start {map_path}`, later runs without `map_path` silently
+  played that map.
+- **Root cause:** `HandleStartPIE` calls `FEditorFileUtils::LoadMap` before requesting
+  the play session (`MCPAutomationCommands.cpp`) — it replaces the editor's world, as
+  opening a map does — and neither the result nor any status reported which map the
+  editor was on.
+- **Fix:** `pie_start` returns `editor_map_before`, `editor_map`, `map_loaded`
+  (`MCPAutomationCommands.cpp:341`); the plugin remembers the displaced map;
+  `pie_get_state` reports `editor_map`, `editor_map_dirty`, `editor_map_before_pie_start`;
+  `mcp_status` reports `editor_map`. `pie_stop {restore_editor_map:true}` (server-side
+  composite: wait for PIE to end → `level_load`) puts the earlier map back and never
+  discards unsaved changes.
+- **Verify live:** note `pie_get_state.editor_map` = M1. `pie_start {map_path:M2}` →
+  `editor_map_before:M1`, `map_loaded:true`. `pie_stop {restore_editor_map:true}` →
+  `editor_map_restore.restored:true`; `pie_get_state.editor_map` = M1 again.
+
+## GAP-086 — collapsed sub-graphs and macro graphs could not be listed or opened — FIXED 2026-11-28 (uncompiled)
+- **Symptom:** `bp_inspect {graph_name:"Split Tree "}` → `Graph not found`; the collapsed
+  graph was absent from `bp_list_graphs`.
+- **Root cause:** `FMCPCommonUtils::FindGraphByName` searched `UbergraphPages`,
+  `FunctionGraphs`, `DelegateSignatureGraphs` and anim state machines only. A collapsed
+  node's graph (`UK2Node_Composite::BoundGraph`) lives in its parent graph's `SubGraphs`,
+  and macro graphs in `UBlueprint::MacroGraphs` — neither was searched, and
+  `HandleListBlueprintGraphs` enumerated the same three arrays.
+- **Fix:** name lookup falls through to every graph `UBlueprint::GetAllGraphs` returns
+  (exact, then unique trimmed/case-insensitive — `MCPCommonUtils.cpp:840,942`);
+  `FindGraphByGuid` resolves by `graph_guid`, or by `node_guid` to the graph a
+  composite / macro-instance node contains (`:960`). `bp_list_graphs` lists macros,
+  interface graphs and every nested graph with `graph_guid`, `category`
+  (`collapsed`, `macro`, …) and its parent graph / owning node; `bp_inspect` accepts
+  `graph_guid` / `node_guid`, reports `ambiguous_target` with candidates for a
+  non-unique name, and marks container nodes with `bound_graph*`; `bp_read` adds
+  `macros[]` / `collapsed_graphs[]`. Because the mutators share `FindGraphByName`, nodes
+  inside a collapsed graph are now addressable by them too.
+- **Verify live:** on a Blueprint with a collapsed node: `bp_list_graphs` shows it
+  (`category:"collapsed"`, `parent_node_guid`); `bp_inspect` opens it by exact name, by
+  `graph_guid`, and by the collapsed node's `node_guid`; on a Blueprint with a macro,
+  `category:"macro"` and `bp_inspect {graph_name:<macro>}` returns its nodes.
+
+## GAP-087 — `asset_fixup_redirectors`: doubled delete count; in-package redirectors silently survived — FIXED 2026-11-28 (uncompiled)
+- **Symptom:** `redirectors_deleted` was 2 per redirector; a redirector object inside a
+  real asset's package (`SK_Foo.SK_Foo1`) was reported handled but was still there.
+- **Root cause:** the count was `ObjectTools::DeleteObjects`' return value, which counts
+  objects — the redirector **and** its package (`AssetManager.cpp`, `FixupRedirectors`).
+  For a redirector sharing a package with a real asset, only the redirector object was
+  passed to `DeleteObjects` (as the engine's own `FAssetFixUpRedirectors` does): it is
+  flagged deleted in memory and its package dirtied, but nothing saves that package, so
+  the redirector is back on the next load.
+- **Fix:** counts are per kind — `redirectors_deleted` (one per redirector, verified
+  after the delete), `redirector_packages_deleted`, and the raw `objects_deleted`.
+  In-package redirectors are classified up front from the asset registry and reported as
+  `in_package_redirectors[]` (`kind:"in_package_redirector"`, `owning_package`,
+  `destination`, `removed`, `reason?`). The engine does offer a safe removal:
+  `ObjectTools::DeleteRedirector` (registry notification, strip `RF_Public`, move to the
+  transient package) followed by a resave of the owning package — implemented behind
+  `fix_in_package` (default true) and previewed by `dry_run` (`would_resave`)
+  (`AssetManager.cpp:908,1267`). A redirector whose referencers could not be saved is
+  left in place and says why.
+- **Verify live:** rename an asset that leaves a redirector; `asset_fixup_redirectors
+  {directory_path, dry_run:true}` lists it; the real run reports `redirectors_deleted:1`,
+  `redirector_packages_deleted:1`. For an in-package redirector: dry-run lists it under
+  `in_package_redirectors` with `would_resave:true`; the real run reports `removed:true`,
+  and after an editor restart `asset_list {include_subobjects:true}` no longer shows it.
+
+## GAP-088 — an engine modal dialog made the editor look "down" — FIXED 2026-11-28 (C++ uncompiled; server side on restart)
+- **Symptom:** `pie_start` with errored Blueprints loaded: the engine's modal "Blueprint
+  Compilation Errors" dialog opened, the next tool call timed out, and `/status` reported
+  `phase:"down"` while the editor was alive.
+- **Root cause:** `FSlateApplication::AddModalWindow` runs its own loop on the game
+  thread; the engine tick, and the core ticker that runs MCP commands, stop. The bridge's
+  only server thread then waited in an unconditional `Future.Get()` (`MCPBridge.cpp`,
+  `ExecuteCommand`) and stopped accepting connections; the listen backlog is 5
+  (`MCPBridge.cpp:439`), so after a few unanswered watchdog probes the next one was
+  refused and the watchdog classified a refused connection as `down`
+  (`bridge/lifecycle.ts`). The dialog itself appeared because the queued play request
+  starts in a later engine tick, outside the bridge's unattended-script guard
+  (`PlayLevel.cpp`, `ShowBlueprintErrorDialog`).
+- **Fix:**
+  - *Detect without the game thread pumping normally:* the modal loop broadcasts
+    `FSlateApplication::GetOnModalLoopTickEvent()` every iteration. `MCPEditorState`
+    (`MCPEditorState.cpp:266`) subscribes, caches the dialog's title / text / buttons
+    under a lock, and `mcp_status` reports it as `modal_dialog` from the server thread.
+  - *Do not wait forever:* the server thread polls the command's future; after 1.5 s of
+    modal-loop ticks it withdraws the command if it had not started (compare-exchange
+    with the ticker — `MCPBridge.cpp:1379,1417`) and returns `engine_modal_dialog` with
+    the dialog and `command_executed`.
+  - *Dismiss:* `editor_modal_dismiss {button | button_index | close}` is handled on the
+    server thread (`MCPBridge.cpp:608`) and acted on inside the modal loop
+    (`SButton::SimulateClick` / `SWindow::RequestDestroyWindow`).
+  - *Do not raise it in the first place:* an MCP-started PIE session is marked as an
+    unattended script for the engine tick that starts it (`MCPEditorState.cpp:370`), so
+    the engine skips the prompt and proceeds; `pie_start` reports `blueprint_errors[]`
+    and accepts `fail_on_blueprint_errors`.
+  - */status:* `blocked {reason:"modal_dialog"|"unresponsive", …}`; a refused probe is
+    `down` only if the editor process (pid from `mcp_status`) is gone
+    (`lifecycle.ts:179`).
+- **Tests:** `src/server/test/editor_blocked.test.ts`.
+- **Verify live:** (1) Break a Blueprint so it has a compile error; `pie_start` →
+  `blueprint_errors` lists it, no dialog, PIE starts; with
+  `fail_on_blueprint_errors:true` → `asset_compile_failed`, nothing starts. (2) Start PIE
+  **by hand** from the toolbar with the errored Blueprint loaded (the dialog appears):
+  `mcp_status` → `modal_dialog.active:true` with title and buttons; any other tool →
+  `engine_modal_dialog`; `GET /status` → `blocked.reason:"modal_dialog"`, phase not
+  `down`; `editor_modal_dismiss {button:"Cancel"}` → `dismissed:true`, and the editor
+  answers normally again.
+
+## GAP-089 — `bp_get_variable_details` reported an empty default after `bp_set_default_value` — FIXED 2026-11-28 (uncompiled)
+- **Symptom:** set a default with `bp_set_default_value`, read it back with
+  `bp_get_variable_details` → `default_value: ""`.
+- **Root cause:** the reader returned `FBPVariableDescription::DefaultValue` — the
+  literal stored on the variable's declaration (`MCPBlueprintCommands.cpp`,
+  `HandleGetBlueprintVariableDetails`) — while the setter writes the class default
+  object. The two are different stores and the declaration literal is empty for most
+  types.
+- **Fix:** `default_value` is the value on the generated class's default object;
+  `description_default` keeps the declaration literal; `default_source`
+  (`cdo` | `description`), `defaults_differ` (value comparison, not string) and
+  `cpp_type` are added (`MCPBlueprintCommands.cpp:3633`).
+- **Breaking:** a caller that read `default_value` expecting the declaration literal
+  must read `description_default`.
+- **Verify live:** `bp_set_default_value {property:"Speed", value:123.5}` then
+  `bp_get_variable_details {variable_name:"Speed"}` → `default_value` ≈ `123.5`,
+  `default_source:"cdo"`, `defaults_differ:true`.
+
+## Live verification status of GAP-072 … GAP-089 (as of 2026-11-29)
+
+The entries above were written before their C++ had been compiled ("uncompiled" in
+their headings). They have since been compiled by a consuming project and exercised
+against its running editor. What that established — and, precisely, what it did not:
+
+| GAP | Live result |
+|---|---|
+| 072, 073, 074 | Verified. |
+| 075 | Cases (1), (2), (4) verified. **Case (3) NOT verified** — see the entry's "Live status". |
+| 076 | Cases (1), (3), (4) verified; (2) and (5) **partly** — see the entry's "Live status". |
+| 077 | No live result recorded (unit-tested only). |
+| 078 | Arguments verified by use (`MSYS_NO_PATHCONV=1`); the `scripts/*.sh` wrappers themselves were not exercised live. Environment variables were NOT covered → GAP-094. |
+| 079 | **Not verified live** (`start-server --restart` would have bounced the server the pass was using). Tested only with a stand-in process. |
+| 080, 081, 082, 083, 086, 089 | Verified. |
+| 084 | `pie_lease_release` verified for the free-lease case. A killed-client eviction was **not staged**. Found a defect in the same area → GAP-090. |
+| 085 | Reporting verified. `restore_editor_map` was deliberately **not run**: the recorded map was stale → GAP-091. |
+| 087 | Dry run verified (reports an in-package redirector). **The real removal was not run.** |
+| 088 | Verified, with one defect in the reply → GAP-093. |
+
+The automated suites that attach to an editor (`src/server/test/integration/*`, all of
+`tests/` pytest) have **not been run against any of GAP-067 … GAP-096**: they need the
+harness's own test-project editor (`docs/TESTING.md` §7), and the verification above was
+done by hand against a different project's editor.
+
+## GAP-090 — the PIE lease expired 10 minutes after `pie_start` however active its holder was — FIXED 2026-11-29 (server restart)
+- **Symptom:** a holder calling tools every 1–2 s lost the lease exactly 10 minutes after
+  `pie_start`. Its next `pie_stop` was refused with `pie_lease_lost … NOT forwarding`
+  although the lease was free and nobody was queued; an identical second `pie_stop` was
+  forwarded. Related: a second client process could not `pie_stop` a session an earlier
+  process of the same runner had started, and got no pointer to the override.
+- **Root cause:** two expiry mechanisms that never met. The lease stamped
+  `expiresAt = now + pieLeaseTtlMs` when it was claimed (`pie/lease.ts`, `tryClaim`) and
+  refreshed it **only** on a repeated `pie_start` (`acquire`); `reapExpired` evicted on
+  `now >= expiresAt` *before* looking at session liveness. The heartbeat added by GAP-084
+  (`session/liveness.ts`) recorded every tool call but only fed the *shorter* idle rules,
+  so activity could shorten a lease's life and never extend it. The "second call works"
+  half: `release` reported `evicted` for any eviction record and then deleted it, so the
+  retry was an ordinary non-holder with a free lease — a path that *does* forward.
+- **Fix:** one rule — silence. `holderExpiry` (`pie/lease.ts`) is the only place a held
+  lease can lapse: the holder's last activity (the later of its last `pie_start` and its
+  session's last request) plus a limit that depends on what is known about its client —
+  event stream open: `pieLeaseTtlMs` (`expired`); no stream: `pieHolderIdleMs`
+  (`session_idle`); stream dropped: `sessionGoneGraceMs` (`session_gone`). The fixed
+  `expiresAt` field is gone; `expires_at` in the readout is derived and slides with
+  activity. A tool call counts from its start to its return (`beginCall` in
+  `session/liveness.ts`, wired in `server.ts`), so one long call is not silence. A
+  holder's own `release` counts as activity before the reap.
+  A holder whose lease lapsed through silence and that **nobody has superseded** gets
+  `reclaimed` from `release`: `pie_stop` forwards the stop, pinned to the engine session
+  id its `pie_start` returned (the plugin refuses a mismatch), and reports
+  `pie_lease.lease_lapsed`. `pie_lease_lost` now means only "another session took the
+  lease since" or "force-released". `pie_not_holder` names the holder, its silence, its
+  limit, and `pie_lease_release force:true`.
+  Plugin side (rebuild): `pie_get_state` no longer clears the engine session id during
+  the few frames between `pie_start` returning and PIE existing
+  (`MCPAutomationCommands.cpp`, `HandleGetPIEState`) — that made a later
+  `pie_stop{session_id}` mismatch.
+- **Behaviour change:** `pie_lease.holder` gains `idle_limit_ms`; `expires_at` /
+  `expires_in_ms` are relative to the holder's last activity; `pie_lease.lease_ttl_seconds`
+  is now the longest *silence*, not the longest hold. A `pie_stop` that used to return
+  `pie_lease_lost` with the lease free now stops PIE.
+- **Tests:** `pie_lease_heartbeat.test.ts` — "an ACTIVE holder never loses the lease",
+  "a lapsed holder's own stop", "pie_stop by a holder whose lease lapsed".
+- **Verify live:** `pie_start`; call any tool every few seconds for 12+ minutes;
+  `pie_get_state` → `pie_lease.you_hold:true` throughout and `expires_in_ms` near its
+  maximum after each call; `pie_stop` succeeds first time. Then: `pie_start`, make no
+  call for 6 minutes (script client) → `pie_get_state.pie_lease.holder:null`; `pie_stop`
+  → success with `pie_lease.lease_lapsed`, PIE stops. A killed-client eviction
+  (`session_gone`) has still never been staged live.
+
+## GAP-091 — `editor_map_before_pie_start` outlived its PIE session — FIXED 2026-11-29 (plugin rebuild + server restart)
+- **Symptom:** after one `pie_start(map_path)` the value kept naming that session's
+  original map through every later session — including sessions started without
+  `map_path` — and with PIE stopped. `pie_stop restore_editor_map:true` would have loaded
+  that unrelated map.
+- **Root cause:** a single process-wide string written only when a start replaced the map
+  and never cleared (`MCPAutomationCommands.cpp`, `HandleStartPIE`; storage in
+  `MCPEditorState.cpp`). `HandleGetPIEState` reported it whenever it differed from the
+  current map, running or not, and the server composite (`domains/pie.ts`,
+  `restoreEditorMap`) trusted it.
+- **Fix:** a per-session record (`MCPEditorState::FPieMapRecord` — session id, map before,
+  map played) written by **every** `pie_start`, cleared by `pie_stop` and by the engine's
+  `EndPIE`. `pie_stop` returns it (`editor_map_record: current | other_session | none`,
+  `editor_map_before_pie_start`, `editor_map_played`); `pie_get_state` reports
+  `editor_map_before_pie_start` only for the running session's own record. The server
+  restores only from a `current` record in the stop result, and additionally refuses when
+  the editor is no longer on the map the session played. Plugin protocol 3; with an older
+  plugin the restore is skipped with the reason (PIE is still stopped).
+- **Tests:** `pie_lease_heartbeat.test.ts` → "pie_stop restore_editor_map" (9 cases).
+- **Verify live:** load map A; `pie_start{map_path:B}`; `pie_get_state` →
+  `editor_map_before_pie_start: A`; `pie_stop` → `editor_map_record:"current"`. Then
+  `pie_get_state` (stopped) → no `editor_map_before_pie_start`. `pie_start` (no
+  `map_path`, editor on B), `pie_stop{restore_editor_map:true}` →
+  `editor_map_restore.restored:false`, editor still on B. Finally
+  `pie_start{map_path:A}` from B and `pie_stop{restore_editor_map:true}` → back on B.
+
+## GAP-092 — `pie_capture_from_pose` returned the game's view when the game owned the camera — FIXED 2026-11-29 (plugin rebuild)
+- **Symptom:** with the player's view target on something other than its own pawn (a
+  spectator following another pawn), the call reported `captured` and the image was the
+  spectated view, not the requested pose.
+- **Root cause:** the tool set the view target once and grabbed the viewport three ticker
+  passes later without checking anything (`MCPAutomationCommands.cpp`,
+  `HandleCaptureFromPose`). A game that re-asserts its view target during the world tick
+  took the view back before the grabbed frame was rendered.
+- **Fix:** the pose is enforced where the renderer reads it. On
+  `FWorldDelegates::OnWorldTickEnd` — after `APlayerController::UpdateCameraManager`,
+  before the frame renders — the tool re-asserts the capture camera if the view target
+  moved and writes the camera's view into the camera cache
+  (`APlayerCameraManager::SetCameraCachePOV`), which `ULocalPlayer::GetViewPoint` reads.
+  After three enforced frames the grab first compares the cache with the requested pose
+  (1 unit / 0.1°); on a mismatch, a non-ticking PIE world (8 s), or PIE ending, it writes
+  **no file** and reports through `MCPEditorState::ReportCaptureFailure`, which the
+  bridge's file wait turns into `engine_busy` with the rendered pose in the message. A
+  stale file at the output path is deleted up front (the bridge confirms by the file
+  appearing). Restore hands the view back only if it is still on the capture camera.
+- **Not covered:** a camera written *after* `OnWorldTickEnd` (a scene view extension's
+  `SetupViewPoint`, a locked view) is detected only if it also changes the camera cache;
+  one that alters the view without touching the cache would still produce a wrong image.
+  First-person "owner no see" visibility follows the view target, which the tool does
+  re-assert, so it matches the capture camera unless the game overrides it again within
+  the same frame's render.
+- **Verify live:** (1) normal play: capture a top-down pose → image is top-down,
+  `view_target_was_own_pawn:true`. (2) While spectating another pawn: same call → the
+  image is the requested pose (not the spectated view), `view_target_was_own_pawn:false`,
+  and after the call the spectator view is back. (3) Capture twice to the same filename →
+  second image is fresh. The failure paths were reasoned from engine source only.
+
+## GAP-093 — `editor_modal_dismiss` described the dialog it had just closed as active — FIXED 2026-11-29 (plugin rebuild)
+- **Symptom:** `{dismissed:true, modal_dialog:{active:true, title:<the dialog just closed>}}`.
+- **Root cause:** after pressing, the handler slept 0.35 s and called
+  `DescribeModalDialog` (`MCPEditorState.cpp`, `DismissModalDialog`), which calls a dialog
+  active while the last modal-loop tick is younger than 0.75 s. The last tick is the one
+  that serviced the press, so the closed dialog was always still "fresh". For the same
+  reason every other tool kept returning `engine_modal_dialog` for up to 0.75 s after a
+  successful dismissal.
+- **Fix:** the handler waits for the press to be processed: the modal loop stops ticking
+  (0.2 s without a tick → closed; the shared state is marked inactive at once), or it
+  ticks for a different window (`ModalWindowSerial` changes → `followup_dialog:true`), or
+  the same window is still ticking after 1.5 s (`dismissed:false` + `message`).
+- **Verify live:** raise a two-button dialog; `editor_modal_dismiss{button:"Cancel"}` →
+  `dismissed:true`, `modal_dialog:{active:false}`; an immediately following tool call is
+  served. A dialog that opens a second dialog on OK → `followup_dialog:true` and
+  `modal_dialog` describes the second one.
+
+## GAP-094 — Git Bash rewrites `/Game/…` in environment-variable values too — FIXED 2026-11-29
+- **Symptom:** `MAP=/Game/Maps/Arena python run.py` delivered
+  `MAP=C:/Program Files/Git/Game/Maps/Arena`. GAP-078 covered arguments only.
+- **Root cause:** MSYS converts POSIX-looking values in the *environment* of a native
+  program as well as its arguments. `scripts/_msys-args.sh` exported
+  `MSYS_NO_PATHCONV=1` (Git for Windows: covers both) and `MSYS2_ARG_CONV_EXCL='*'`
+  (MSYS2: **arguments only**) — nothing covered the environment on MSYS2, and the docs
+  told people typing commands themselves nothing about variables. Measured on Git for
+  Windows (msys2-runtime 3.6): plain → rewritten; `MSYS_NO_PATHCONV=1` → kept;
+  `MSYS2_ENV_CONV_EXCL='*'` → kept; `MSYS2_ARG_CONV_EXCL='*'` alone → still rewritten.
+- **Fix:** `_msys-args.sh` gains `msys_native_env` (and `msys_native_args` calls it):
+  exports `MSYS2_ENV_CONV_EXCL='*'` and, because automatic conversion is now off for the
+  environment, explicitly converts the path-valued variables the wrappers forward
+  (`UNREAL_ENGINE_ROOT`, `UNREAL_PROJECT_ROOT`, `UE_MCP_TEST_PROJECT`) when they hold an
+  existing POSIX-form path. `start-server.sh` and the standalone `neo4j.sh` do the same.
+  USAGE §1.12 documents the three switches and what each covers.
+- **Behaviour change:** behind this repo's wrappers, an environment variable *other than
+  those three* holding a POSIX-form filesystem path (`/c/dir`) is no longer converted —
+  pass it in Windows form.
+- **Tested:** in Git Bash with a stand-in wrapper — `/Game/…` and `/Script/…` variables
+  arrive unchanged, a listed variable holding `/c/Users` arrives as `C:\Users`.
+  **Not tested on MSYS2 proper** (only Git for Windows was available).
+
+## GAP-095 — `editor_python_run` had no way to reach the PIE world — FIXED 2026-11-29 (plugin rebuild)
+- **Symptom:** a script could not spawn into, or even name, the running game's world:
+  `unreal.EditorLevelLibrary` and `get_editor_world()` are the editor world during PIE.
+- **Root cause:** nothing exposed it. The engine's world-targeted spawn
+  (`UGameplayStatics::BeginDeferredActorSpawnFromClass`) is `BlueprintInternalUseOnly`,
+  which the Python plugin does not export (`PyGenUtil.cpp`, `IsScriptExposedFunction`).
+- **Fix:** `UMCPPythonLibrary` (`MCPPythonLibrary.h/.cpp`, new reflected class):
+  `GetPieWorld()` — the authoritative PIE world, same selection as `actor_spawn
+  world:"pie"` — and `SpawnActorInPieWorld(class, location, rotation)`. The runner
+  (`MCPPythonRunner.cpp`) pre-defines `mcp_pie_world()` and `mcp_pie_spawn_actor()` in
+  every script's globals, re-bound on each run.
+- **Verify live:** `tests/integration/test_guardrails.py::test_python_run_exposes_the_pie_world_helpers`
+  (PIE stopped). With PIE running: `print(mcp_pie_world().get_name())` names the PIE
+  world; `mcp_pie_spawn_actor(unreal.StaticMeshActor, unreal.Vector(0,0,200))` → the
+  actor appears in `pie_query{query:"actors"}` and not in the editor level.
+
+## GAP-096 — StateTree transitions could not be ordered — FIXED 2026-11-29 (plugin rebuild + server restart)
+- **Symptom:** a new transition was always appended and nothing could move one, so
+  "evaluate this transition first" had to be faked with a higher priority.
+- **Root cause:** `st_add_transition` only ever called `Transitions.Add`
+  (`StateTreeTransitionMgr.cpp`), there was no move command, and `statetree_read` did not
+  report position.
+- **Fix:** `statetree_transition_add` takes `index`; new `statetree_transition_move
+  (transition_id, index)` (wire `st_move_transition`, dry-run capable, blocked during
+  PIE); `statetree_read` reports each transition's `index`. `index` on add is refused
+  with `feature_disabled` against a plugin below protocol 3 (it would silently append).
+  Child states were already orderable (`statetree_state_move insert_index`).
+- **Tests:** server forwarding / gating in `pie_lease_heartbeat.test.ts` ("statetree
+  transition ordering"); live: `tests/integration/test_statetree.py::test_transition_order`
+  (not yet run).

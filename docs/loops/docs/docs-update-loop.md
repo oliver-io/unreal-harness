@@ -2,7 +2,7 @@
 
 Documentation-update tasks are tracked in [TASKS](./TASKS.md). This document should be kept as a living record of all the current documentation tasks, and when something is updated, if it doesn't need explicit confirmation, should be removed from the task list. We want to keep this list as a pristine pending-work list, and not confuse anyone with completed tasks. Another process is responsible for queueing the actual update tasks onto the list — this loop only consumes them.
 
-The tasks may span any part of the harness's documentation surface: tool descriptions and their `ToolDef` guidance, architecture docs (`docs/ARCHITECTURE.md`), code self-documentation (comments, headers, `CLAUDE.md` files), guides and skills (`.claude/skills/`), usage contracts (`docs/USAGE.md`), READMEs, and changelogs.
+The tasks may span any part of the harness's documentation surface: tool descriptions and their `ToolDef` guidance, architecture docs (`docs/ARCHITECTURE.md`), code self-documentation (comments, headers, `CLAUDE.md` files), guides and skills (`plugin/unreal-skills/skills/`), usage contracts (`docs/USAGE.md`), READMEs, and changelogs.
 
 If it does not already have one, we should make sure that the task document has a #DEFERRED list in case we don't know how to handle it.
 

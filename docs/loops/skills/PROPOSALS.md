@@ -251,7 +251,7 @@ names the skill, the associated test (if any), the evidence, and the proposed ch
 
 ### /automated-tester — `uassetDiskPath` wording is ALREADY accurate; no change (TASK-7, verified non-issue)
 
-- **Skill**: `.claude/skills/automated-tester/SKILL.md:74-77`.
+- **Skill**: `plugin/unreal-skills/skills/automated-tester/SKILL.md:74-77`.
 - **Test**: none (proposals-only task).
 - **Evidence** (orchestrator re-verified 2026-07-02): the iteration-2 analysis flagged that
   the skill presents `uassetDiskPath` as a `test/harness/ops.ts` export, but the current

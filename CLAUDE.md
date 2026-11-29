@@ -94,20 +94,23 @@ src/Plugin/UnrealMCP/  UE Editor plugin: MCPBridge.cpp (dispatch) · MCPServerRu
                        Commands/ (one handler .cpp per domain; MCPCommonUtils.cpp = errors, blocklists)
 docs/                  ARCHITECTURE · USAGE · TESTING · BUGS · DEBUGGING · loops/ (standing worklists)
 tests/                 pytest parity oracle over a LIVE editor (launches the Bun server)
-scripts/               run/stop-server · build/launch/stop-editor · build-coord · find-engine · neo4j · install-plugins · google/openai-key.sh
-plugin/unreal-skills/  the PORTABLE skills plugin (Claude Code plugin: 18 skills + the
-                       Unreal→Neo4j ingester bundled inside skills/neo4j/tool/) —
-                       installable into any repo via the root .claude-plugin/marketplace.json
-.claude/skills/        harness-operating skills only (onboard · bootstrap · automated-tester · refactor)
+scripts/               run/stop-server · build/launch/stop-editor · build-coord · find-engine · install-plugins · google/openai-key.sh
+plugin/unreal-skills/  the skills plugin (Claude Code plugin: every bundled skill — the
+                       harness-operating ones included — + the Unreal→Neo4j ingester and
+                       its Neo4j launcher inside skills/neo4j/) — installable into any repo
+                       via the root .claude-plugin/marketplace.json
+.claude/               settings + hooks only (enables unreal-skills@unreal-harness); no skills live here
 projects/              YOUR GAMES (gitignored, self-managing)
 ```
 
 ### Bundled skills
 
-Split in two: **harness-operating** skills stay in `.claude/skills/`; everything
-portable lives in the **`unreal-skills` plugin** (`plugin/unreal-skills/`) so other
-repos can load it (`/plugin marketplace add <this repo>` then `/plugin install
-unreal-skills@unreal-harness`). One line each; the SKILL.md is the contract.
+Every skill lives in the **`unreal-skills` plugin** (`plugin/unreal-skills/skills/`) —
+the harness-operating ones (`onboard` · `bootstrap` · `automated-tester` · `refactor`)
+as well as the portable majority — so this repo and any other load the same package
+(`/plugin marketplace add <this repo>` then `/plugin install
+unreal-skills@unreal-harness`; this repo enables it in `.claude/settings.json`).
+One line each; the SKILL.md is the contract.
 Setup: **`/onboard`** (engine + host project,
 run first on a fresh clone) · **`/bootstrap`** (scaffold/adopt a game, writes its CLAUDE.md)
 · **`/build`** (editor / packaged client / dedicated server). Verification:
@@ -140,7 +143,8 @@ the `description` *is* the LLM's guidance — keep it accurate. Name
 
 **C++ command**: handler in the domain `.cpp`, wired into `FMCPBridge::ExecuteCommand`;
 errors via `FMCPCommonUtils::CreateErrorResponse(Msg, EMCPErrorCode::…, Hint)`; asset
-mutation = `PreEditChange → mutate → PostEditChange → MarkPackageDirty` (server auto-saves).
+mutation = `PreEditChange → mutate → PostEditChange → MarkPackageDirty → SaveAsset` (the
+handler saves — nothing downstream does it for you; USAGE §1.3 lists the families that don't yet).
 New error codes and dry-run/PIE blocklists land on **both** sides (C++ and
 `bridge/errors.ts` / `gates.ts`). Files ≤ ~600 LOC. Full contract: `docs/USAGE.md` §3.
 
@@ -185,15 +189,19 @@ Other agents may be driving the **same** live editor, tree, and build lock right
   `-Clean`) — they preserve the cache and rebuild only what changed. To land a plugin change,
   build **only the changed module** or use `editor_live_coding_compile`; never the whole target.
 - **🚫 NEVER copy the project's `UnrealEditor.modules` into a plugin's `Binaries/Win64/`.**
-  The editor's module check (`FModuleManager::IsModuleUpToDate` → `FindModulePathsInDirectory`)
-  reads **every** `.modules` manifest on the search path and requires each module to resolve to
-  **exactly one** file (`ModulePathMap.Num() == 1`). The project manifest lists ALL project
-  modules (game + plugins); copying it into a plugin dir makes those modules appear **twice** →
-  `Num()==2` → **"Incompatible or missing module"** on boot, which **no rebuild fixes** (it's a
-  manifest dup, not a build problem). When syncing a freshly-built plugin DLL to its `Binaries`
-  dir (the dual-output gotcha), copy **only the `.dll`/`.pdb`** — leave the plugin's own
-  `.modules` alone (or delete it so it's skipped; the editor then loads the module from the
-  project manifest). A stale/absent plugin manifest is harmless; a project-manifest copy is fatal.
+  The engine resolves a module's DLL as *(directory of the `.modules` manifest that lists it) +
+  (file name)* — `FModuleManager::FindModulePathsInDirectory` reads every manifest on the search
+  path into one module→path map, and a later-scanned manifest **overwrites** an earlier entry.
+  The project manifest lists ALL project modules (game + plugins); a copy of it in a plugin dir
+  re-points every one of them at the plugin's `Binaries`, where the game module's DLL does not
+  exist → `IsModuleUpToDate` fails → **"Incompatible or missing module"** on boot, which **no
+  rebuild fixes** (it's a manifest problem, not a build problem). The same rule answers "which
+  plugin DLL does the editor load?": with **no** `.modules` in the plugin's `Binaries/Win64`
+  (the normal by-reference state) it is the copy in the **project's** `Binaries/Win64`, named by
+  the project manifest — exactly where UBT writes it, so there is nothing to sync. Only a
+  plugin-dir manifest whose BuildId matches makes the plugin-dir copy the loaded one (and a
+  stale one, unless it is synced). A stale-BuildId or absent plugin manifest is harmless; a
+  project-manifest copy is fatal. Detail: `docs/DEBUGGING.md` §7.
 - **Full rebuild kills everyone's session — ask first.** Prefer
   `editor_live_coding_compile` for `.cpp`-body edits; reflection changes (`UPROPERTY`/
   `UFUNCTION`/headers/vtable) need the stop → build → launch cycle, serialized by the

@@ -19,7 +19,7 @@ the pieces fit and what the project deliberately holds or refuses.
 
 ## Development setup
 
-Run [`/onboard`](.claude/skills/onboard/SKILL.md) (locates your engine, wires the plugin into
+Run [`/onboard`](plugin/unreal-skills/skills/onboard/SKILL.md) (locates your engine, wires the plugin into
 a host project) or set `UNREAL_ENGINE_ROOT` / `UNREAL_PROJECT_ROOT` by hand — see
 [`.env.example`](.env.example). The MCP server lives in `src/server/`; the plugin in
 `src/Plugin/UnrealMCP/`.

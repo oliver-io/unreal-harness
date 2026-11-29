@@ -67,9 +67,11 @@ The wire contracts that make the whole surface predictable:
 - **One envelope.** Every response is `{status, result, error, error_code,
   error_hint}`. Error codes come from a **closed taxonomy defined once in C++ and
   mirrored in TypeScript** — both sides must change together.
-- **One mutation contract.** Every asset mutator runs
-  `PreEditChange → mutate → PostEditChange → MarkPackageDirty` and the asset is
-  saved automatically; callers never issue their own saves.
+- **One mutation contract.** An asset mutator runs
+  `PreEditChange → mutate → PostEditChange → MarkPackageDirty` and then saves the
+  asset itself, so callers do not issue their own saves. That is the design
+  target; the handlers that do not save yet are enumerated in USAGE §1.3, and
+  callers of those must save explicitly.
 - **One log.** All editor, PIE, live-coding, and MCP events interleave into a
   single sequenced stream (`MCP_Unified.log`) so an agent correlates cause and
   effect on one timeline.
@@ -94,10 +96,12 @@ Around that core sit the supporting layers:
   concurrent agents never stomp each other's sessions.
 - **Skills**: agent-facing doctrine — setup, authoring, testing, advisory
   knowledge — ships with the harness so game projects don't have to carry it.
-  Harness-operating skills live in `.claude/skills/`; the portable majority
-  (verification, authoring, advisors, neo4j analysis) ship as the
-  `unreal-skills` Claude Code plugin (`plugin/unreal-skills/`), installable
-  into any other repo via the root marketplace manifest
+  Every skill — the harness-operating ones (`onboard`, `bootstrap`,
+  `automated-tester`, `refactor`) and the portable majority (verification,
+  authoring, advisors, neo4j analysis) — ships in the `unreal-skills` Claude
+  Code plugin (`plugin/unreal-skills/skills/`), enabled for this repo in
+  `.claude/settings.json` and installable into any other repo via the root
+  marketplace manifest
   (`/plugin marketplace add` + `/plugin install unreal-skills@unreal-harness`).
 - **Two test harnesses**: an in-process bun suite for server logic, and a pytest
   suite that boots a **real editor** and drives every bridge operation end-to-end
@@ -142,7 +146,9 @@ Deep investments that define the harness. Don't trade them away for surface area
   awareness, and perception during PIE is a major debugging win.
 - **Full asset CRUD** with redirector fixup — not just read-only search.
 - **The standardized C++ mutation contract** (§2). New handlers must follow it;
-  the auto-save invariant depends on all of them following it.
+  the auto-save invariant depends on all of them following it. (It is not yet
+  universal — `USAGE.md` §1.3 lists which mutator families save and which
+  leave the change in memory.)
 - **The uniform envelope and closed error taxonomy**, applied at every error
   site and lint-enforced.
 - **The single unified log.** Don't fragment it.
@@ -175,8 +181,12 @@ rationale, and update this section in the same change.
 - **Behavior Tree + Blackboard authoring.** Superseded by the `statetree_*`
   surface (property bindings are the Blackboard equivalent). AIController
   classes still route through generic Blueprint creation.
-- **`save_all_dirty`.** Every mutator already saves (§2); a bulk flush would only
-  exist to defend against a non-auto-saving mutator, which we don't have.
+- **A dedicated `save_all_dirty` tool.** The intent is that every mutator saves
+  its own change (§2), which makes a bulk flush redundant. In today's code that
+  intent is only partly met (`USAGE.md` §1.3), and `asset_save` already covers a
+  bulk flush as an explicit request (`all_dirty: true`, previewable with
+  `dry_run`) — so there is nothing a separate tool would add. An empty
+  `asset_save` is refused: "everything" is never inferred from a missing argument.
 - **Cosmetic graph editing** (node positions). Agents reason on topology, not
   screen coordinates.
 - **A frozen engine-API symbol database.** Live reflection per query is always
