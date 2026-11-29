@@ -93,8 +93,13 @@ export type EvictReason =
   | "session_idle" // no event stream and no request for config.pieHolderIdleMs
   | "force_released"; // another session took it with pie_lease_release force:true
 
-/** What the editor reports about PIE, fed to {@link noteLiveness}. */
-export type LivenessState = "running" | "stopped" | "unreachable";
+/**
+ * What the editor reports about PIE, fed to {@link noteLiveness}. `busy` = the
+ * editor answered `mcp_status` but its game thread is still running a command whose
+ * caller was answered with a timeout (mcp_status.game_thread_command.abandoned), so
+ * PIE's state cannot be read right now: the editor is alive, nothing is concluded.
+ */
+export type LivenessState = "running" | "stopped" | "unreachable" | "busy";
 
 // ── module-level singleton state (shared by every session in this process) ──
 let holder: Holder | null = null;
@@ -550,6 +555,10 @@ export function noteLiveness(state: LivenessState): {
   }
 
   holder.unreachableSince = undefined; // reachable again — reset the down clock
+
+  // Alive, but its game thread is tied up in a long command: PIE cannot be asked.
+  // That is neither "editor down" nor "PIE ended" — keep the lease, conclude nothing.
+  if (state === "busy") return { released: false };
 
   // Until the handler has actually started PIE for this holder, ignore PIE state
   // (a stale session is being torn down / our session is still booting).

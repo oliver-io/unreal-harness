@@ -907,23 +907,34 @@ const PoseRotator = z.object({
   roll: z.number(),
 });
 
-const pieCaptureFromPose = bridgeTool({
+const pieCaptureFromPose = defineTool({
   name: "pie_capture_from_pose",
   domain: "pie",
+  command: "pie_capture_from_pose",
   description:
     "Capture a screenshot from an EXACT camera pose inside the running game (PIE), through the " +
-    "real game render path — no character or camera navigation. Spawns a transient camera at the " +
-    "pose, swaps the player's view target to it (instant) and, after every world tick, re-asserts " +
-    "it and writes the pose into the player's camera cache — so the rendered view does not depend " +
-    "on what the game does with the view target (a spectator following another pawn, a cinematic). " +
-    "After a few enforced frames it VERIFIES that the last rendered view was the requested pose, " +
-    "captures the game viewport, then (by default) hands the view back and destroys the temp " +
-    "camera. If the pose could not be honoured (the game overrides the camera after the world " +
-    "tick, the PIE world is not ticking, or PIE ended) the call FAILS with engine_busy and writes " +
-    "no image — it never returns a picture of some other view. Requires PIE running. Feed it " +
-    "location/rotation/fov/aspect from editor_viewport_get_camera " +
-    "to reproduce a human-framed editor shot in-game. Returns result.path (status 'captured' once the " +
-    "bridge confirms the file), view_target_before and view_target_was_own_pawn. An existing file " +
+    "real game render path (the live game viewport: scene, the game's post-processing, HUD/UMG) — " +
+    "no character or camera navigation. Puts a rig camera at the pose, points the local player's " +
+    "view at it (instant) and, after every world tick, re-asserts it and writes the pose into the " +
+    "player's camera cache — so the view does not depend on what the game does with the view " +
+    "target (a spectator following another pawn, a cinematic). It then VERIFIES the pose against " +
+    "the engine's record of the frame the viewport actually DREW (not against what it wrote): " +
+    "three consecutive rendered frames must be within 1 unit / 0.1 degree of the request (and " +
+    "0.05 degree of fov, when fov is passed) before the viewport is grabbed. The result reports " +
+    "requested_pose, rendered_pose {location, rotation, fov, horizontal_fov}, pose_error " +
+    "{location_units, rotation_degrees, fov_degrees}, pose_verified, viewport_size, " +
+    "view_target_before (the GAME's view target), view_target_restored_to, restored / parked. " +
+    "If the pose was not rendered (the game overrides the view after the camera cache, a locked " +
+    "FOV, the viewport is not drawing, the world is not ticking, PIE ended) the call FAILS with " +
+    "engine_busy, writes no image, and the error result carries the same fields — it never returns " +
+    "a picture of some other view. A location/rotation that cannot be read is invalid_argument, " +
+    "never the origin. restore:true (default) hands the view back to the game's own view target " +
+    "and destroys the rig camera — also when an earlier restore:false call left the view parked. " +
+    "restore:false PARKS the view: the rig camera stays, the pose stays enforced every tick (the " +
+    "game cannot take the view back) until a later call with restore:true or the end of PIE. " +
+    "Requires PIE running with a local player. Feed it location/rotation/fov/aspect from " +
+    "editor_viewport_get_camera to reproduce a human-framed editor shot in-game. Returns " +
+    "result.path (status 'captured' once the bridge confirms the file). An existing file " +
     "at the output path is replaced. This is the sanctioned way to get a reproducible in-game screenshot of " +
     "a fixed view for visual validation — never hand-fly the PIE camera to a spot and screenshot.",
   input: z.object({
@@ -933,10 +944,12 @@ const pieCaptureFromPose = bridgeTool({
     rotation: PoseRotator.describe("Camera rotation {pitch,yaw,roll}."),
     fov: z
       .number()
+      .gt(0)
+      .lt(180)
       .optional()
       .describe(
-        "Horizontal field of view in degrees. Omit to use the camera default (90). Pass the editor " +
-          "viewport's fov to match framing.",
+        "Horizontal field of view in degrees (0-180, exclusive). Omit to use the camera default (90). " +
+          "Pass the editor viewport's fov to match framing. When passed, the rendered fov is verified.",
       ),
     aspect: z
       .number()
@@ -950,8 +963,9 @@ const pieCaptureFromPose = bridgeTool({
       .optional()
       .default(true)
       .describe(
-        "After capture, restore the player's original view target and destroy the temp camera (default " +
-          "true). Set false to leave the view parked at the pose for repeated captures.",
+        "After capture, hand the view back to the game's own view target and destroy the rig camera " +
+          "(default true) — this also un-parks a view an earlier restore:false call left parked. Set " +
+          "false to leave the view parked AND enforced at the pose (for a recording, or repeated captures).",
       ),
     filename: z
       .string()
@@ -963,7 +977,20 @@ const pieCaptureFromPose = bridgeTool({
       .describe("Output directory. Default: the project Screenshots folder."),
   }),
   annotations: { readOnlyHint: true },
-  params: (a) => {
+  handler: async (a, ctx) => {
+    // A plugin binary below this level reads the pose with an array-only parser:
+    // the {x,y,z} object sent here becomes (0,0,0) and the capture "succeeds" from
+    // the world origin. Refuse rather than return that picture.
+    const tooOld = await pluginTooOld(
+      ctx.conn,
+      PLUGIN_PROTOCOL.renderedPoseCapture,
+      "pie_capture_from_pose",
+    );
+    if (tooOld) return tooOld;
+    // Wire shape: location {x,y,z}, rotation {pitch,yaw,roll} — OBJECTS, the same
+    // shape editor_viewport_get_camera returns. The C++ handler parses exactly this
+    // (MCPAutomationCommands_PoseCapture.cpp, ReadTriple); test/pose-capture.test.ts
+    // pins both sides.
     const p: Record<string, unknown> = {
       location: a.location,
       rotation: a.rotation,
@@ -973,7 +1000,7 @@ const pieCaptureFromPose = bridgeTool({
     if (a.aspect !== undefined) p.aspect = a.aspect;
     if (a.filename) p.filename = a.filename;
     if (a.directory) p.directory = a.directory;
-    return p;
+    return ctx.conn.sendCommand("pie_capture_from_pose", p);
   },
 });
 

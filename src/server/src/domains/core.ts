@@ -20,7 +20,12 @@ const mcpStatus = bridgeTool({
     "live_coding_in_progress, editor_map (package path of the map loaded in the " +
     "editor), protocol (plugin feature level), pid, and modal_dialog {active, title, " +
     "text, buttons[], blocked_for_ms} — active:true means an engine modal dialog is " +
-    "blocking every other tool until it is closed (editor_modal_dismiss).",
+    "blocking every other tool until it is closed (editor_modal_dismiss). " +
+    "game_thread_command is null, or {command, running_for_ms, abandoned, python} for the " +
+    "command the game thread is running right now; abandoned:true means its caller was " +
+    "already answered with a timeout and every other tool is refused with engine_busy " +
+    "until it returns. python_in_flight is true while that command is editor Python " +
+    "(editor_python_run or a `py` console command). Both need plugin protocol 4.",
   input: z.object({}),
   annotations: { readOnlyHint: true, idempotentHint: true },
 });

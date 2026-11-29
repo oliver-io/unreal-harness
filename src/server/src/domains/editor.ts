@@ -164,6 +164,13 @@ const editorConsoleExec = bridgeTool({
 
 // Run editor Python — a file on disk or inline source — and get back what it printed
 // and whether it raised. The typed replacement for `editor_console_exec("py …")`.
+//
+// A script runs on the editor's game thread and nothing can interrupt it, so the
+// only thing that can be bounded is how long the caller (and the bridge's single
+// thread) waits for it — `timeout_ms`.
+export const PYTHON_TIMEOUT_DEFAULT_MS = 60_000;
+export const PYTHON_TIMEOUT_MIN_MS = 1_000;
+export const PYTHON_TIMEOUT_MAX_MS = 600_000;
 const editorPythonRun = defineTool({
   name: "editor_python_run",
   domain: "editor",
@@ -191,7 +198,17 @@ const editorPythonRun = defineTool({
     "stdout, stderr and exception{type,message,traceback}. A missing file is invalid_path; a " +
     "project without the Python plugin is feature_disabled. Only print()/sys.stdout/sys.stderr " +
     "are captured — unreal.log() goes to the editor log (editor_read_logs). Runs synchronously on " +
-    "the editor game thread: keep scripts short and bounded. Unrestricted escape hatch for the " +
+    "the editor game thread: keep scripts short and bounded. timeout_ms (default 60000) bounds how " +
+    "long the call WAITS, not how long the script runs: when it passes, the call returns an error " +
+    "— error_code timeout with result.still_running:true if the script is still executing (it " +
+    "cannot be cancelled and its output is lost), or engine_busy with result.command_executed:false " +
+    "if the game thread never started it. While a timed-out script is still running every other " +
+    "tool answers engine_busy at once (naming it) instead of hanging; mcp_status stays available " +
+    "and reports result.python_in_flight / result.game_thread_command until it returns. Do not " +
+    "re-run a timed-out script blindly — read back the state it was changing. KNOWN STALL: a script " +
+    "that calls unreal.load_asset on an asset not yet in memory WHILE PIE IS RUNNING has been " +
+    "observed not to return for over two minutes — load what a script needs before pie_start, or " +
+    "stop PIE first. Unrestricted escape hatch for the " +
     "trusted operator (same trust level as editor_console_exec); no dry_run.",
   // "Exactly one of file/source" is enforced by the C++ handler (invalid_argument):
   // the registry needs a plain ZodObject, so no cross-field refine here.
@@ -222,6 +239,18 @@ const editorPythonRun = defineTool({
       .boolean()
       .optional()
       .describe("With session: discard that namespace's contents before running. Default false."),
+    timeout_ms: z
+      .number()
+      .int()
+      .min(PYTHON_TIMEOUT_MIN_MS)
+      .max(PYTHON_TIMEOUT_MAX_MS)
+      .default(PYTHON_TIMEOUT_DEFAULT_MS)
+      .describe(
+        "How long to wait for the script, in milliseconds (1000-600000, default 60000). When it " +
+          "passes the call returns timeout / engine_busy; a script that already started keeps " +
+          "running on the game thread (it cannot be cancelled). Needs plugin protocol 4 — an older " +
+          "plugin still returns at this point but keeps its bridge busy until the script ends.",
+      ),
   }),
   command: "editor_python_run",
   handler: async (a, ctx) => {
@@ -236,7 +265,9 @@ const editorPythonRun = defineTool({
       p.session = a.session;
       if (a.reset_session) p.reset_session = true;
     }
-    return ctx.conn.sendCommand("editor_python_run", p);
+    // timeout_ms is transport metadata (the bridge's wait budget), not a handler
+    // parameter: it travels as the wire's top-level wait_budget_ms.
+    return ctx.conn.sendCommand("editor_python_run", p, { waitBudgetMs: a.timeout_ms });
   },
 });
 

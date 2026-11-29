@@ -5,6 +5,32 @@ same change that alters behavior.
 
 ## Unreleased
 
+- **Wait budget on every command, `editor_python_run timeout_ms`, pose capture refused
+  on old plugins (2026-11-29, round 4)** — ledger: `docs/BUGS.md` GAP-097, GAP-098.
+  Plugin side: `src/Plugin/UnrealMCP/CHANGELOG.md` (plugin 1.2, protocol 4).
+  - **Wire: top-level `wait_budget_ms`** on every command (`bridge/connection.ts`,
+    `waitBudgetFor`, `RECV_MARGIN_MS`): the receive timeout minus 2.5 s, less for the two
+    capture commands the bridge confirms afterwards. `SendOptions.waitBudgetMs` overrides
+    it and moves the receive timer. An older plugin ignores the key.
+  - **`editor_python_run` gains `timeout_ms`** (1000–600000, default 60000) — sent as the
+    wait budget, not as a handler parameter. A script that outlives it returns `timeout`
+    (`still_running:true`) from a protocol-4 plugin. **Behaviour change:** a script that
+    needs more than 60 s must say so.
+  - **`pie_capture_from_pose`** is now a custom-handler tool: refused with
+    `feature_disabled` below plugin protocol 4 (`PLUGIN_PROTOCOL.renderedPoseCapture`);
+    `fov` must be in (0,180). Description rewritten for the new result
+    (`requested_pose`, `rendered_pose`, `pose_error`, `pose_verified`, …) and for
+    park / restore.
+  - **PIE-lease reconciler:** `mcp_status.game_thread_command.abandoned` → liveness
+    `"busy"` (`pie/reconciler.ts`, `pie/lease.ts`): neither "editor down" nor "PIE ended".
+  - `mcp_status` description documents `game_thread_command` / `python_in_flight`;
+    `PLUGIN_PROTOCOL.waitBudget` = 4.
+  - Tests: `test/wait-budget.test.ts`, `test/pose-capture.test.ts` (both include a source
+    contract on the plugin C++), one case in `test/pie_lease.test.ts`. Live pytest
+    extended, not run: `tests/integration/test_pie.py`, `test_guardrails.py`.
+  - Regenerated `tests/harness/tool_schemas.json`. Skills plugin 0.1.3: `capture-pose`
+    and `video-critique` describe the verified pose, park and restore.
+
 - **One lease-expiry rule, per-session map record, transition ordering — fixes from the
   live editor pass (2026-11-29, round 3)** — ledger: `docs/BUGS.md` GAP-090..096. Plugin
   side: `src/Plugin/UnrealMCP/CHANGELOG.md` (plugin 1.1, protocol 3).

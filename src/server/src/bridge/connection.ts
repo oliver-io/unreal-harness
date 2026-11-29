@@ -50,6 +50,13 @@ export interface SendOptions {
    * on the editor's game thread, and re-sending would queue a second copy).
    */
   idempotent?: boolean;
+  /**
+   * How long the editor bridge may wait for the game thread to run THIS command,
+   * overriding the per-command default ({@link waitBudgetFor}). Sent on the wire as
+   * the top-level `wait_budget_ms`; our own receive timer is set a little later
+   * ({@link RECV_MARGIN_MS}) so the bridge's explicit answer arrives first.
+   */
+  waitBudgetMs?: number;
 }
 
 const MAX_RETRIES = 3;
@@ -122,6 +129,40 @@ const recvTimeoutFor = (command: string): number =>
   LARGE_OPERATION_COMMANDS.has(command)
     ? LARGE_OP_RECV_TIMEOUT_MS
     : DEFAULT_RECV_TIMEOUT_MS;
+
+/**
+ * The bridge has ONE thread: it accepts a connection, hands the command to the
+ * editor's game thread and waits for the result. If that wait were unbounded, a
+ * command that stalls the game thread (a Python script, a synchronous asset load)
+ * would keep the bridge from answering anything — `mcp_status` included — long
+ * after our receive timer gave up on it. So every command carries a wait budget:
+ * when it runs out the bridge answers explicitly (`engine_busy` if the command
+ * never started, `timeout` if it is still running) and goes back to accepting
+ * connections. The budget ends {@link RECV_MARGIN_MS} before our receive timer, so
+ * that answer — not a bare socket timeout — is what the caller sees.
+ *
+ * Needs plugin protocol 4; an older plugin ignores the field and waits unbounded,
+ * exactly as before.
+ */
+export const RECV_MARGIN_MS = 2_500;
+const MIN_WAIT_BUDGET_MS = 1_000;
+
+/**
+ * Commands whose reply does not come from one game-thread wait — the bridge keeps
+ * working on its own thread after the handler returned (screenshots are confirmed
+ * by polling for the output file, up to 12 s) or answers without the game thread.
+ * Their budget must leave room for that second stage inside the receive timeout.
+ */
+const POST_HANDLER_WORK_MS: Record<string, number> = {
+  editor_screenshot: 13_000,
+  pie_capture_from_pose: 13_000,
+};
+
+/** Default game-thread wait budget for a command (ms). */
+export function waitBudgetFor(command: string): number {
+  const afterHandler = POST_HANDLER_WORK_MS[command] ?? 0;
+  return Math.max(MIN_WAIT_BUDGET_MS, recvTimeoutFor(command) - RECV_MARGIN_MS - afterHandler);
+}
 
 export class UnrealConnection {
   // Sticky boot-gate cache: once the editor reports interactive we stop probing
@@ -209,7 +250,7 @@ export class UnrealConnection {
     let lastError = "";
     for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
       try {
-        return await this.sendCommandOnce(command, params);
+        return await this.sendCommandOnce(command, params, opts.waitBudgetMs);
       } catch (err) {
         // GAP-003: only CONNECT-phase failures (the payload never reached the editor)
         // are safe to retry. Once the payload is on the wire, the editor may already be
@@ -313,9 +354,21 @@ export class UnrealConnection {
   private sendCommandOnce(
     command: string,
     params: Record<string, unknown>,
+    waitBudgetOverrideMs?: number,
   ): Promise<Envelope> {
-    const payload = JSON.stringify({ type: command, params });
-    const recvTimeout = recvTimeoutFor(command);
+    // An explicit budget (a caller-chosen timeout) moves the receive timer with it;
+    // otherwise the budget is derived from the command's receive timeout.
+    const waitBudget =
+      waitBudgetOverrideMs !== undefined
+        ? Math.max(MIN_WAIT_BUDGET_MS, Math.round(waitBudgetOverrideMs))
+        : waitBudgetFor(command);
+    const recvTimeout =
+      waitBudgetOverrideMs !== undefined
+        ? waitBudget + RECV_MARGIN_MS + (POST_HANDLER_WORK_MS[command] ?? 0)
+        : recvTimeoutFor(command);
+    // `wait_budget_ms` sits next to `type` / `params`, not inside params: it is
+    // transport metadata, and an older plugin simply ignores an unknown top-level key.
+    const payload = JSON.stringify({ type: command, params, wait_budget_ms: waitBudget });
 
     return new Promise<Envelope>((resolve, reject) => {
       const chunks: Uint8Array[] = [];

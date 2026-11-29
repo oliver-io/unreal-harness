@@ -29,6 +29,13 @@ async function probe(): Promise<LivenessState> {
   const ready = isRecord(status.result) && status.result.ready === true;
   if (!ready) return "unreachable"; // editor down or still booting → not usable
 
+  // The game thread is still running a command the bridge stopped waiting for (a
+  // long Python script): every game-thread command — pie_get_state included — is
+  // refused with engine_busy until it returns. The editor is up; do not let that
+  // refusal count toward the "editor down" eviction.
+  const running = isRecord(status.result) ? status.result.game_thread_command : undefined;
+  if (isRecord(running) && running.abandoned === true) return "busy";
+
   const env = await getConnection().sendCommand("pie_get_state", {});
   if (env.status === "error") return "unreachable";
   return isRecord(env.result) && env.result.is_running === true ? "running" : "stopped";

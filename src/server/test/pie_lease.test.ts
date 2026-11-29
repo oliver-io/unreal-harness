@@ -177,6 +177,26 @@ describe("pie lease", () => {
       expect(v.reason).toBe("editor_down");
     });
 
+    test("a busy editor (game thread tied up in a long command) never counts as down", async () => {
+      await acquire("A", "agentA", fresh, 0);
+      markStarted("A");
+      noteLiveness("running");
+      // Far longer than the down grace, and PIE's state cannot be read meanwhile.
+      for (let i = 0; i < 6; i++) {
+        t += DOWN;
+        expect(noteLiveness("busy").released).toBe(false);
+      }
+      expect(isLeaseHeld()).toBe(true);
+      // "busy" also clears an unreachable clock that was already running.
+      noteLiveness("unreachable");
+      t += DOWN - 1;
+      noteLiveness("busy");
+      t += 2;
+      expect(noteLiveness("unreachable").released).toBe(false);
+      // Once the command returns, the real state is read again.
+      expect(noteLiveness("stopped").reason).toBe("pie_ended");
+    });
+
     test("a brief unreachable blip does not release once the editor returns", async () => {
       await acquire("A", "agentA", fresh, 0);
       markStarted("A");

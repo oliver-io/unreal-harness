@@ -50,6 +50,15 @@ export const PLUGIN_PROTOCOL = {
   pieMapRecord: 3,
   /** statetree_transition_add index + statetree_transition_move. */
   transitionOrder: 3,
+  /**
+   * pie_capture_from_pose reads the {x,y,z} / {pitch,yaw,roll} pose this server
+   * sends and verifies it against the rendered frame. Every earlier binary parsed
+   * the pose with an array-only reader — an object became the ORIGIN, silently —
+   * and reported success, so the tool is refused outright below this level.
+   */
+  renderedPoseCapture: 4,
+  /** Per-command wait budget (wire `wait_budget_ms`) + mcp_status game_thread_command. */
+  waitBudget: 4,
 } as const;
 
 /**
