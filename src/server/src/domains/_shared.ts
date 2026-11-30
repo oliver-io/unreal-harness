@@ -89,6 +89,12 @@ export const PLUGIN_PROTOCOL = {
    * refuses the event type itself (invalid_argument), sending nothing.
    */
   mouseWheel: 7,
+  /**
+   * editor_python_run pre-defines mcp_widget_rect(widget) over
+   * unreal.MCPPythonLibrary.get_widget_geometry (GAP-115). Not gated: on an older
+   * binary the script raises NameError / AttributeError itself.
+   */
+  widgetGeometry: 8,
 } as const;
 
 /**

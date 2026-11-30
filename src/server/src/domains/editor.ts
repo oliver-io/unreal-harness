@@ -185,6 +185,11 @@ const editorPythonRun = defineTool({
     "mcp_pie_spawn_actor(actor_class, location=None, rotation=None) spawns into that world and " +
     "returns the actor (RuntimeError when PIE is not running). Both are also callable as " +
     "unreal.MCPPythonLibrary.get_pie_world() / .spawn_actor_in_pie_world(cls, loc, rot). " +
+    "A third, mcp_widget_rect(widget), returns where a UMG widget was last laid out, read in C++ " +
+    "(dict: laid_out, screen {x,y,w,h} desktop px, viewport {x,y,w,h} + viewport_center in PIE " +
+    "game-viewport px — the coordinates pie_send_mouse takes — center_in_viewport, note); use it " +
+    "instead of widget.get_cached_geometry() + unreal.SlateLibrary, which read zero rects " +
+    "(plugin protocol >= 8). " +
     "Pass EXACTLY ONE of: " +
     "file — a .py file on the editor machine's filesystem (absolute, or relative to the project " +
     "directory); source — inline Python (any number of lines). args become sys.argv[1:]. The " +

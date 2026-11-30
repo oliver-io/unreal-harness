@@ -893,6 +893,14 @@ Primitive asset creators. All auto-save; all enforce path uniqueness; all use cl
   ```
 
   Both are thin wrappers over reflected functions any Python in the editor can call: `unreal.MCPPythonLibrary.get_pie_world()` and `unreal.MCPPythonLibrary.spawn_actor_in_pie_world(actor_class, location, rotation)`. Do not keep the returned world or actors in a named session across a PIE restart — they belong to the session that has ended. Needs plugin protocol ≥ 3 (an older plugin raises `NameError`).
+- **Locating an on-screen widget: `mcp_widget_rect(widget)`.** Do **not** read `widget.get_cached_geometry()` (or the paint/tick-space variants) through `unreal.SlateLibrary.*` — `FGeometry` has no reflected members, and that route returned `(0, 0, 0, 0)` for widgets that were on screen (GAP-115). `mcp_widget_rect` reads the widget's last laid-out geometry in C++ and returns a dict: `laid_out`, `has_slate_widget`, `local_size` `(w, h)`, `desired_size`, `screen {x, y, w, h}` (desktop pixels — `pie_send_mouse` `coordinate_space: "screen"`), `has_pie_viewport`, `viewport {x, y, w, h}` and `viewport_center (x, y)` (PIE game-viewport pixels — the `pie_send_mouse` default space, so the centre can be clicked as-is), `center_in_viewport`, and `note` — why a field is empty: no widget, never constructed for display, measured but not painted yet (collapsed, clipped, a minimized window, or added this frame — wait a frame), or no PIE viewport. Geometry is a frame behind by nature: read it after the widget has been on screen for a frame. The reflected form is `unreal.MCPPythonLibrary.get_widget_geometry(widget)` (same fields as attributes). Needs plugin protocol ≥ 8.
+
+  ```python
+  r = mcp_widget_rect(button)      # a UMG widget found in the PIE world
+  if not r["center_in_viewport"]:
+      raise SystemExit(r["note"] or "not on screen")
+  print(r["viewport_center"])      # -> pie_send_mouse {x, y, event_type: "click"}
+  ```
 - **Each call is isolated.** A call gets fresh globals: a variable, import or function defined by one call does not exist in the next. This is the default and what you want for one-off scripts.
 - **`session: "<name>"` opts into persistence.** Calls that pass the same name share one namespace for the life of the editor process — build state up over several calls (`session_names` in the result lists what it holds). `reset_session: true` empties it first. Different names are independent; a call without `session` never sees any of them. Names are 1–64 characters of letters, digits, `_`, `.`, `-`. The `py` path of `editor_console_exec` gets the pre-import too but has no sessions.
 

@@ -27,6 +27,7 @@ Pattern for every test: arrange prerequisite state -> dispatch the op -> assert
 the resulting state (or the documented guard envelope).
 """
 
+import json
 import os
 import struct
 import time
@@ -273,6 +274,103 @@ def test_pie_send_mouse_wheel_scrolls_a_umg_scroll_box(mcp):
         time.sleep(0.5)
         back = _offset()
         assert back < scrolled, (scrolled, back)
+        assert_ready(mcp)
+    finally:
+        if acquired:
+            mcp.command("pie_stop", {})
+            _wait_for_pie(mcp, want_running=False)
+        mcp.command("asset_delete", {"asset_path": wbp, "force": True})
+        assert_ready(mcp)
+
+
+@pytest.mark.gui_only
+@covers("editor_python_run", "pie_send_mouse", "widget_create", "widget_add_child")
+def test_python_widget_rect_locates_an_on_screen_umg_widget(mcp):
+    """GAP-115. mcp_widget_rect(widget) reports where an in-game UMG widget was laid
+    out, in the PIE-viewport pixels pie_send_mouse takes — scripts used to read
+    widget.get_cached_geometry() through unreal.SlateLibrary and got zero rects.
+    Arrange: a full-screen ScrollBox filled with 120-unit-tall spacers, added to the
+    PIE viewport. Observe: the ScrollBox covers the viewport, consecutive spacers sit
+    one spacer-height apart, and — through a DIFFERENT primitive — a wheel event sent
+    to the reported centre of the ScrollBox scrolls it."""
+    ns = "/Game/__MCPTest__/pie"
+    wbp = f"{ns}/WBP_MCPRectProbe"
+    scroll_name = "MCPRectScroll"
+    session = f"pie_rect_{os.getpid()}"
+
+    ensure_absent(mcp, wbp)
+    mcp.expect("widget_create", {"asset_path": wbp})
+    root = mcp.expect("widget_add_child", {
+        "widget_path": wbp, "child_class": "/Script/UMG.ScrollBox", "child_name": scroll_name,
+    })
+    scroll_name = root.get("child_name", scroll_name)
+
+    acquired = False
+    try:
+        _acquire_pie(mcp, requester="pytest python widget rect")
+        acquired = True
+        assert _wait_for_pie(mcp, want_running=True), "PIE never reached is_running"
+
+        mcp.expect("editor_python_run", {"session": session, "reset_session": True, "source": "\n".join([
+            "import json",
+            "world = mcp_pie_world()",
+            "pc = unreal.GameplayStatics.get_player_controller(world, 0)",
+            f"cls = unreal.load_class(None, '{wbp}.WBP_MCPRectProbe_C')",
+            "ui = unreal.WidgetBlueprintLibrary.create(world, cls, pc)",
+            f"scroll = ui.get_widget_from_name('{scroll_name}')",
+            "spacers = []",
+            "for i in range(60):",
+            "    spacer = unreal.new_object(unreal.Spacer, outer=ui)",
+            "    spacer.set_size(unreal.Vector2D(50.0, 120.0))",
+            "    scroll.add_child(spacer)",
+            "    spacers.append(spacer)",
+            "ui.add_to_viewport(1000)",
+        ])})
+        time.sleep(1.0)  # laid-out frames
+
+        ran = mcp.expect("editor_python_run", {"session": session, "source": "\n".join([
+            "def _legacy(w):",
+            "    g = w.get_cached_geometry()",
+            "    a = unreal.SlateLibrary.local_to_absolute(g, unreal.Vector2D(0, 0))",
+            "    s = unreal.SlateLibrary.get_absolute_size(g)",
+            "    return [a.x, a.y, s.x, s.y]",
+            "print(json.dumps({'scroll': mcp_widget_rect(scroll), 'first': mcp_widget_rect(spacers[0]),",
+            "                  'second': mcp_widget_rect(spacers[1]), 'legacy_scroll': _legacy(scroll)}))",
+        ])})
+        rects = json.loads(ran["stdout"].strip().splitlines()[-1])
+        scroll, first, second = rects["scroll"], rects["first"], rects["second"]
+        # legacy_scroll is the old FGeometry-through-Python route — recorded in every
+        # assertion message as evidence, not asserted (it is the defect being replaced).
+        ctx = rects
+
+        assert scroll["has_slate_widget"] and scroll["laid_out"], ctx
+        assert scroll["has_pie_viewport"] and scroll["center_in_viewport"], ctx
+        assert scroll["note"] == "", ctx
+        assert scroll["screen"]["w"] > 0 and scroll["screen"]["h"] > 0, ctx
+        # Full-screen: the ScrollBox starts at the viewport's top-left corner.
+        assert abs(scroll["viewport"]["x"]) <= 1.0 and abs(scroll["viewport"]["y"]) <= 1.0, ctx
+        # Spacers stack vertically, one spacer-height apart, in the same pixel space.
+        assert first["laid_out"] and second["laid_out"], ctx
+        assert first["viewport"]["h"] > 0, ctx
+        assert abs((second["viewport"]["y"] - first["viewport"]["y"]) - first["viewport"]["h"]) <= 1.0, ctx
+        assert abs(first["viewport"]["h"] / first["local_size"][1] - scroll["viewport"]["h"] / scroll["local_size"][1]) < 0.01, ctx
+
+        # A different primitive confirms the coordinates: a wheel at the reported centre scrolls it.
+        cx, cy = scroll["viewport_center"]
+        down = mcp.expect("pie_send_mouse", {"x": cx, "y": cy, "event_type": "wheel", "wheel_delta": -3})
+        assert down.get("over_pie_viewport") is True, (down, ctx)
+        assert down.get("handled") is True, (down, ctx)
+        time.sleep(0.5)
+        moved = mcp.expect("editor_python_run", {"session": session, "source": "print(scroll.get_scroll_offset())"})
+        assert float(moved["stdout"].strip().splitlines()[-1]) > 0.0, (moved, ctx)
+
+        # A widget that is not displayed answers with a reason, not a zero rect.
+        loose = mcp.expect("editor_python_run", {"session": session, "source": "\n".join([
+            "orphan = unreal.new_object(unreal.Spacer, outer=ui)",
+            "r = mcp_widget_rect(orphan)",
+            "print(json.dumps([r['has_slate_widget'], r['laid_out'], bool(r['note'])]))",
+        ])})
+        assert json.loads(loose["stdout"].strip().splitlines()[-1]) == [False, False, True], loose
         assert_ready(mcp)
     finally:
         if acquired:

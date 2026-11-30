@@ -13,6 +13,7 @@ Escape reaching a game) is NOT simulated here — see each GAP entry's
 "Verify live" steps in docs/BUGS.md.
 """
 
+import json
 import os
 import time
 
@@ -173,6 +174,29 @@ def test_python_run_exposes_the_pie_world_helpers(mcp):
     named = mcp.expect("editor_python_run", {"source": "print(callable(mcp_pie_world))", "session": session,
                                              "reset_session": True})
     assert named["stdout"].strip() == "True" and "mcp_pie_world" in named["session_names"], named
+
+
+@covers("editor_python_run")
+def test_python_run_widget_rect_reports_why_a_rect_is_empty(mcp):
+    """GAP-115, headless-safe. mcp_widget_rect is pre-defined; for no widget, or a widget
+    that was never constructed for display, it returns an empty rect WITH a reason —
+    never the silent zero rect get_cached_geometry() + SlateLibrary gave scripts."""
+    ran = mcp.expect("editor_python_run", {"source": "\n".join([
+        "import json",
+        "a = mcp_widget_rect(None)",
+        "b = mcp_widget_rect(unreal.new_object(unreal.Spacer))",
+        "c = unreal.MCPPythonLibrary.get_widget_geometry(None)",
+        "print(json.dumps([a['laid_out'], a['has_slate_widget'], a['note'],",
+        "                  b['laid_out'], b['has_slate_widget'], bool(b['note']),",
+        "                  sorted(a.keys()), c.laid_out]))",
+    ])})
+    out = json.loads(ran["stdout"].strip().splitlines()[-1])
+    assert out[0:3] == [False, False, "no widget (None was passed)"], out
+    assert out[3:6] == [False, False, True], out
+    assert out[6] == sorted(["laid_out", "has_slate_widget", "local_size", "desired_size", "screen",
+                             "has_pie_viewport", "viewport", "viewport_center", "center_in_viewport",
+                             "note"]), out
+    assert out[7] is False, out
 
 
 @covers("editor_python_run", "mcp_status")

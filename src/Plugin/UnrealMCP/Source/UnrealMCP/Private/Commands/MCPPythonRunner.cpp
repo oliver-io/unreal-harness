@@ -67,7 +67,8 @@ namespace
             // reflected call that spawns into a given world:
             //   mcp_pie_world()                       -> the authoritative PIE world, or None
             //   mcp_pie_spawn_actor(cls, loc, rot)    -> actor spawned into that world
-            // Both forward to UMCPPythonLibrary (MCPPythonLibrary.h). They are
+            // A third, mcp_widget_rect(widget), is described below. All three forward
+            // to UMCPPythonLibrary (MCPPythonLibrary.h). They are
             // (re)defined on every run — also in a named session — so they always
             // reflect the CURRENT PIE session, never a world captured earlier.
             TEXT("def _mcp_make_helpers(_u):"),
@@ -82,11 +83,21 @@ namespace
             TEXT("        if _a is None:"),
             TEXT("            raise RuntimeError('mcp_pie_spawn_actor: the PIE world refused to spawn %r (abstract class, or the spawn failed)' % (actor_class,))"),
             TEXT("        return _a"),
-            TEXT("    return mcp_pie_world, mcp_pie_spawn_actor"),
+            // mcp_widget_rect(widget) -> dict: where a UMG widget was last laid out, read in
+            // C++ (UMCPPythonLibrary::GetWidgetGeometry, GAP-115). Scripts used to read
+            // widget.get_cached_geometry() through unreal.SlateLibrary and got zero rects for
+            // on-screen widgets; on this path no FGeometry crosses into Python.
+            TEXT("    def mcp_widget_rect(widget):"),
+            TEXT("        '''Where a UMG widget was last laid out, read in C++. Returns a dict: laid_out, has_slate_widget, local_size (w, h), desired_size (w, h), screen {x, y, w, h} in desktop pixels, has_pie_viewport, viewport {x, y, w, h} and viewport_center (x, y) in PIE game-viewport pixels (what pie_send_mouse takes), center_in_viewport, note (why a field is empty). Use this instead of widget.get_cached_geometry() + unreal.SlateLibrary.'''"),
+            TEXT("        _g = _u.MCPPythonLibrary.get_widget_geometry(widget)"),
+            TEXT("        def _rect(p, s):"),
+            TEXT("            return {'x': p.x, 'y': p.y, 'w': s.x, 'h': s.y}"),
+            TEXT("        return {'laid_out': _g.laid_out, 'has_slate_widget': _g.has_slate_widget, 'local_size': (_g.local_size.x, _g.local_size.y), 'desired_size': (_g.desired_size.x, _g.desired_size.y), 'screen': _rect(_g.screen_position, _g.screen_size), 'has_pie_viewport': _g.has_pie_viewport, 'viewport': _rect(_g.viewport_position, _g.viewport_size), 'viewport_center': (_g.viewport_center.x, _g.viewport_center.y), 'center_in_viewport': _g.center_in_viewport, 'note': _g.note}"),
+            TEXT("    return mcp_pie_world, mcp_pie_spawn_actor, mcp_widget_rect"),
             TEXT("try:"),
             TEXT("    import unreal as _mcp_unreal"),
             TEXT("    _mcp_globals.setdefault('unreal', _mcp_unreal)"),
-            TEXT("    _mcp_globals['mcp_pie_world'], _mcp_globals['mcp_pie_spawn_actor'] = _mcp_make_helpers(_mcp_unreal)"),
+            TEXT("    _mcp_globals['mcp_pie_world'], _mcp_globals['mcp_pie_spawn_actor'], _mcp_globals['mcp_widget_rect'] = _mcp_make_helpers(_mcp_unreal)"),
             TEXT("except ImportError:"),
             TEXT("    pass"),
             TEXT("try:"),

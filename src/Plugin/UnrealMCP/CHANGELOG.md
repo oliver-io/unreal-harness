@@ -5,6 +5,20 @@ change that alters behavior.
 
 ## Unreleased
 
+- **Protocol 8 — `mcp_widget_rect()` / `UMCPPythonLibrary::GetWidgetGeometry` (GAP-115,
+  2026-11-30).** Scripts read UMG widget rects as `get_cached_geometry()` +
+  `unreal.SlateLibrary.*` and got zero rects for on-screen widgets. New reflected
+  `FMCPWidgetGeometry` USTRUCT + `GetWidgetGeometry(UWidget*)` in `MCPPythonLibrary.h/.cpp`
+  read `GetCachedWidget()->GetTickSpaceGeometry()` in C++ and return desktop pixels, PIE
+  game-viewport pixels (the inverse of `pie_send_mouse`'s mapping), `laid_out` and a `note`;
+  `MCPPythonRunner.cpp` pre-defines `mcp_widget_rect(widget)` over it.
+  `MCPEditorState::PluginProtocol` = 8. **New USTRUCT/UFUNCTION (UHT) + header change → full
+  build, not Live Coding. Uncompiled as of this entry.** Engine APIs relied on (read in the 5.7
+  source): `UWidget::GetCachedWidget()` (public, `UMG_API`), `SWidget::GetTickSpaceGeometry()` /
+  `GetDesiredSize()`, `FGeometry::GetLocalSize()` / `GetAbsolutePosition()` /
+  `GetAbsoluteSize()` (`FDeprecateVector2DResult` → `FVector2D`), `FSceneViewport::GetSizeXY()`;
+  `MCPPieInput::Internal::FindPieViewport` reused from `MCPPieInput_Internal.h`.
+
 - **`bp_set_component_property dry_run` no longer duplicates the template — it killed the
   editor on an existing override template (GAP-103, 2026-11-29).** The copy made by
   `DuplicateObject` kept `RF_InheritableComponentTemplate` with the transient package as

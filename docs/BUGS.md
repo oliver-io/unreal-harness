@@ -2380,3 +2380,46 @@ done by hand against a different project's editor.
 - **Verify live after the rebuild + server restart:** open the inventory in PIE, `pie_send_mouse
   {x,y over the item list, event_type:"wheel", wheel_delta:-3}` → `handled: true`, and the list's
   scroll offset (Python `get_scroll_offset()` or a screenshot) moved.
+
+## GAP-115 — scripts could not locate on-screen UMG widgets: Python geometry reads were all zero — FIXED 2026-11-30 (plugin rebuild + server restart; uncompiled)
+- **Symptom (verification passes 5, 10 and 13 of a consumer project):** `widget.get_cached_geometry()`
+  (also `get_paint_space_geometry` / `get_tick_space_geometry`) read through
+  `unreal.SlateLibrary.local_to_absolute` / `get_absolute_size` from `editor_python_run` gave
+  `(0, 0, 0, 0)` for every widget, every session — including the inventory ScrollBox that
+  `pie_send_mouse` wheel events scrolled in the same session (pass 13) and text whose
+  `get_desired_size()` was non-zero (pass 5). Rect-based clicking was impossible; clicks were
+  placed from screenshot coordinates.
+- **Root cause (harness gap):** the harness offered no way to read a widget's on-screen rect, so
+  scripts had to carry an `FGeometry` across the Python boundary. `FGeometry`
+  (`SlateCore/Public/Layout/Geometry.h`) is a USTRUCT with **no** UPROPERTY members, so Python can
+  hold it only opaquely and read it back through `SlateLibrary` round-trips. On that route the
+  rect came back zero although the engine side holds a real one: `UWidget::GetCachedGeometry` →
+  `SWidget::GetTickSpaceGeometry` = `PersistentState.DesktopGeometry`, written in every
+  `SWidget::Paint` (`SWidget.cpp:1480`) — the same paint that ticks a ScrollBox and fills the hit
+  grid `pie_send_mouse` routed through — and C++ reads of the same accessor on on-screen widgets
+  are non-zero (the consumer's `WorldMapBlockedCause` scenario clicks a `UButton` at its cached
+  geometry). Read in the 5.7 source, the Python call/marshal path (`PyWrapperObject.cpp`
+  `CallFunction_Impl`, `PyGenUtil::PackReturnValues`, `FPyWrapperStruct::Init` →
+  `CopyScriptStruct` → `FGeometry::operator=` memcpy) shows no line that zeroes it, so the exact
+  mechanism inside the engine's Python layer is **not pinned** by code reading; the live
+  re-check below records the old route next to the new one.
+- **Fix:** read the geometry in C++ and hand Python plain values only.
+  `UMCPPythonLibrary::GetWidgetGeometry(UWidget*)` → `FMCPWidgetGeometry` (all reflected PODs):
+  `has_slate_widget`, `laid_out`, `local_size`, `desired_size`, `screen_position` /
+  `screen_size` (desktop px — `pie_send_mouse` `screen`), `has_pie_viewport`,
+  `viewport_position` / `viewport_size` / `viewport_center` (PIE game-viewport px — the
+  `pie_send_mouse` default space; the exact inverse of its viewport→desktop mapping),
+  `center_in_viewport`, and `note` saying why a field is empty (no widget / never constructed
+  for display / measured but not painted / no PIE viewport). `editor_python_run` pre-defines
+  `mcp_widget_rect(widget)` → a dict of the same. Plugin protocol 8 (not gated: Python-only; an
+  older binary raises `NameError` itself).
+- **Tests:** `src/server/test/widget-geometry.test.ts` (C++ source contract; the helper reads only
+  fields the struct reflects; the wrapper's helper executed against a fake `unreal`);
+  `tests/integration/test_guardrails.py::test_python_run_widget_rect_reports_why_a_rect_is_empty`
+  (headless-safe) and `tests/integration/test_pie.py::test_python_widget_rect_locates_an_on_screen_umg_widget`
+  (gui_only: full-screen ScrollBox + spacers; rect covers the viewport, spacers one height apart,
+  and a wheel at the reported centre scrolls it). Python collected, not run.
+- **Verify live after the rebuild + server restart:** see the consumer checkpoint
+  (`harness-fixes-10.md`) — `mcp_widget_rect` on the open inventory's ScrollBox is non-zero and
+  a `pie_send_mouse` click/wheel at `viewport_center` lands on it; the old route is printed
+  beside it to settle whether the zero was the Python marshal or the widgets themselves.
