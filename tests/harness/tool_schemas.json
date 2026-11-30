@@ -2431,8 +2431,7 @@
       "dry_run"
     ],
     "required": [
-      "asset_path",
-      "shape"
+      "asset_path"
     ]
   },
   "mesh_set_mesh_material_color": {
@@ -3099,6 +3098,7 @@
       "x",
       "y",
       "event_type",
+      "wheel_delta",
       "button",
       "coordinate_space",
       "modifiers",

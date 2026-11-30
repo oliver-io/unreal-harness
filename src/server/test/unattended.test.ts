@@ -302,7 +302,8 @@ describe("throttle, window activation and focus (C++ source contract, GAP-106/10
   });
 
   test("pie_send_mouse refuses a minimized PIE window instead of clicking the editor", () => {
-    const input = code(read("Private", "Commands", "MCPPieInput.cpp"));
+    // pie_send_mouse lives in MCPPieInput_Mouse.cpp since the GAP-114 split.
+    const input = code(read("Private", "Commands", "MCPPieInput_Mouse.cpp"));
     expect(input).toContain('if (bPIEActive && Space != TEXT("screen") && MCPUnattended::IsPieWindowMinimized())');
     expect(input).toContain('Err->SetBoolField(TEXT("requires_visible_window"), true);');
     expect(registry.get("pie_send_mouse")!.description).toContain("requires_visible_window");

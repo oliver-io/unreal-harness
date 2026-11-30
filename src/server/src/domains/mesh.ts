@@ -141,9 +141,18 @@ const meshSetCollision = bridgeTool({
   name: "mesh_set_collision",
   domain: "mesh",
   description:
-    "Author simple/convex collision onto an EXISTING UStaticMesh asset (headless equivalent " +
-    "of the Static Mesh Editor's Collision menu). shape: box|sphere|capsule|kdop10_x/y/z|" +
-    "kdop18|kdop26|convex|none. Engine content (/Engine/...) is refused. Blocked during PIE.",
+    "Author collision on an EXISTING UStaticMesh asset (headless equivalent of the Static Mesh " +
+    "Editor's Collision menu + its Collision Complexity setting). Two independent changes, at " +
+    "least one required: shape (box|sphere|capsule|kdop10_x/y/z|kdop18|kdop26|convex|none) " +
+    "replaces (replace_existing, default true) or adds simple geometry; collision_trace_flag " +
+    "(default|simple_and_complex|simple_as_complex|complex_as_simple) sets the body-setup " +
+    "complexity and rebuilds the cooked physics data. Omit shape to change ONLY the trace flag " +
+    "and keep the authored simple collision exactly as it is (result geometry:'kept'). " +
+    "Supports dry_run: diff {before, after, changes[{path,before,after}], geometry, would_save} " +
+    "with the trace flag and box/sphere/capsule/convex counts; nothing is changed. The result " +
+    "reports the same counts after the change plus before. Saves unless save:false. Engine " +
+    "content (/Engine/...) is refused. Blocked during PIE. Trace-flag-only and dry_run need " +
+    "plugin protocol 7 (an older binary refuses both itself).",
   input: z.object({
     asset_path: z
       .string()
@@ -151,14 +160,16 @@ const meshSetCollision = bridgeTool({
       .describe("Object/package path to the static mesh. Engine content refused."),
     shape: z
       .string()
+      .default("")
       .describe(
-        'Collision shape: "box"|"sphere"|"capsule"|"kdop10_x"|"kdop10_y"|"kdop10_z"|' +
-          '"kdop18"|"kdop26"|"convex"|"none".',
+        'Simple-collision geometry: "box"|"sphere"|"capsule"|"kdop10_x"|"kdop10_y"|"kdop10_z"|' +
+          '"kdop18"|"kdop26"|"convex"|"none". Empty/omitted = keep the existing simple collision ' +
+          "(pass collision_trace_flag alone).",
       ),
     replace_existing: z
       .boolean()
       .default(true)
-      .describe("Remove existing collision first so the new shape replaces rather than stacks."),
+      .describe("Remove existing collision first so the new shape replaces rather than stacks (ignored without shape)."),
     hull_count: z.number().int().default(4).describe("convex only — max number of convex pieces."),
     max_hull_verts: z
       .number()
@@ -178,19 +189,24 @@ const meshSetCollision = bridgeTool({
           '"simple_as_complex"|"complex_as_simple". Empty = leave unchanged.',
       ),
     save: z.boolean().default(true).describe("Persist the package after the change."),
+    dry_run: dryRun.describe(
+      "Validate and return diff {before, after, changes[], geometry, would_save} without mutating.",
+    ),
   }),
   annotations: { idempotentHint: true, blockedDuringPie: true },
-  // collision_trace_flag is omitted from the wire params when empty (matches Python).
+  // shape / collision_trace_flag are omitted from the wire params when empty — the
+  // handler treats an absent shape as "keep the geometry" (GAP-113).
   params: (a) => {
     const p: Record<string, unknown> = {
       asset_path: a.asset_path,
-      shape: a.shape,
       replace_existing: a.replace_existing,
       hull_count: a.hull_count,
       max_hull_verts: a.max_hull_verts,
       hull_precision: a.hull_precision,
       save: a.save,
+      dry_run: a.dry_run,
     };
+    if (a.shape) p.shape = a.shape;
     if (a.collision_trace_flag) p.collision_trace_flag = a.collision_trace_flag;
     return p;
   },

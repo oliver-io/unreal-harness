@@ -188,6 +188,101 @@ def test_pie_lifecycle_start_query_input_stop(mcp):
 
 
 # ---------------------------------------------------------------------------
+# Mouse wheel (pie_send_mouse event_type "wheel", GAP-114)
+# ---------------------------------------------------------------------------
+
+@covers("pie_send_mouse")
+def test_pie_send_mouse_wheel_argument_checks(mcp):
+    """Headless-safe: the wheel's argument checks run before any Slate or PIE work, so
+    they answer without a session. A wheel needs a non-zero wheel_delta (Slate drops a
+    zero-delta wheel event unrouted, so 0 would "succeed" doing nothing), and
+    wheel_delta on another event type is refused rather than silently ignored."""
+    for args in ({"x": 10, "y": 10, "event_type": "wheel"},
+                 {"x": 10, "y": 10, "event_type": "wheel", "wheel_delta": 0},
+                 {"x": 10, "y": 10, "event_type": "click", "wheel_delta": -1}):
+        env = rejected(mcp, "pie_send_mouse", args)
+        assert env.get("status") == "error", (args, env)
+        assert env.get("error_code") == "invalid_argument", (args, env)
+        assert "wheel_delta" in env.get("error", ""), (args, env)
+    assert_ready(mcp)
+
+
+@pytest.mark.gui_only
+@covers("pie_send_mouse", "widget_create", "widget_add_child", "editor_python_run")
+def test_pie_send_mouse_wheel_scrolls_a_umg_scroll_box(mcp):
+    """GAP-114. A wheel event at a point over an in-game UMG ScrollBox scrolls it — the
+    synthetic counterpart of rolling the wheel over an inventory list. Arrange: a
+    WidgetBlueprint whose root is a ScrollBox, filled at runtime with spacers far taller
+    than the viewport and added to the PIE viewport (full-screen, so every viewport
+    point is over the ScrollBox). Act: wheel_delta -3, then +3. Observe through a
+    DIFFERENT read primitive: the ScrollBox's own scroll offset, read from Python."""
+    ns = "/Game/__MCPTest__/pie"
+    wbp = f"{ns}/WBP_MCPWheelProbe"
+    scroll_name = "MCPWheelScroll"
+    session = f"pie_wheel_{os.getpid()}"
+
+    ensure_absent(mcp, wbp)
+    mcp.expect("widget_create", {"asset_path": wbp})
+    root = mcp.expect("widget_add_child", {
+        "widget_path": wbp, "child_class": "/Script/UMG.ScrollBox", "child_name": scroll_name,
+    })
+    scroll_name = root.get("child_name", scroll_name)
+
+    acquired = False
+    try:
+        _acquire_pie(mcp, requester="pytest pie mouse wheel")
+        acquired = True
+        assert _wait_for_pie(mcp, want_running=True), "PIE never reached is_running"
+
+        mcp.expect("editor_python_run", {"session": session, "reset_session": True, "source": "\n".join([
+            "world = mcp_pie_world()",
+            "pc = unreal.GameplayStatics.get_player_controller(world, 0)",
+            f"cls = unreal.load_class(None, '{wbp}.WBP_MCPWheelProbe_C')",
+            "ui = unreal.WidgetBlueprintLibrary.create(world, cls, pc)",
+            f"scroll = ui.get_widget_from_name('{scroll_name}')",
+            "for i in range(60):",
+            "    spacer = unreal.new_object(unreal.Spacer, outer=ui)",
+            "    spacer.set_size(unreal.Vector2D(50.0, 120.0))",
+            "    scroll.add_child(spacer)",
+            "ui.add_to_viewport(1000)",
+            "print(scroll.get_scroll_offset())",
+        ])})
+        time.sleep(1.0)  # one laid-out frame so the ScrollBox knows its content is taller
+
+        def _offset() -> float:
+            ran = mcp.expect("editor_python_run", {"session": session,
+                                                   "source": "print(scroll.get_scroll_offset())"})
+            return float(ran["stdout"].strip().splitlines()[-1])
+
+        start = _offset()
+        assert start == 0.0, start
+
+        down = mcp.expect("pie_send_mouse", {"x": 20, "y": 20, "event_type": "wheel", "wheel_delta": -3})
+        assert down.get("event_type") == "wheel", down
+        assert down.get("wheel_delta") == -3, down
+        assert down.get("button") is None, down
+        assert down.get("over_pie_viewport") is True, down
+        assert down.get("widget_under_point"), down
+        assert down.get("handled") is True, down  # SScrollBox reports handled only when it scrolled
+        time.sleep(0.5)
+        scrolled = _offset()
+        assert scrolled > start, (start, scrolled)
+
+        up = mcp.expect("pie_send_mouse", {"x": 20, "y": 20, "event_type": "wheel", "wheel_delta": 3})
+        assert up.get("handled") is True, up
+        time.sleep(0.5)
+        back = _offset()
+        assert back < scrolled, (scrolled, back)
+        assert_ready(mcp)
+    finally:
+        if acquired:
+            mcp.command("pie_stop", {})
+            _wait_for_pie(mcp, want_running=False)
+        mcp.command("asset_delete", {"asset_path": wbp, "force": True})
+        assert_ready(mcp)
+
+
+# ---------------------------------------------------------------------------
 # Pose capture + Enhanced Input injection
 # ---------------------------------------------------------------------------
 

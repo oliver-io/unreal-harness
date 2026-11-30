@@ -78,6 +78,17 @@ export const PLUGIN_PROTOCOL = {
    * render / width / height / require_ui and the offscreen render path.
    */
   unattended: 6,
+  /**
+   * mesh_set_collision without `shape` (a trace-flag-only change that keeps the authored
+   * simple collision, GAP-113) and its dry_run. Not gated: an older binary answers
+   * "Missing required param: shape" / dry_run_unsupported itself, applying nothing.
+   */
+  meshCollisionTraceOnly: 7,
+  /**
+   * pie_send_mouse event_type "wheel" + wheel_delta (GAP-114). Not gated: an older binary
+   * refuses the event type itself (invalid_argument), sending nothing.
+   */
+  mouseWheel: 7,
 } as const;
 
 /**

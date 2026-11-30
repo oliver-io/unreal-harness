@@ -146,7 +146,7 @@ export const DRY_RUN_UNSUPPORTED: ReadonlySet<string> = new Set([
   "editor_python_run", "editor_modal_dismiss", "editor_set_unattended", "editor_content_browser_refresh", "eqs_create", "eqs_set_property",
   "gas_effect_apply", "level_set_gamemode_override", "material_apply_to_actor",
   "material_apply_to_blueprint", "material_compile", "material_create_instance",
-  "material_reparent_instance", "material_set_property", "mesh_set_collision",
+  "material_reparent_instance", "material_set_property",
   "mesh_set_physics_asset", "mesh_set_static_mesh_material",
   "mesh_set_static_mesh_properties", "niagara_emitter_add",
   "niagara_emitter_add_renderer", "niagara_emitter_set_enabled",

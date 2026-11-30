@@ -263,7 +263,6 @@ bool FMCPCommonUtils::IsBlockedFromDryRun(const FString& CommandType)
         TEXT("material_create_instance"),
         TEXT("material_reparent_instance"),
         TEXT("material_set_property"),
-        TEXT("mesh_set_collision"),
         TEXT("mesh_set_physics_asset"),
         TEXT("mesh_set_static_mesh_material"),
         TEXT("mesh_set_static_mesh_properties"),

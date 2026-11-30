@@ -61,8 +61,12 @@ namespace MCPEditorState
 	 *       non-activating PIE window; pie_capture_from_pose render (auto|window|offscreen),
 	 *       width/height, require_ui and the offscreen render path; pie_send_mouse refuses a
 	 *       minimized PIE window (requires_visible_window).
+	 *   7 — mesh_set_collision without `shape` (a collision_trace_flag-only change that keeps
+	 *       the authored simple collision) and its dry_run; pie_send_mouse event_type "wheel"
+	 *       + wheel_delta. Older binaries refuse all three themselves (missing shape /
+	 *       dry_run_unsupported / invalid event_type), so the server does not gate them.
 	 */
-	constexpr int32 PluginProtocol = 6;
+	constexpr int32 PluginProtocol = 7;
 
 	/**
 	 * Bind whatever can be bound right now. Idempotent — call it at subsystem

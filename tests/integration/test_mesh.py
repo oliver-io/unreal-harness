@@ -95,6 +95,83 @@ def test_set_static_mesh_collision_then_readback(bridge):
     assert info["simple_collision_count"] >= 1, info
 
 
+@covers("asset_duplicate", "asset_save", "mesh_set_collision", "mesh_get_collision")
+def test_set_static_mesh_collision_trace_flag_only_keeps_geometry(bridge):
+    """GAP-113. Changing only the body-setup trace flag keeps the authored simple
+    collision. Arrange the live case: one box + complex_as_simple. A dry run of a
+    trace-flag-only change previews {before, after, changes[]} and changes nothing;
+    the commit flips the flag and keeps the box. Every claim is observed through
+    mesh_get_collision, a separate read command."""
+    mesh = _dup_and_save(bridge, ENGINE_CUBE, f"{NS}/Cube_TraceFlagOnly")
+    bridge.expect("mesh_set_collision", {
+        "asset_path": mesh, "shape": "box", "replace_existing": True,
+        "collision_trace_flag": "complex_as_simple", "save": True,
+    })
+    arranged = bridge.expect("mesh_get_collision", {"asset_path": mesh})
+    assert arranged["collision_complexity"] == "complex_as_simple", arranged
+    assert arranged["box_count"] == 1, arranged
+    shapes = {k: arranged[k] for k in ("box_count", "sphere_count", "capsule_count", "convex_count")}
+
+    # Dry run: the preview names exactly the flag change; the mesh is untouched.
+    preview = payload(bridge.expect("mesh_set_collision", {
+        "asset_path": mesh, "collision_trace_flag": "default", "dry_run": True,
+    }))
+    assert preview.get("dry_run") is True, preview
+    diff = preview["diff"]
+    assert diff["geometry"] == "kept", diff
+    assert diff["before"]["collision_trace_flag"] == "complex_as_simple", diff
+    assert diff["after"]["collision_trace_flag"] == "default", diff
+    for key, count in shapes.items():
+        assert diff["before"][key] == count and diff["after"][key] == count, (key, diff)
+    assert diff["changes"] == [{"path": "collision_trace_flag",
+                                "before": "complex_as_simple", "after": "default"}], diff
+    assert diff["would_save"] is True, diff
+    unchanged = bridge.expect("mesh_get_collision", {"asset_path": mesh})
+    assert unchanged["collision_complexity"] == "complex_as_simple", unchanged
+
+    # Commit: flag changed, geometry kept.
+    result = bridge.expect("mesh_set_collision", {
+        "asset_path": mesh, "collision_trace_flag": "default", "save": True,
+    })
+    assert result.get("success") is True, result
+    assert result["geometry"] == "kept", result
+    assert result["shape"] is None, result
+    assert result["saved"] is True, result
+    assert result["before"]["collision_trace_flag"] == "complex_as_simple", result
+    after = bridge.expect("mesh_get_collision", {"asset_path": mesh})
+    assert after["collision_complexity"] == "default", after
+    for key, count in shapes.items():
+        assert after[key] == count, (key, after)
+
+
+@covers("asset_duplicate", "asset_save", "mesh_set_collision", "mesh_get_collision")
+def test_set_static_mesh_collision_dry_run_previews_a_shape_change(bridge):
+    """GAP-113. dry_run is supported for geometry changes too (it used to be refused
+    with dry_run_unsupported): replacing with a sphere predicts box 1 -> 0, sphere
+    0 -> 1 and applies nothing. A call that changes nothing (no shape, no flag) is
+    refused with invalid_argument."""
+    mesh = _dup_and_save(bridge, ENGINE_CUBE, f"{NS}/Cube_DryRunShape")
+    bridge.expect("mesh_set_collision", {"asset_path": mesh, "shape": "box", "save": True})
+
+    preview = payload(bridge.expect("mesh_set_collision", {
+        "asset_path": mesh, "shape": "sphere", "replace_existing": True, "dry_run": True,
+    }))
+    diff = preview["diff"]
+    assert diff["geometry"] == "replaced", diff
+    assert diff["before"]["box_count"] == 1 and diff["after"]["box_count"] == 0, diff
+    assert diff["after"]["sphere_count"] == diff["before"]["sphere_count"] + 1, diff
+    paths = {c["path"] for c in diff["changes"]}
+    assert "box_count" in paths and "sphere_count" in paths, diff
+    assert "collision_trace_flag" not in paths, diff
+    still = bridge.expect("mesh_get_collision", {"asset_path": mesh})
+    assert still["box_count"] == 1 and still["sphere_count"] == 0, still
+
+    noop = bridge.command("mesh_set_collision", {"asset_path": mesh})
+    assert noop.get("status") == "error", noop
+    assert noop.get("error_code") == "invalid_argument", noop
+    assert_ready(bridge)
+
+
 @covers("mesh_set_collision")
 def test_set_static_mesh_collision_refuses_engine_content(bridge):
     """Authoring collision mutates+resaves the asset, so /Engine paths are

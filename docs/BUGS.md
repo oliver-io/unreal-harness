@@ -2312,3 +2312,71 @@ done by hand against a different project's editor.
   through `asset_save` dry-run). Collected, not run.
 - **Verify live after the rebuild:** on a freshly saved map, `actor_set_transform` on a placed
   actor → `asset_save {all_dirty:true, dry_run:true}` lists the map package.
+
+## GAP-113 — `mesh_set_collision` could not change only the collision trace flag, and refused `dry_run` — FIXED 2026-11-29 (plugin rebuild + server restart; uncompiled)
+- **Symptom (verification pass 12):** `SM_Weapons_Axes1` has one authored box and
+  `CTF_UseComplexAsSimple`; the fix needed `CTF_UseDefault` while KEEPING the box. The tool could
+  not express that, so the verifier fell back to editor Python
+  (`body_setup.set_editor_property('collision_trace_flag', …)` + save). `dry_run: true` was
+  refused with `dry_run_unsupported` although the tool is a mutator.
+- **Root cause:** `shape` was required (`MCPMeshCommands_Collision.cpp:134-140` before the fix;
+  `shape: z.string()` with no default in `domains/mesh.ts`), every accepted shape changed the
+  geometry, and the simple shapes ran `RemoveCollisions` first under the default
+  `replace_existing: true` (`:219-224`) — a flag change always rewrote the hull. The flag write
+  itself was bare (`:273-288`: `Modify` + field + `BodySetup->PostEditChange()`), never
+  invalidating the cooked physics data, whose cache key includes the flag. The tool sat in both
+  dry-run blocklists (`MCPCommonUtils.cpp:266`, `gates.ts:149`).
+- **Fix:** `shape` is optional (`""` / omitted = keep the geometry); at least one of `shape` /
+  `collision_trace_flag` is required, else `invalid_argument`
+  (`MCPMeshCommands_Collision.cpp:288`). Each geometry call sits behind its own shape branch, so a
+  flag-only call touches no simple collision (`:447-479`, result `geometry: "kept"`). The flag
+  write is `ApplyMeshCollisionTraceFlag` (`:213-253`), following the engine's own collision edits:
+  close the mesh editor if open, `Modify`, set the flag, `InvalidatePhysicsData` +
+  `CreatePhysicsMeshes`, `CreateNavCollision(true)`, `RecreatePhysicsState` on components using
+  the mesh, `PostEditChange`, `MarkPackageDirty`, redraw, reopen — the shape path uses it too. The
+  package is dirtied even with `save: false`. **dry_run** (`:397-445`) runs after every validation
+  (engine content, flag, shape, mesh, PIE, mesh description, hull params) and before any mutation;
+  returns `diff {before, after, changes[{path,before,after}], geometry, would_save}` over the flag
+  and box/sphere/capsule/convex counts (auto-convex: `after.convex_count: null` +
+  `convex_count_max`). Removed from both dry-run blocklists; the PIE block and the `/Engine/`
+  refusal are unchanged. The applied result adds per-type counts, `geometry` and `before`.
+  Plugin protocol 7 (not gated: an older binary refuses a missing shape / dry_run itself).
+- **Tests:** `tests/integration/test_mesh.py::test_set_static_mesh_collision_trace_flag_only_keeps_geometry`
+  (box + complex_as_simple → dry run previews only the flag and changes nothing → commit flips
+  the flag, keeps the box; all observed through `mesh_get_collision`) and
+  `::test_set_static_mesh_collision_dry_run_previews_a_shape_change` (+ the no-op refusal).
+  `src/server/test/collision-wheel.test.ts` (schema, wire, blocklists, C++ ordering contract).
+  Python collected, not run.
+- **Verify live after the rebuild + server restart:** `mesh_set_collision {asset_path:
+  "/Game/MedievalCS/Weapons/Axe/SM_Weapons_Axes1", collision_trace_flag:"default", dry_run:true}`
+  → `changes` holds only `collision_trace_flag`; on a scratch duplicate, the commit →
+  `mesh_get_collision` shows `default` and the same `box_count`.
+
+## GAP-114 — `pie_send_mouse` had no mouse-wheel event — FIXED 2026-11-29 (plugin rebuild + server restart; uncompiled)
+- **Symptom (verification pass 12):** a UMG ScrollBox (the inventory list) could not be scrolled
+  by synthetic input; the verifier called `ScrollBox.scroll_to_end` from Python instead.
+- **Root cause:** the handler accepted only `move` / `pressed` / `released` / `click`
+  (`MCPPieInput.cpp:477-486` before the fix) and built only move / button events; nothing ever
+  called `FSlateApplication::ProcessMouseWheelOrGestureEvent`. The schema enum matched.
+- **Fix:** `event_type: "wheel"` + `wheel_delta` (notches — the OS unit, Windows WM_MOUSEWHEEL/120;
+  +1 away from the user = ScrollBox toward its start, -1 toward its end; fractions allowed).
+  Missing / zero / non-finite `wheel_delta` on a wheel, or `wheel_delta` on another event type,
+  is `invalid_argument` (`MCPPieInput_Mouse.cpp:64-77`) — Slate drops a zero-delta wheel unrouted,
+  so 0 would have "succeeded" doing nothing. The wheel hovers the point (move), then sends an
+  `FPointerEvent` built as `FSlateApplication::OnMouseWheel` builds one, through
+  `ProcessMouseWheelOrGestureEvent` (`:265-282`): preprocessors, the mouse captor (the game
+  viewport in game-only mode → PlayerController `MouseWheelAxis` / `MouseScrollUp|Down`), else
+  the hit-tested path, bubbling. Same coordinate spaces and minimized-window refusal (`:123`);
+  result carries `widget_under_point`, `over_pie_viewport`, `handled`, `wheel_delta`, `button:
+  null` (`:309-316`). To stay under the 600-line rule (the file was already 721 lines),
+  `pie_send_mouse` moved to `MCPPieInput_Mouse.cpp`, the shared helpers to
+  `MCPPieInput_Internal.h` (`MCPPieInput::Internal`); `MCPPieInput.cpp` keeps
+  `pie_send_keystrokes`. Plugin protocol 7 (not gated: an older binary refuses the event type).
+- **Tests:** `tests/integration/test_pie.py::test_pie_send_mouse_wheel_argument_checks`
+  (headless-safe) and `::test_pie_send_mouse_wheel_scrolls_a_umg_scroll_box` (gui_only: a
+  ScrollBox-root WBP filled with spacers on the PIE viewport; wheel -3 then +3, observed through
+  the ScrollBox's own `get_scroll_offset`). `src/server/test/collision-wheel.test.ts`;
+  `unattended.test.ts` now reads the split file. Python collected, not run.
+- **Verify live after the rebuild + server restart:** open the inventory in PIE, `pie_send_mouse
+  {x,y over the item list, event_type:"wheel", wheel_delta:-3}` → `handled: true`, and the list's
+  scroll offset (Python `get_scroll_offset()` or a screenshot) moved.

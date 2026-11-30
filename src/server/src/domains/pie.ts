@@ -859,14 +859,22 @@ const pieSendMouse = bridgeTool({
     "game-viewport screenshot; a point outside the viewport is refused with out_of_range). " +
     "'window' = pixels from the top-left of the window hosting the PIE viewport (title bar / " +
     "toolbars included); 'screen' = absolute desktop pixels (the pre-GAP-076 behaviour, and the " +
-    "only space usable outside PIE). event_type: 'move' (default), 'pressed', 'released', or " +
+    "only space usable outside PIE). event_type: 'move' (default), 'pressed', 'released', " +
     "'click' (move + press + release delivered in one editor tick — the reliable way to actuate " +
-    "a UI button, since hover survives no tick in between). button: 'left' (default) / 'right' / " +
-    "'middle'. modifiers {shift,ctrl,alt,cmd} ride on the pointer event (what Slate/UMG widgets " +
+    "a UI button, since hover survives no tick in between), or 'wheel' (move + one mouse-wheel " +
+    "event of wheel_delta notches at the point: +1 = one notch away from the user — a ScrollBox " +
+    "scrolls toward its start/up; -1 = toward the user — toward its end/down; fractions allowed, " +
+    "0 refused; it reaches the hit-tested widget path, e.g. the ScrollBox under a list item, or " +
+    "the mouse captor — in game-only input mode the game viewport, which hands it to the " +
+    "PlayerController as MouseWheelAxis / MouseScrollUp|Down; plugin protocol 7). button: 'left' " +
+    "(default) / 'right' / 'middle' (ignored for wheel). modifiers {shift,ctrl,alt,cmd} ride " +
+    "on the pointer event (what Slate/UMG widgets " +
     "read, e.g. ctrl+click); gameplay code that POLLS a modifier key needs that key held via " +
     "pie_send_keystrokes instead. Events enter at the Slate application (input preprocessors → " +
     "mouse captor or hit-tested widget → game viewport → PlayerController). The result reports " +
-    "screen_x/screen_y, widget_under_point, over_pie_viewport, handled, viewport_button_down and, " +
+    "screen_x/screen_y, widget_under_point, over_pie_viewport, handled (for a wheel: whether a " +
+    "widget consumed it — a ScrollBox reports handled only when it actually scrolled), " +
+    "wheel_delta (wheel only), viewport_button_down and, " +
     "for a release, release_forced_to_viewport (true when the game had seen the press but Slate " +
     "routed the release elsewhere, so it was delivered to the game viewport directly). The real OS " +
     "cursor is not moved, and (on Windows) no window is activated or brought forward. With the PIE window " +
@@ -879,9 +887,20 @@ const pieSendMouse = bridgeTool({
     x: z.number().describe("X in coordinate_space units (default: PIE viewport pixels)."),
     y: z.number().describe("Y in coordinate_space units (default: PIE viewport pixels)."),
     event_type: z
-      .enum(["move", "pressed", "released", "click"])
+      .enum(["move", "pressed", "released", "click", "wheel"])
       .default("move")
-      .describe('"move", "pressed", "released", or "click" (move+press+release in one tick).'),
+      .describe(
+        '"move", "pressed", "released", "click" (move+press+release in one tick), or "wheel" ' +
+          "(move + one wheel event of wheel_delta notches).",
+      ),
+    wheel_delta: z
+      .number()
+      .optional()
+      .describe(
+        'event_type "wheel" only (required there, non-zero): wheel notches. +1 = one notch away ' +
+          "from the user (scroll up / toward a list's start), -1 = toward the user (down / toward " +
+          "its end). Fractions allowed.",
+      ),
     button: z
       .enum(["left", "right", "middle"])
       .default("left")
@@ -905,6 +924,7 @@ const pieSendMouse = bridgeTool({
       button: a.button,
       coordinate_space: a.coordinate_space,
     };
+    if (a.wheel_delta !== undefined) p.wheel_delta = a.wheel_delta;
     if (a.modifiers) p.modifiers = a.modifiers;
     return p;
   },

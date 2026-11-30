@@ -23,7 +23,8 @@
  *                         no preprocessor, no widget and no viewport sees it.
  *                         Needs no focus and never moves it.
  *
- * Handlers live here (not in MCPAutomationCommands.cpp) to keep that file from
+ * Handlers live in MCPPieInput.cpp / MCPPieInput_Mouse.cpp (not in
+ * MCPAutomationCommands.cpp) to keep that file from
  * growing further; FMCPAutomationCommands::HandleCommand routes to them.
  */
 namespace MCPPieInput
@@ -31,6 +32,7 @@ namespace MCPPieInput
     /** One keyboard event. Wire command `pie_send_keystrokes` (one event per command). */
     TSharedPtr<FJsonObject> HandleSendKey(const TSharedPtr<FJsonObject>& Params);
 
-    /** One mouse event (move / pressed / released / click). Wire command `pie_send_mouse`. */
+    /** One mouse event (move / pressed / released / click / wheel). Wire command `pie_send_mouse`.
+     *  Implemented in MCPPieInput_Mouse.cpp. */
     TSharedPtr<FJsonObject> HandleSendMouse(const TSharedPtr<FJsonObject>& Params);
 }
