@@ -3801,10 +3801,36 @@ TSharedPtr<FJsonObject> FMCPBlueprintCommands::HandleGetBlueprintVariableDetails
         }
         else
         {
+            // GAP-111: this tool reads only the Blueprint's OWN NewVariables. When the name
+            // belongs to an ancestor (a parent Blueprint's variable or a native UPROPERTY),
+            // say where it lives and which call reads it instead of a bare "not found".
+            const FName VarFName(*VariableName);
+            FString Where;
+            for (UClass* Ancestor = Blueprint->ParentClass; Ancestor && Where.IsEmpty(); Ancestor = Ancestor->GetSuperClass())
+            {
+                if (UBlueprint* AncestorBP = UBlueprint::GetBlueprintFromClass(Ancestor))
+                {
+                    if (FBlueprintEditorUtils::FindNewVariableIndex(AncestorBP, VarFName) != INDEX_NONE)
+                    {
+                        Where = FString::Printf(TEXT("It is declared in the parent Blueprint `%s` — call `bp_get_variable_details` with `blueprint_path: \"%s\"`, or `reflection_class_properties` with `class_name: \"%s\"`, `include_inherited: true` to read it as this class sees it."),
+                            *AncestorBP->GetPathName(), *AncestorBP->GetPackage()->GetName(),
+                            Blueprint->GeneratedClass ? *Blueprint->GeneratedClass->GetPathName() : *BlueprintPath);
+                    }
+                }
+                else if (Ancestor->HasAnyClassFlags(CLASS_Native) && FindFProperty<FProperty>(Ancestor, VarFName))
+                {
+                    Where = FString::Printf(TEXT("It is a native UPROPERTY on `%s` — call `reflection_class_properties` with `class_name: \"%s\"` (add `property_name`)."),
+                        *Ancestor->GetPathName(), *Ancestor->GetPathName());
+                }
+            }
             return FMCPCommonUtils::CreateErrorResponse(
-                FString::Printf(TEXT("Variable not found: %s"), *VariableName),
+                Where.IsEmpty()
+                    ? FString::Printf(TEXT("Variable not found: %s"), *VariableName)
+                    : FString::Printf(TEXT("Variable not found on this Blueprint: %s (inherited)"), *VariableName),
                 EMCPErrorCode::VariableNotFound,
-                TEXT("`variable_name` did not match any UPROPERTY-backed BP variable. Variable names match the BP's NewVariables array entry name (case-sensitive). Use `read_blueprint_content` to enumerate the Blueprint's variables."));
+                Where.IsEmpty()
+                    ? FString(TEXT("`variable_name` did not match any variable declared on this Blueprint (its NewVariables; case-sensitive) nor on any ancestor. This tool reads only the Blueprint's own variables — `reflection_class_properties` with the generated class path and `include_inherited: true` lists everything the class has. Use `bp_read` to enumerate this Blueprint's variables."))
+                    : Where);
         }
     }
     else
@@ -6039,13 +6065,20 @@ TSharedPtr<FJsonObject> FMCPBlueprintCommands::HandleGetClassProperties(const TS
         const FString WithUPrefix = FString::Printf(TEXT("U%s"), *ClassName);
         TargetClass = FindFirstObject<UClass>(*WithUPrefix, EFindFirstObjectOptions::ExactClass);
     }
+    if (!TargetClass)
+    {
+        // GAP-111: the lookups above pass ExactClass, which never matches a
+        // UBlueprintGeneratedClass, and only /Script/ paths were loaded. The shared
+        // resolver loads /Game/ class or asset paths and finds "BP_Foo_C" / "BP_Foo".
+        TargetClass = FMCPCommonUtils::ResolveClass(ClassName);
+    }
 
     if (!TargetClass)
     {
         return FMCPCommonUtils::CreateErrorResponse(
             FString::Printf(TEXT("Class not found: %s"), *ClassName),
             EMCPErrorCode::ClassNotLoaded,
-            TEXT("`class_name` did not resolve via FindFirstObject<UClass>. Accepts short name (`Pawn`), U/A-prefixed (`APawn`), or FQN path (`/Script/Engine.Pawn`). For C++ classes, ensure the owning module is loaded. Use `get_class_properties` on a candidate to verify it exists."));
+            TEXT("`class_name` did not resolve to a UClass. Accepts short native name (`Pawn`), U/A-prefixed (`APawn`), native path (`/Script/Engine.Pawn`), Blueprint class path (`/Game/Dir/BP_Foo.BP_Foo_C`) or asset path (`/Game/Dir/BP_Foo`), or a Blueprint short name (`BP_Foo_C` / `BP_Foo`). For C++ classes, ensure the owning module is loaded; for a Blueprint, verify the asset path with `asset_list`."));
     }
 
     UObject* CDO = TargetClass->GetDefaultObject();

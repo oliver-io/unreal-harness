@@ -316,7 +316,10 @@ const bpGetVariableDetails = bridgeTool({
     "editor's variable panel shows; empty for object refs and most structs, and not updated by " +
     "bp_set_default_value); default_source = 'cdo' or 'description' (the latter only when the " +
     "class has no compiled property for the variable yet — compile the Blueprint). " +
-    "defaults_differ is true when the two disagree; cpp_type names the compiled property type.",
+    "defaults_differ is true when the two disagree; cpp_type names the compiled property type. " +
+    "Reads only variables DECLARED on this Blueprint — a parent Blueprint's variable answers " +
+    "variable_not_found with a hint naming the parent; reflection_class_properties " +
+    "(class path, include_inherited:true) lists everything the class has.",
   input: z.object({
     blueprint_path: z.string().min(1),
     variable_name: z.string().optional().describe("Specific variable; omit for all."),

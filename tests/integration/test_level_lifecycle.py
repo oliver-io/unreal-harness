@@ -142,6 +142,39 @@ def test_level_save_as_save_and_load_roundtrip(mcp, level_guard):
     assert spawned_name in names, f"{spawned_name} not found in {names}"
 
 
+@covers("actor_set_transform", "asset_save")
+def test_actor_set_transform_dirties_the_map_package(mcp, level_guard):
+    """GAP-112: a committed actor_set_transform marks the level package dirty
+    (like a viewport move), so asset_save(all_dirty) lists the map. Before the
+    fix the actor moved but the package stayed clean and only level_save wrote
+    it. Arrange a CLEAN saved map holding the actor, move it, and observe the
+    dirty state through asset_save's dry-run preview (a different primitive)."""
+    mcp.expect("level_new")
+    mcp.expect("level_save_as", {"package_path": TEST_MAP})
+    spawned = mcp.expect("actor_spawn", {
+        "class_path": POINT_LIGHT,
+        "name": "MCPTest_TransformDirty",
+    })
+    actor_name = spawned["actor"]["name"]
+    mcp.expect("level_save")
+
+    def map_dirty() -> bool:
+        preview = mcp.expect("asset_save", {"all_dirty": True, "dry_run": True})
+        return any(e["package"] == TEST_MAP for e in preview["diff"]["would_save"])
+
+    # Guard: the observation below is vacuous unless the map starts clean.
+    assert not map_dirty(), "the freshly saved map must not be dirty"
+
+    # A dry run must not dirty it either.
+    mcp.expect("actor_set_transform", {
+        "name": actor_name, "location": [10.0, 20.0, 30.0], "dry_run": True,
+    })
+    assert not map_dirty(), "actor_set_transform dry_run must not dirty the map"
+
+    mcp.expect("actor_set_transform", {"name": actor_name, "location": [10.0, 20.0, 30.0]})
+    assert map_dirty(), "a committed actor_set_transform must dirty the map package"
+
+
 @covers("level_load")
 def test_level_load_missing_map_is_asset_not_found(mcp, level_guard):
     """A missing package must fail cleanly (asset_not_found) WITHOUT switching

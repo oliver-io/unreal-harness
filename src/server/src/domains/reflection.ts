@@ -14,7 +14,7 @@ const reflectionClassProperties = bridgeTool({
   domain: "reflection",
   description:
     "Read C++ UCLASS reflection and return its UPROPERTYs with full type info. Bridges native " +
-    "(C++-declared) parent-class properties that get_blueprint_variable_details cannot see. " +
+    "(C++-declared) and parent-Blueprint properties that bp_get_variable_details cannot see. " +
     "Returns properties[] with type, category, default_value, replication/visibility flags, declared_in.",
   input: z.object({
     class_name: z
@@ -22,7 +22,8 @@ const reflectionClassProperties = bridgeTool({
       .min(1)
       .describe(
         'Class to introspect: FQN ("/Script/MyGame.MyAnimInstance"), U-prefixed short name ' +
-          '("UForestAnimalAnimInstance"), or bare short name ("ForestAnimalAnimInstance").',
+          '("UForestAnimalAnimInstance"), bare short name ("ForestAnimalAnimInstance"), or a ' +
+          'Blueprint class ("/Game/Dir/BP_Foo.BP_Foo_C", "/Game/Dir/BP_Foo", "BP_Foo_C", "BP_Foo").',
       ),
     include_inherited: z
       .boolean()

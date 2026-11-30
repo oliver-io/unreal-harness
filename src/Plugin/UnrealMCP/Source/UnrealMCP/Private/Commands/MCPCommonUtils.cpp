@@ -824,9 +824,21 @@ UClass* FMCPCommonUtils::ResolveClass(const FString& Name)
         }
     }
 
+    // 3b. GAP-111: a loaded non-native class by short name ("BP_Foo_C"). Steps 2-3
+    //     pass ExactClass, which requires the object's class to BE UClass — a
+    //     UBlueprintGeneratedClass (or any other UClass subclass) never matches there.
+    if (UClass* Found = FindFirstObject<UClass>(*Name, EFindFirstObjectOptions::NativeFirst))
+    {
+        return Found;
+    }
+
     // 4. Bare Blueprint asset name ("BP_Foo") → its GeneratedClass. Loads the
-    //    asset through the Asset Registry when it isn't in memory yet.
-    if (UBlueprint* BP = FindBlueprintByName(Name))
+    //    asset through the Asset Registry when it isn't in memory yet. A generated-
+    //    class short name ("BP_Foo_C") resolves through its asset name (GAP-111).
+    const FString AssetName = (Name.EndsWith(TEXT("_C")) && Name.Len() > 2 && !Name.StartsWith(TEXT("/")))
+        ? Name.LeftChop(2)
+        : Name;
+    if (UBlueprint* BP = FindBlueprintByName(AssetName))
     {
         if (BP->GeneratedClass)
         {

@@ -90,7 +90,10 @@ namespace
             }
         }
 
-        return nullptr;
+        // GAP-111: ExactClass above never matches a UBlueprintGeneratedClass and only
+        // /Script/ paths were loaded — fall back to the shared resolver (Blueprint
+        // class/asset paths, "BP_Foo_C", "BP_Foo").
+        return FMCPCommonUtils::ResolveClass(Name);
     }
 
     // Hidden / HideDropDown classes are noise for the agent — abstract base helpers,

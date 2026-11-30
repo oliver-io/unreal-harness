@@ -2257,3 +2257,58 @@ done by hand against a different project's editor.
   `…/BP_MCS_ChoppableTree_MaterialBased.BP_MCS_ChoppableTree_MaterialBased_C:BaseMesh_GEN_VARIABLE`,
   `source_template_path` the parent's; a real write on a scratch child reports the same
   `template_path` with `created_override: true`.
+
+## GAP-111 — `reflection_class_properties` answered `class_not_loaded` for a loaded Blueprint class; `bp_get_variable_details` could not point at a parent Blueprint's variable — FIXED 2026-11-29 (plugin rebuild + server restart; uncompiled)
+- **Symptom (verification pass 11, protocol 6):** `reflection_class_properties` with `class_name`
+  `BP_MCS_ChoppableTree_MaterialBased_C` or
+  `/Game/MedievalCS/TreeCutting/BP_MCS_ChoppableTree_MaterialBased.BP_MCS_ChoppableTree_MaterialBased_C`
+  → `class_not_loaded` ("did not resolve via FindFirstObject<UClass>"), although
+  `unreal.load_class` on the same path had just succeeded. So the parent Blueprint's variable
+  `Amount Of Item Spawn Chances` could not be read with `include_inherited: true`, and
+  `bp_get_variable_details` on the child answered a bare `variable_not_found` for it.
+- **Root cause:** the handler (`MCPBlueprintCommands.cpp:6022-6028` before the fix) loaded only
+  `/Script/` paths and otherwise called `FindFirstObject<UClass>(…, ExactClass)`. `ExactClass`
+  requires the found object's class to BE `UClass` (UObjectGlobals.h:498); a Blueprint class is a
+  `UBlueprintGeneratedClass`, so neither the short nor the path form could ever match.
+  `class_inspect` / `class_query parent` had the same local resolver
+  (`MCPReflectionCommands.cpp` `ResolveClass`), and the shared `FMCPCommonUtils::ResolveClass`
+  could not resolve the `BP_Foo_C` short form (only `BP_Foo` and paths).
+  `bp_get_variable_details` reads only the Blueprint's own `NewVariables` (by design).
+- **Fix:** `reflection_class_properties` and the reflection-domain resolver fall back to
+  `FMCPCommonUtils::ResolveClass` when their native lookups fail
+  (`MCPBlueprintCommands.cpp:6068-6075`, `MCPReflectionCommands.cpp:93-96`). The shared resolver
+  gains a non-exact `FindFirstObject<UClass>(…, NativeFirst)` for loaded non-native classes and
+  resolves `BP_Foo_C` through the asset `BP_Foo` when unloaded (`MCPCommonUtils.cpp:827-848`) —
+  added steps only, after every existing one, so prior resolutions are unchanged.
+  `include_inherited: true` already walks the BPGC super chain, so the parent Blueprint's
+  variables are reported (`declared_in` = the parent's class). `bp_get_variable_details`'
+  `variable_not_found` now walks the ancestors and names the parent Blueprint (or native class)
+  that declares the variable and the call that reads it (`MCPBlueprintCommands.cpp:3804-3833`);
+  same error code. Tool descriptions (`reflection.ts`, `bp.ts`) and USAGE §2.3 updated.
+- **Test:** `tests/integration/test_blueprint.py::test_reflection_reads_blueprint_class_and_inherited_bp_variables`
+  (parent BP with a variable + child BP; short and path `class_name`; own vs inherited; the
+  refusal names the parent). Collected, not run (needs the rebuilt plugin).
+- **Verify live after the rebuild + server restart:** `reflection_class_properties
+  {class_name:"BP_MCS_ChoppableTree_MaterialBased_C", include_inherited:true, property_name:"Amount Of Item Spawn Chances"}`
+  returns the property with `declared_in` the vendor parent; the full class path form likewise;
+  `bp_get_variable_details` on the child for that name → `variable_not_found` whose hint names
+  the parent Blueprint.
+
+## GAP-112 — `actor_set_transform` moved a placed actor but left the map package clean — FIXED 2026-11-29 (plugin rebuild; uncompiled)
+- **Symptom (verification pass 11):** `actor_set_transform` on `WorldBank` in TestHub moved it,
+  but `asset_save {all_dirty:true, dry_run:true}` reported `dirty_count 0`; only `level_save`
+  persisted it. `actor_set_property` on the same map did dirty it.
+- **Root cause:** the commit was a bare `TargetActor->SetActorTransform(NewTransform)`
+  (`MCPEditorCommands.cpp:441` before the fix) — no `Modify()`, no `PostEditMove`, no
+  `MarkPackageDirty`. `actor_set_property` brackets its write with `Modify` + `MarkPackageDirty`
+  (`MCPEditorCommands.cpp:693`/`729`), which is why it differed.
+- **Fix:** in an editor (non-game) world the commit now does what a viewport move does:
+  `Modify()` before, `PostEditMove(true)` + `MarkPackageDirty()` after
+  (`MCPEditorCommands.cpp:440-459`). `PostEditMove(true)` reruns a Blueprint actor's construction
+  script, as a finished drag does. PIE/game-world actors are moved as before (no dirtying, no
+  construction rerun). Dry run unchanged. USAGE §1.3 "Not a package save" row notes it.
+- **Test:** `tests/integration/test_level_lifecycle.py::test_actor_set_transform_dirties_the_map_package`
+  (launch mode only: saved scratch map → clean → dry run stays clean → commit dirties it, observed
+  through `asset_save` dry-run). Collected, not run.
+- **Verify live after the rebuild:** on a freshly saved map, `actor_set_transform` on a placed
+  actor → `asset_save {all_dirty:true, dry_run:true}` lists the map package.

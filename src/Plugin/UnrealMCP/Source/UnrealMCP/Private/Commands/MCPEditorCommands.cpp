@@ -437,8 +437,26 @@ TSharedPtr<FJsonObject> FMCPEditorCommands::HandleSetActorTransform(const TShare
         return FMCPCommonUtils::CreateDryRunResponse(Diff);
     }
 
+    // GAP-112: commit like a viewport move (GEditor::ApplyDeltaToActor) — Modify before,
+    // PostEditMove(true) + MarkPackageDirty after. A bare SetActorTransform moved the actor
+    // but never dirtied its package, so asset_save {all_dirty} skipped the map. Editor
+    // worlds only: a PIE actor's package is transient and must not rerun construction.
+    UWorld* ActorWorld = TargetActor->GetWorld();
+    const bool bEditorWorld = ActorWorld && !ActorWorld->IsGameWorld();
+    if (bEditorWorld)
+    {
+        TargetActor->Modify();
+    }
+
     // Set the new transform
     TargetActor->SetActorTransform(NewTransform);
+
+    if (bEditorWorld)
+    {
+        // May rerun construction scripts (Blueprint actors); the actor itself survives.
+        TargetActor->PostEditMove(/*bFinished=*/true);
+        TargetActor->MarkPackageDirty();
+    }
 
     // Return updated actor info
     return FMCPCommonUtils::ActorToJsonObject(TargetActor, true);

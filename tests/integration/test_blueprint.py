@@ -632,3 +632,58 @@ def test_create_variable_dry_run_does_not_mutate(mcp, sample_bp):
     content = mcp.expect("bp_read", {"blueprint_path": sample_bp})
     names = [v.get("name") for v in content.get("variables", [])]
     assert "ShouldNotExist" not in names, names
+
+
+@covers("reflection_class_properties", "bp_get_variable_details")
+def test_reflection_reads_blueprint_class_and_inherited_bp_variables(mcp):
+    """GAP-111: reflection_class_properties resolves a Blueprint-generated class by its
+    short `_C` name and by its full class path (both answered class_not_loaded:
+    the ExactClass lookup never matches a UBlueprintGeneratedClass), and with
+    include_inherited lists the PARENT Blueprint's variable. bp_get_variable_details
+    on the child (own variables only) refuses with a hint naming the parent."""
+    parent = f"{NS}/BP_ReflParent"
+    child = f"{NS}/BP_ReflChild"
+    ensure_absent(mcp, child)
+    ensure_absent(mcp, parent)
+    try:
+        mcp.expect("bp_create_blueprint", {"name": parent, "parent_class": "Actor"})
+        mcp.expect("bp_create_variable", {
+            "blueprint_name": parent,
+            "variable_name": "MCPReflInheritedVar",
+            "variable_type": "float",
+        })
+        mcp.expect("bp_compile", {"blueprint_name": parent})
+        mcp.expect("bp_create_blueprint", {
+            "name": child,
+            "parent_class": f"{parent}.BP_ReflParent_C",
+        })
+        mcp.expect("bp_compile", {"blueprint_name": child})
+
+        child_class_path = f"{child}.BP_ReflChild_C"
+        for class_name in ("BP_ReflChild_C", child_class_path):
+            result = mcp.expect("reflection_class_properties", {
+                "class_name": class_name,
+                "include_inherited": True,
+            })
+            assert result.get("class_path") == child_class_path, result
+            props = {p["name"]: p for p in result.get("properties", [])}
+            assert "MCPReflInheritedVar" in props, sorted(props)
+            assert props["MCPReflInheritedVar"]["declared_in"] == f"{parent}.BP_ReflParent_C", props
+
+        # Own-only: the child declares nothing, so the parent's variable is absent.
+        own = mcp.expect("reflection_class_properties", {
+            "class_name": child_class_path,
+            "include_inherited": False,
+        })
+        assert "MCPReflInheritedVar" not in [p["name"] for p in own.get("properties", [])], own
+
+        bad = mcp.call("bp_get_variable_details", {
+            "blueprint_path": child,
+            "variable_name": "MCPReflInheritedVar",
+        })
+        assert bad.get("status") == "error", bad
+        assert bad.get("error_code") == "variable_not_found", bad
+        assert parent in str(bad), bad
+    finally:
+        ensure_absent(mcp, child)
+        ensure_absent(mcp, parent)
