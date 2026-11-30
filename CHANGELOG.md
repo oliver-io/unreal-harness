@@ -5,6 +5,16 @@ same change that alters behavior.
 
 ## Unreleased
 
+- **GAP-117 (2026-11-30)** — the PIE lease survives its holder's long tool call.
+  `UnrealConnection.occupancy()` (`bridge/connection.ts`) counts commands this server
+  has on the bridge (`inFlight`, from connection open to settle; `mcp_status`/`ping`
+  excluded) and how many have settled. The lease keep-alive (`pie/reconciler.ts`,
+  `probeLiveness`, now exported) returns `busy` without probing while one is in flight,
+  and `busy` instead of `unreachable` when its probe failed while one held the bridge;
+  `busy` never advances the `editor_down` clock. Silence rules (`expired` /
+  `session_idle` / `session_gone`) are unchanged. Test: `test/pie_lease_long_call.test.ts`.
+  Takes effect on server restart; no plugin change.
+
 - **GAP-103 (2026-11-29)** — no server change. `test/navigation.test.ts`: the dry-run
   preview's source contract now pins "no UObject constructed, scratch value only" and
   `SetObjectProperty` → `SetPropertyValueFromJson` delegation (the plugin fix for the

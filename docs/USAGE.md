@@ -232,7 +232,7 @@ A command runs on the editor's **game thread**, and nothing can interrupt code r
   Both carry `waited_ms` and `wait_budget_ms`.
 - **While a timed-out command is still running,** every other tool is refused **at once** with `engine_busy`, `result.command_executed: false` and `result.game_thread_command: { command, running_for_ms, abandoned: true, python }` — it is not queued behind the running one. The editor itself is frozen for that time (the game thread is busy), so this is "wait", not "restart".
 - **`mcp_status`** is still answered, and reports `game_thread_command` (`null`, or the same object for whatever the game thread is running for the bridge right now) and `python_in_flight`. Poll it until `game_thread_command` is `null`, then carry on. The editor log records `'<command>' returned after N s … result was discarded` when it ends.
-- The PIE lease is not affected: its keep-alive reads the same status and treats "alive but busy" as neither "editor down" nor "PIE ended".
+- The PIE lease is not affected: its keep-alive reads the same status and treats "alive but busy" as neither "editor down" nor "PIE ended". The same holds **before** the budget runs out: while the bridge is still serving one of the server's commands (a long `editor_python_run`), nothing else is answered, and the keep-alive does not probe at all — it counts as "busy" (GAP-117).
 
 Needs plugin protocol 4. Against an older plugin the key is ignored: the caller still gets the server's own `engine_busy` when its receive timer fires, but the bridge stays stuck until the command ends, and `mcp_status` with it.
 
@@ -1139,7 +1139,14 @@ session (one agent = one session). Behaviour an agent must handle:
   so a crashed PIE / crashed editor frees the lease *early* (`pie_ended` /
   `pie_failed_start` / `editor_down`) without waiting for the holder to go silent.
   A holder evicted this way gets `pie_lease_lost` from a later `pie_stop` (its
-  session is known to be gone).
+  session is known to be gone). A busy editor is not a down one: while the bridge
+  is serving a command this server sent (from any session — e.g. a 5-minute
+  `editor_python_run`) the keep-alive does not probe and the `editor_down` clock
+  does not run, and a probe that went unanswered because such a command held the
+  bridge is not counted either. The clock starts only once nothing of ours is on
+  the bridge and the editor still does not answer (`UNREAL_MCP_PIE_EDITOR_DOWN_GRACE_MS`,
+  30 s); an editor that dies mid-call drops that call's connection, so it is still
+  detected. (Before 2026-11-30 a holder's own long call cost it the lease — GAP-117.)
 - A holder that **gracefully disconnects** (MCP session terminate) frees the lease
   immediately. Reconnect is a new session → back of the line.
 - **A killed agent's lease is reclaimed automatically** by the same silence rule

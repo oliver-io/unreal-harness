@@ -91,6 +91,31 @@ const READINESS_POLL_MAX_MS = 3_000;
  */
 const GATE_BYPASS = new Set(["mcp_status", "ping", "editor_modal_dismiss"]);
 
+/** Status probes: not counted as occupying the bridge ({@link UnrealConnection.occupancy}). */
+const PROBE_COMMANDS = new Set(["mcp_status", "ping"]);
+
+/**
+ * The editor bridge serves ONE connection at a time on one thread, and that thread
+ * waits for the game thread to finish the command it is serving (up to the
+ * command's wait budget — `editor_python_run` with `timeout_ms: 480000` holds it
+ * for up to 8 min). While it does, no other connection is answered: an `mcp_status`
+ * probe sits in the listen backlog until its receive timer fires, or is refused
+ * once the backlog is full. To a prober that is indistinguishable from a dead
+ * editor — unless it knows the bridge is busy serving a command of ours.
+ *
+ *   inFlight — commands this server has on the wire right now (payload sent, no
+ *              reply / error / timeout yet).
+ *   settled  — a running count of such commands that have finished. A prober takes
+ *              it before probing and compares after: a change means the bridge was
+ *              occupied for part of the probe even if nothing is in flight now.
+ * Only commands whose connection OPENED are counted, so traffic to an editor that
+ * is really gone (connections refused) never counts as occupancy.
+ */
+export interface BridgeOccupancy {
+  inFlight: number;
+  settled: number;
+}
+
 // Commands that need the long receive timeout (canonical wire names). A miss
 // only costs the default 30s timeout instead of 300s.
 const LARGE_OPERATION_COMMANDS = new Set([
@@ -194,6 +219,20 @@ export class UnrealConnection {
   /** See {@link pluginProtocolSeen}. */
   get pluginProtocol(): number | null {
     return this.pluginProtocolSeen;
+  }
+
+  /** Commands (not status probes) whose payload is on the wire and whose reply has not arrived. */
+  private commandsInFlight = 0;
+  /** How many such commands have finished (reply, error or timeout) since this connection was made. */
+  private commandsSettled = 0;
+
+  /**
+   * Is the bridge's single thread occupied by a command THIS server sent? See
+   * {@link BridgeOccupancy}. Status probes (`mcp_status`, `ping`) are not counted:
+   * they are what a caller of this method is about to send.
+   */
+  occupancy(): BridgeOccupancy {
+    return { inFlight: this.commandsInFlight, settled: this.commandsSettled };
   }
 
   constructor(
@@ -453,12 +492,16 @@ export class UnrealConnection {
       command !== "mcp_status" && (this.pluginProtocolSeen ?? 0) >= LINE_FRAMING_PROTOCOL ? "line" : "legacy",
     );
 
+    // The socket callbacks below are object-literal methods: `this` there is not the connection.
+    const self = this;
     return new Promise<Envelope>((resolve, reject) => {
       let settled = false;
       let written = 0;
       // GAP-003: once the payload is written, any later failure must NOT trigger a
       // retry (the command may be executing). Tracked so fail() can pick the error type.
       let payloadSent = false;
+      // Counted in occupancy() from the moment the bridge has the command until it settles.
+      let occupying = false;
       let socket: Awaited<ReturnType<typeof Bun.connect>> | undefined;
 
       // A recv timeout always means the payload was already sent → non-retryable.
@@ -471,6 +514,11 @@ export class UnrealConnection {
       const cleanup = () => {
         clearTimeout(overall);
         clearTimeout(connectTimer);
+        if (occupying) {
+          occupying = false;
+          self.commandsInFlight -= 1;
+          self.commandsSettled += 1;
+        }
         try {
           socket?.end();
         } catch {
@@ -525,6 +573,10 @@ export class UnrealConnection {
           open(s) {
             clearTimeout(connectTimer);
             payloadSent = true;
+            if (!settled && !PROBE_COMMANDS.has(command)) {
+              occupying = true;
+              self.commandsInFlight += 1;
+            }
             flush(s);
           },
           drain(s) {

@@ -2438,3 +2438,42 @@ done by hand against a different project's editor.
   when `GIsEditor` is true (engine `ModuleDescriptor.cpp`).
 - **Workaround on an older binary:** pass `-DisablePlugins=UnrealMCP` to the cook (as the `build` skill
   already says).
+
+## GAP-117 — a long tool call cost its own session the PIE lease (`editor_down`) — FIXED 2026-11-30 (server restart)
+- **Symptom (consumer verification pass):** `pie_start` → `editor_python_run timeout_ms:480000` that ran
+  ~270 s and returned success → `pie_stop` refused with `pie_lease_lost` "Your PIE lease was released
+  because the editor became unreachable … NOT forwarding pie_stop", with no other client acting and PIE
+  still up. An identical second `pie_stop` stopped PIE.
+- **Root cause (pre-fix line numbers):** the bridge serves one connection at a time on one thread
+  (`MCPServerRunnable.cpp:133-135` accepts, then serves the command synchronously), and that thread waits
+  for the game thread for up to the command's wait budget (`MCPBridge.cpp:1515`) — 477.5 s here. Every other
+  connection sits in the listen backlog meanwhile. The lease keep-alive (`pie/reconciler.ts`, every
+  `pieLivenessPollMs` = 5 s while the lease is held) sent `mcp_status` (`reconciler.ts:27`), got no reply
+  before its 30 s receive timer (`connection.ts:77`) or was refused once the backlog filled, and mapped the
+  error to `unreachable` (`reconciler.ts:28`). `game_thread_command.abandoned` — the existing "busy" signal —
+  is only set once the budget has run out, so it never applied. `noteLiveness` started the down clock
+  (`lease.ts:550`) and after `pieEditorDownGraceMs` (30 s) evicted the holder as `editor_down`
+  (`lease.ts:552`). The session-silence rules were not involved: the in-flight call kept the session active
+  (GAP-090). Then `pie_stop` → `release`: `editor_down` is not a silence lapse (`lease.ts:461`), so
+  `evicted` → `pie_lease_lost` (`domains/pie.ts:489`), and the record was consumed (`lease.ts:457`). The
+  retry was a non-holder on a free lease (`lease.ts:479`), which forwards the stop (`domains/pie.ts:547`).
+  Side effect of the same probe: its receive timeout reset the connection's boot-gate cache
+  (`connection.ts:295`) for every session.
+- **Fix:** `UnrealConnection.occupancy()` counts commands this server has on the bridge (`inFlight` from
+  connection open to settle, status probes excluded; `settled` running count). `probeLiveness`
+  (`pie/reconciler.ts`) returns `busy` without sending anything while `inFlight > 0`, and `busy` instead of
+  `unreachable` when its probe failed and a command held the bridge during it (`inFlight > 0` after, or
+  `settled` changed). `busy` resets and never advances the `editor_down` clock. Applies to a long call from
+  any session — the bridge is equally occupied.
+- **Safety kept:** only commands whose connection OPENED count, so traffic to a dead editor (refused) never
+  masks it; an editor that dies mid-call drops the call's socket, the call settles, and the next probes
+  run the normal 30 s grace. Silence eviction (`expired` / `session_idle` / `session_gone`) does not look
+  at bridge occupancy. A hung editor still ends each call at its own receive timeout.
+- **Tests:** `src/server/test/pie_lease_long_call.test.ts` — 270 s call then first `pie_stop` forwarded; a
+  probe racing the call is busy; the pre-fix chain reproduced with an occupancy-blind probe (`editor_down`
+  → `pie_lease_lost` → retry forwarded); editor gone → `editor_down`; editor dies mid-call → `editor_down`
+  after the grace; killed holder → `session_gone` while another session's call holds the bridge; silent
+  holder → `expired`; `occupancy()` on a real connection against a mock bridge.
+- **Verify live:** `pie_start`; `editor_python_run {timeout_ms: 300000, source: "import time; time.sleep(120)"}`;
+  then `pie_get_state` → `pie_lease.you_hold: true`; `pie_stop` succeeds the first time. The server log
+  has no `PIE lease released … editor_down` line in between.

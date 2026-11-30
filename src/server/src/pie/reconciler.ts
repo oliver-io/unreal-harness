@@ -14,18 +14,43 @@
  * The probe is gate-aware: `mcp_status` (which bypasses the boot gate) first, so a
  * down/booting editor is reported as `unreachable` immediately instead of blocking
  * the tick on the readiness gate.
+ *
+ * It is also occupancy-aware: the bridge answers one connection at a time, and
+ * while it is serving a long command of ours (a long `editor_python_run`) nothing
+ * else is answered. That is a busy editor, not a missing one — see
+ * {@link BridgeOccupancy} and BUGS GAP-117.
  */
 
-import { getConnection } from "../bridge/connection.ts";
-import { isRecord } from "../bridge/envelope.ts";
+import { getConnection, type BridgeOccupancy } from "../bridge/connection.ts";
+import { isRecord, type Envelope } from "../bridge/envelope.ts";
 import { config } from "../config.ts";
 import { log } from "../log.ts";
 import { isLeaseHeld, noteLiveness, type LivenessState } from "./lease.ts";
 
-async function probe(): Promise<LivenessState> {
+/** What the probe needs from the bridge connection (an `UnrealConnection`; a fake in tests). */
+export interface ProbeTarget {
+  sendCommand(command: string, params?: Record<string, unknown>): Promise<Envelope>;
+  occupancy(): BridgeOccupancy;
+}
+
+/** Read the editor's PIE state for the lease. Exported for tests. */
+export async function probeLiveness(conn: ProbeTarget): Promise<LivenessState> {
+  // The bridge is serving one of our commands right now: a probe could only queue
+  // behind it and time out. The editor is up (that command's connection opened);
+  // if it dies, the command's socket drops, it settles, and the next tick probes.
+  const before = conn.occupancy();
+  if (before.inFlight > 0) return "busy";
+  // A probe that fails while a command of ours was on the bridge for part of it
+  // (it started after the check above, or finished during the probe) was queued
+  // behind that command — busy, not down.
+  const failed = (): LivenessState => {
+    const after = conn.occupancy();
+    return after.inFlight > 0 || after.settled !== before.settled ? "busy" : "unreachable";
+  };
+
   // mcp_status bypasses the boot gate → fast, and never blocks on readiness.
-  const status = await getConnection().sendCommand("mcp_status", {});
-  if (status.status === "error") return "unreachable";
+  const status = await conn.sendCommand("mcp_status", {});
+  if (status.status === "error") return failed();
   const ready = isRecord(status.result) && status.result.ready === true;
   if (!ready) return "unreachable"; // editor down or still booting → not usable
 
@@ -36,8 +61,8 @@ async function probe(): Promise<LivenessState> {
   const running = isRecord(status.result) ? status.result.game_thread_command : undefined;
   if (isRecord(running) && running.abandoned === true) return "busy";
 
-  const env = await getConnection().sendCommand("pie_get_state", {});
-  if (env.status === "error") return "unreachable";
+  const env = await conn.sendCommand("pie_get_state", {});
+  if (env.status === "error") return failed();
   return isRecord(env.result) && env.result.is_running === true ? "running" : "stopped";
 }
 
@@ -50,7 +75,7 @@ export function startPieReconciler(): () => void {
     if (stopped) return;
     try {
       if (isLeaseHeld()) {
-        const verdict = noteLiveness(await probe());
+        const verdict = noteLiveness(await probeLiveness(getConnection()));
         if (verdict.released) {
           log.info(`PIE reconciler reclaimed the lease (${verdict.reason})`);
         }
