@@ -2423,3 +2423,18 @@ done by hand against a different project's editor.
   (`harness-fixes-10.md`) — `mcp_widget_rect` on the open inventory's ScrollBox is non-zero and
   a `pie_send_mouse` click/wheel at `viewport_center` lands on it; the old route is printed
   beside it to settle whether the zero was the Python marshal or the widgets themselves.
+
+## GAP-116 — a commandlet (e.g. `-run=cook`) started the bridge listener and could take the live editor's port — FIXED 2026-11-30 (plugin rebuild)
+- **Symptom (found by reading, not observed):** `UMCPBridge` is a `UEditorSubsystem`, and editor
+  subsystems are also created in commandlets. `Initialize` called `StartServer()` unconditionally, and
+  the listener is created with `SetReuseAddr(true)` (`MCPBridge.cpp` `StartServer`). On Windows,
+  `SO_REUSEADDR` lets a second process bind 55557 while the live editor still holds it. A cook
+  (`UnrealEditor-Cmd <uproject> -run=cook ...`) running beside an editor could therefore take MCP
+  connections meant for the editor.
+- **Fix:** `StartServer` returns early when `IsRunningCommandlet()`, and logs
+  `MCPBridge: running as a commandlet - server not started`. Headless `UnrealEditor-Cmd` without
+  `-run=` is not a commandlet and still serves (`launch-editor -Headless`, `tests/README.md` `headless` mode).
+  Game and dedicated-server runs never load the plugin: it is an `Editor` module, and those load only
+  when `GIsEditor` is true (engine `ModuleDescriptor.cpp`).
+- **Workaround on an older binary:** pass `-DisablePlugins=UnrealMCP` to the cook (as the `build` skill
+  already says).

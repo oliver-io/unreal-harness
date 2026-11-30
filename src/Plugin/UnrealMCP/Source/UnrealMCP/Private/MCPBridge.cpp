@@ -439,6 +439,16 @@ void UMCPBridge::StartServer()
         return;
     }
 
+    // A commandlet (-run=cook, -run=ResavePackages, ...) also creates editor
+    // subsystems. With SetReuseAddr below, its listener could bind the port the
+    // live editor already holds and take its connections, so commandlets never
+    // serve. (Headless UnrealEditor-Cmd without -run= is not a commandlet.)
+    if (IsRunningCommandlet())
+    {
+        UE_LOG(LogUnrealMCP, Display, TEXT("MCPBridge: running as a commandlet - server not started"));
+        return;
+    }
+
     // Create socket subsystem
     ISocketSubsystem* SocketSubsystem = ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM);
     if (!SocketSubsystem)
