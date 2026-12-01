@@ -269,10 +269,14 @@ TSharedPtr<FJsonObject> FMCPEditorCommands::HandleSpawnActor(const TSharedPtr<FJ
 
     if (NewActor)
     {
-        // Set scale (since SpawnActor only takes location and rotation)
-        FTransform Transform = NewActor->GetTransform();
-        Transform.SetScale3D(Scale);
-        NewActor->SetActorTransform(Transform);
+        // Set scale (since SpawnActor only takes location and rotation) — only an
+        // explicit one (GAP-118): an omitted scale keeps the class's root scale.
+        if (Params->HasField(TEXT("scale")))
+        {
+            FTransform Transform = NewActor->GetTransform();
+            Transform.SetScale3D(Scale);
+            NewActor->SetActorTransform(Transform);
+        }
 
         // Return the created actor's details
         return FMCPCommonUtils::ActorToJsonObject(NewActor, true);

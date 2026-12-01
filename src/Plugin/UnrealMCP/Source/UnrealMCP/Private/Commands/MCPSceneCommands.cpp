@@ -450,9 +450,32 @@ TSharedPtr<FJsonObject> FMCPSceneCommands::HandleActorSpawn(const TSharedPtr<FJs
             TEXT("Pick a concrete subclass. Abstract classes are spawn-rejected by UE."));
     }
 
+    // GAP-118: rotation and scale are OPTIONAL overrides. SpawnActor composes the
+    // class's own root-component relative transform with the spawn transform
+    // (AActor::PostSpawnInitialize: RootRelative * SpawnTransform), so a spawn at
+    // identity rotation/scale already yields the class's built-in rotation and
+    // scale. Only a value the caller passed is re-applied after the spawn; an
+    // omitted one must not be written, or it clobbers a constructor-set root scale
+    // (e.g. a half-height root mesh) with (1,1,1).
+    const bool bHasRotation = Params->HasField(TEXT("rotation"));
+    const bool bHasScale = Params->HasField(TEXT("scale"));
     const FVector Location = JsonVector(Params, TEXT("location"));
     const FRotator Rotation = JsonRotator(Params, TEXT("rotation"));
     const FVector Scale = JsonVector(Params, TEXT("scale"), FVector(1.0, 1.0, 1.0));
+
+    // The class default the spawn will keep when rotation/scale are omitted — read
+    // from the CDO's native root component. Unset for a class whose root is
+    // created by a Blueprint construction script (the CDO has no root then).
+    TOptional<FRotator> ClassRootRotation;
+    TOptional<FVector> ClassRootScale;
+    if (const AActor* SpawnCDO = SpawnClass->GetDefaultObject<AActor>())
+    {
+        if (const USceneComponent* CDORoot = SpawnCDO->GetRootComponent())
+        {
+            ClassRootRotation = CDORoot->GetRelativeRotation();
+            ClassRootScale = CDORoot->GetRelativeScale3D();
+        }
+    }
 
     FString DesiredName;
     Params->TryGetStringField(TEXT("name"), DesiredName);
@@ -494,8 +517,15 @@ TSharedPtr<FJsonObject> FMCPSceneCommands::HandleActorSpawn(const TSharedPtr<FJs
         TSharedPtr<FJsonObject> AddEntry = MakeShared<FJsonObject>();
         AddEntry->SetStringField(TEXT("class"), SpawnClass->GetPathName());
         WriteVector(AddEntry, TEXT("location"), Location);
-        WriteRotator(AddEntry, TEXT("rotation"), Rotation);
-        WriteVector(AddEntry, TEXT("scale"), Scale);
+        // An omitted rotation/scale reports the class default the spawn keeps
+        // (`*_source: "class_default"`); the value is present when the CDO has a
+        // native root, absent when a construction script creates the root.
+        if (bHasRotation)                       WriteRotator(AddEntry, TEXT("rotation"), Rotation);
+        else if (ClassRootRotation.IsSet())     WriteRotator(AddEntry, TEXT("rotation"), ClassRootRotation.GetValue());
+        if (!bHasRotation)                      AddEntry->SetStringField(TEXT("rotation_source"), TEXT("class_default"));
+        if (bHasScale)                          WriteVector(AddEntry, TEXT("scale"), Scale);
+        else if (ClassRootScale.IsSet())        WriteVector(AddEntry, TEXT("scale"), ClassRootScale.GetValue());
+        if (!bHasScale)                         AddEntry->SetStringField(TEXT("scale_source"), TEXT("class_default"));
         if (!DesiredName.IsEmpty())  AddEntry->SetStringField(TEXT("requested_name"), DesiredName);
         if (!FolderPath.IsEmpty())   AddEntry->SetStringField(TEXT("folder_path"), FolderPath);
         if (TagsIn.Num() > 0)
@@ -530,13 +560,23 @@ TSharedPtr<FJsonObject> FMCPSceneCommands::HandleActorSpawn(const TSharedPtr<FJs
             TEXT("UE rejected the spawn — usually a class flag (Abstract, NotPlaceable) or PIE-state mismatch. Check the editor log for the precise reason."));
     }
 
-    Spawned->SetActorScale3D(Scale);
+    // GAP-118: only an explicit scale is written; an omitted one keeps the class's
+    // own root scale (already composed in by SpawnActor).
+    if (bHasScale)
+    {
+        Spawned->SetActorScale3D(Scale);
+    }
 
     // GAP-005: SpawnActor's separate-rotation argument can come back re-derived — a
     // non-trivial pitch+yaw combo emerged with the pitch MAGNITUDE itself changed
     // (e.g. -50 -> -84), not a 360-equivalent. Re-apply the rotation through the same
     // quaternion path actor_set_transform uses, which round-trips the Euler faithfully.
-    Spawned->SetActorRotation(FQuat(Rotation));
+    // GAP-118: only when the caller passed one — an omitted rotation keeps the class's
+    // own root rotation (identity spawn rotation, nothing to re-derive).
+    if (bHasRotation)
+    {
+        Spawned->SetActorRotation(FQuat(Rotation));
+    }
 
     if (!DesiredName.IsEmpty())
     {
