@@ -5,6 +5,12 @@ same change that alters behavior.
 
 ## Unreleased
 
+- **GAP-118 (2026-11-30)** — `actor_spawn`'s `rotation` / `scale` descriptions now state the
+  optional-transform contract (omitted = the class's own root rotation/scale; the payload
+  carries no default). No wire change — the server already omitted unset optionals; the
+  defect was the plugin writing (1,1,1) / zero (plugin CHANGELOG). Test:
+  `test/spawn_transform.test.ts`. Takes effect on server restart (descriptions only).
+
 - **GAP-117 (2026-11-30)** — the PIE lease survives its holder's long tool call.
   `UnrealConnection.occupancy()` (`bridge/connection.ts`) counts commands this server
   has on the bridge (`inFlight`, from connection open to settle; `mcp_status`/`ping`

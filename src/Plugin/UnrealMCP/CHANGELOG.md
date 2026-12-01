@@ -5,6 +5,17 @@ change that alters behavior.
 
 ## Unreleased
 
+- **`actor_spawn` keeps the class's own root scale / rotation when omitted (GAP-118,
+  2026-11-30).** `MCPSceneCommands.cpp` HandleActorSpawn wrote `SetActorScale3D((1,1,1))`
+  and `SetActorRotation(zero)` after every spawn, clobbering a constructor-set root
+  scale/rotation that SpawnActor had already composed in. Now only a passed `scale` /
+  `rotation` is re-applied; `dry_run` reports an omitted part as the CDO root's value with
+  `scale_source` / `rotation_source: "class_default"`. Legacy `spawn_actor`
+  (`MCPEditorCommands.cpp`) writes scale only when passed. Function bodies only (no header,
+  no reflection) — Live Coding-eligible; otherwise takes effect at the consuming project's
+  next full build. No protocol bump (omission was already the wire form). Uncompiled as of
+  this entry.
+
 - **Protocol 8 — `mcp_widget_rect()` / `UMCPPythonLibrary::GetWidgetGeometry` (GAP-115,
   2026-11-30).** Scripts read UMG widget rects as `get_cached_geometry()` +
   `unreal.SlateLibrary.*` and got zero rects for on-screen widgets. New reflected

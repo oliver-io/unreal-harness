@@ -486,6 +486,14 @@ Iterates already-loaded sublevels only — reports `skipped_sublevels[]` so the 
 
 **Spawning:** `actor_spawn(class, transform, name?, tags?, folder_path?, scale?, world?)`. Validates UClass loadability up front. **Pawns do NOT auto-possess** — wire the Controller separately.
 
+**Optional-transform contract (GAP-118).** Every transform part is an optional override; an omitted one is never filled with a default on the way to the editor (the server leaves it out of the wire payload):
+- `location` omitted → the world origin (plus the class's own root offset, which SpawnActor always composes in).
+- `rotation` omitted → the class's own root rotation (zero for most classes). Passed → applied as the actor rotation.
+- `scale` omitted → **the class's own root scale** — a class whose constructor sets its root to `(1,1,0.5)` spawns at `(1,1,0.5)`. Passed → replaces it as the actor scale (pass `(1,1,1)` explicitly to flatten a class default).
+- `dry_run` reports an omitted part as the class default with `rotation_source` / `scale_source: "class_default"`; the value is included when the class has a native root component, absent when a Blueprint construction script creates the root.
+- The same holds for `spawn_blueprint_actor` (never writes a scale) and the legacy `spawn_actor`; `actor_set_transform` and `bp_set_component_transform` change only the parts you pass.
+- Plugin binaries built before this fix write `(1,1,1)` / zero rotation for an omitted part — against one, pass the class's scale explicitly.
+
 `world` says which world the actor goes into, and the result always reports `world`, `world_type` and `pie_running`:
 
 - `world: "editor"` (**default**) — the level open in the editor, **even while PIE is running**. The running game is a separate copy of the level and never sees that actor. When PIE is running and you did not pass `world`, the result carries a `note` saying exactly that — a spawn during PIE no longer lands in the editor level unannounced.

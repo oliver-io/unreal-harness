@@ -44,8 +44,13 @@ const actorSpawn = defineTool({
           "world (authoritative/server world when PIE is networked).",
       ),
     location: Vec3.optional().describe('{"x","y","z"} — default origin.'),
-    rotation: Rotator.optional().describe('{"pitch","yaw","roll"} — default zero.'),
-    scale: Vec3.optional().describe('{"x","y","z"} — default (1,1,1).'),
+    rotation: Rotator.optional().describe(
+      '{"pitch","yaw","roll"} — omitted: the class\'s own root rotation (zero for most classes).',
+    ),
+    scale: Vec3.optional().describe(
+      '{"x","y","z"} — omitted: the class\'s own root scale (e.g. a constructor-set (1,1,0.5) ' +
+        "is kept); passed: replaces it as the actor scale.",
+    ),
     name: z.string().optional().describe("Optional FName + label."),
     tags: z.array(z.string()).optional().describe("Optional tag strings."),
     folder_path: z.string().optional().describe("Optional editor folder."),
@@ -55,6 +60,8 @@ const actorSpawn = defineTool({
   // Still one bridge command; the custom handler only adds the plugin-level check.
   command: "actor_spawn",
   // Wire param key is `class`, and unset optionals are omitted (matches Python).
+  // Omission is the protocol (GAP-118): a payload without `rotation`/`scale` tells
+  // the plugin to keep the class's own root rotation/scale — never fill a default.
   // `world` is forwarded only when the caller passed it, so the plugin can tell
   // "defaulted to the editor world" from "asked for the editor world".
   handler: async (a, ctx) => {

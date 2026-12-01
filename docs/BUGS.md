@@ -2477,3 +2477,32 @@ done by hand against a different project's editor.
 - **Verify live:** `pie_start`; `editor_python_run {timeout_ms: 300000, source: "import time; time.sleep(120)"}`;
   then `pie_get_state` → `pie_lease.you_hold: true`; `pie_stop` succeeds the first time. The server log
   has no `PIE lease released … editor_down` line in between.
+
+## GAP-118 — `actor_spawn` without `scale` overrode the class's own root scale — FIXED 2026-11-30 (plugin rebuild)
+- **Symptom (consumer verification pass):** `actor_spawn {class_path: <native class whose constructor sets
+  its root mesh to (1,1,0.5)>}` with no `scale` → the spawned actor's root scale was (1,1,1) (a 100 cm tall
+  mesh instead of 50 cm). The driver corrected three spawns by hand with `actor_set_transform`.
+- **Root cause (plugin, pre-fix lines):** `MCPSceneCommands.cpp:455` parsed an omitted `scale` as
+  `(1,1,1)`, and after `World->SpawnActor` (`:524`) the handler called `Spawned->SetActorScale3D(Scale)`
+  unconditionally (`:533`). SpawnActor itself composes the CDO root component's relative transform with the
+  spawn transform (`AActor::PostSpawnInitialize`: root relative × spawn transform), so at identity it had
+  already kept the class's (1,1,0.5) — the extra write clobbered it. Same shape for rotation:
+  `SetActorRotation(FQuat(Rotation))` (`:539`, the GAP-005 re-apply) wrote zero over a class's own root
+  rotation when `rotation` was omitted. The server was correct: `domains/actor.ts` omits unset optionals.
+  Legacy `spawn_actor` (`MCPEditorCommands.cpp:274`) had the same unconditional scale write (no observable
+  effect on its fixed native classes, fixed for consistency).
+- **Fix:** `HandleActorSpawn` re-applies scale / rotation only when the payload carried them
+  (`Params->HasField`); `dry_run` reports an omitted part from the CDO's native root with
+  `scale_source` / `rotation_source: "class_default"`. Legacy `spawn_actor` writes scale only when passed.
+- **Siblings checked, no defect:** `spawn_blueprint_actor` (`MCPBlueprintCommands.cpp` HandleSpawnBlueprintActor
+  — SpawnActor with an identity-scale transform, never writes scale), `actor_spawn_physics` (scale is the
+  fresh throwaway component's, rotation zero on a fresh BP), `actor_set_transform` and
+  `bp_set_component_transform` (overlay only passed fields). No batch-spawn tool exists.
+- **Tests:** `src/server/test/spawn_transform.test.ts` (12) — wire payloads carry no rotation/scale when
+  omitted, explicit values verbatim, `actor_set_transform` partials; plugin source pins the guarded writes,
+  the dry-run `*_source` fields, legacy `spawn_actor`, `spawn_blueprint_actor`, `actor_set_transform`.
+- **Verify live (after the consuming project's next full build syncs the plugin):** pick a native class whose
+  constructor sets a non-unit root scale; `actor_spawn {class_path, dry_run: true}` → `scale` equals the CDO
+  root scale and `scale_source: "class_default"`; spawn it without `scale` → `actor_inspect` root relative
+  scale equals the CDO's; spawn with `scale: {x:2,y:2,z:2}` → (2,2,2); spawn with `rotation: {pitch:-50,yaw:30,roll:0}`
+  → rotation round-trips (GAP-005 still holds). Delete the test actors; do not save the level.
