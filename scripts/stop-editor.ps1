@@ -1,9 +1,13 @@
 # Stop the Unreal Editor and its helper processes. Generic -- no project hardcoded.
 #
-# Kills image names unique to Unreal Engine unconditionally. Image names that
-# other apps also use (EpicWebHelper, crashpad_handler) are killed ONLY when the
-# executable lives under UNREAL_ENGINE_ROOT, so this never whacks Chrome /
-# Discord / the Epic Games Launcher.
+# Scope: MACHINE-WIDE, not per project. Every process whose image name is unique to
+# Unreal Engine is killed, whichever project or engine install it belongs to (the
+# editor, UnrealEditor-Cmd, CrashReportClient / CrashReportClientEditor,
+# ShaderCompileWorker, UnrealLightmass, InterchangeWorker) -- under any
+# "-<Platform>-<Configuration>" suffix too, e.g. CrashReportClientEditor-Win64-Development
+# (GAP-121; matching rules in _ue-processes.ps1). Image names that other apps also use
+# (EpicWebHelper, crashpad_handler) are killed ONLY when the executable lives under
+# UNREAL_ENGINE_ROOT, so this never whacks Chrome / Discord / the Epic Games Launcher.
 #
 # The MCP server (scripts/run-server) is INTENTIONALLY left running -- it's a
 # long-lived listener on 127.0.0.1:8765 that survives editor restarts by design.
@@ -18,36 +22,29 @@
 
 $ErrorActionPreference = "Stop"
 
-$uniqueImages = @(
-    "UnrealEditor", "UnrealEditor-Cmd",
-    "CrashReportClient", "CrashReportClientEditor",
-    "ShaderCompileWorker", "UnrealLightmass", "InterchangeWorker"
-)
-$sharedImages = @("EpicWebHelper", "crashpad_handler")
+. (Join-Path $PSScriptRoot "_ue-processes.ps1")
 
 $engine = $env:UNREAL_ENGINE_ROOT
 $killed = 0
 
 Write-Host "=== Stopping Unreal Engine processes ==="
 
-foreach ($name in $uniqueImages) {
-    Get-Process -Name $name -ErrorAction SilentlyContinue | ForEach-Object {
-        Write-Host "  stopping $($_.ProcessName) (pid $($_.Id))"
-        Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
-        $killed++
-    }
+$all = @(Get-Process -ErrorAction SilentlyContinue)
+
+$all | Where-Object { Test-UnrealUniqueImageName $_.ProcessName } | ForEach-Object {
+    Write-Host "  stopping $($_.ProcessName) (pid $($_.Id))"
+    Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
+    $killed++
 }
 
 if ($engine) {
-    foreach ($name in $sharedImages) {
-        Get-Process -Name $name -ErrorAction SilentlyContinue | Where-Object {
-            try { $_.Path -and $_.Path.StartsWith($engine, [System.StringComparison]::OrdinalIgnoreCase) }
-            catch { $false }
-        } | ForEach-Object {
-            Write-Host "  stopping $($_.ProcessName) (pid $($_.Id), UE-owned)"
-            Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
-            $killed++
-        }
+    $all | Where-Object { Test-UnrealSharedImageName $_.ProcessName } | Where-Object {
+        try { Test-PathUnderEngineRoot -Path $_.Path -EngineRoot $engine }
+        catch { $false }
+    } | ForEach-Object {
+        Write-Host "  stopping $($_.ProcessName) (pid $($_.Id), UE-owned)"
+        Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
+        $killed++
     }
 }
 
