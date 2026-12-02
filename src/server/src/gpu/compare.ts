@@ -39,6 +39,32 @@ export interface CompareRow {
   baseline_n: number;
   candidate_n: number;
   verdict: string;
+  /**
+   * Pass rows only, when non-zero: runs that HAD a pass breakdown but in which this pass never
+   * reported (no CSV column, or all zero) — counted as 0 ms over that run's GPU frames (GAP-130).
+   */
+  absent_runs?: { baseline: number; candidate: number };
+}
+
+/**
+ * One side's per-run series of pass `p`. A run WITH a pass breakdown in which `p` did not report
+ * (the CSV never got a `GPU/p` column, or it was 0 on every frame — gpuPassSeries drops both) ran
+ * the pass for 0 ms: it contributes a zero series as long as its other pass series (its GPU frame
+ * count), so the side's mean is over all its runs and a pass that disappears in the candidate reads
+ * as a decrease to 0, not as missing data. A run with NO pass breakdown (not requested, CSV busy
+ * or failed) has no information about `p` and contributes nothing (GAP-130).
+ */
+export function passRuns(side: readonly StoredSample[], p: string): { runs: number[][]; absent: number } {
+  let absent = 0;
+  const runs = side.map((s) => {
+    const own = s.passes[p];
+    if (own && own.length) return own;
+    const frames = Object.values(s.passes).find((v) => v.length > 0)?.length ?? 0;
+    if (frames === 0) return [];
+    absent++;
+    return new Array<number>(frames).fill(0);
+  });
+  return { runs, absent };
 }
 
 function row(metric: string, c: MetricComparison): CompareRow {
@@ -92,7 +118,10 @@ export function comparabilityWarnings(baseline: StoredSample[], candidate: Store
   return w;
 }
 
-/** The comparison: every frame metric, then every GPU pass present on either side (largest |delta| first). */
+/**
+ * The comparison: every frame metric, then every GPU pass present in any run (largest |delta|
+ * first; a pass absent from a run that has a breakdown counts as 0 ms there — passRuns).
+ */
 export function compareSamples(baseline: StoredSample[], candidate: StoredSample[]): Record<string, unknown> {
   // Keyed by metric name — the same shape as editor_gpu_sample's `metrics` (GAP-127). Passes stay
   // an ordered list in both tools: their order (largest mean / largest |delta| first) is the point.
@@ -109,15 +138,13 @@ export function compareSamples(baseline: StoredSample[], candidate: StoredSample
   const passNames = new Set<string>();
   for (const s of [...baseline, ...candidate]) for (const p of Object.keys(s.passes)) passNames.add(p);
   const passes = [...passNames]
-    .map((p) =>
-      row(
-        p,
-        compareRuns(
-          baseline.map((s) => s.passes[p] ?? []),
-          candidate.map((s) => s.passes[p] ?? []),
-        ),
-      ),
-    )
+    .map((p) => {
+      const b = passRuns(baseline, p);
+      const c = passRuns(candidate, p);
+      const r: CompareRow = row(p, compareRuns(b.runs, c.runs));
+      if (b.absent || c.absent) r.absent_runs = { baseline: b.absent, candidate: c.absent };
+      return r;
+    })
     .sort((a, b) => Math.abs(b.delta ?? 0) - Math.abs(a.delta ?? 0));
   const side = (xs: StoredSample[]) => ({
     sample_ids: xs.map((s) => s.sample_id),

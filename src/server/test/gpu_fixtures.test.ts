@@ -140,6 +140,19 @@ describe("the A/B over the recorded runs", () => {
     expect(withFixed.metrics.gpu_ms.delta).toBeCloseTo(mean(c) - mean(b), 2);
   });
 
+  test("GAP-130: VirtualTexture never reported in candidate_r1 — counted as 0 ms there, all 3 runs used", () => {
+    expect(fixed.candidate_r1!.VirtualTexture).toBeUndefined();
+    const r = compareSamples(side("baseline", fixed), side("candidate", fixed)) as any;
+    const vt = r.passes.find((p: any) => p.metric === "VirtualTexture");
+    expect(vt.candidate_runs).toBe(3);
+    expect(vt.absent_runs).toEqual({ baseline: 0, candidate: 1 });
+    const runMeans = ["candidate_r0", "candidate_r2"].map((k) => mean(fixed[k]!.VirtualTexture!));
+    expect(vt.candidate_mean).toBeCloseTo((runMeans[0]! + 0 + runMeans[1]!) / 3, 3);
+    // every other pass row is reported by every run of the recorded set
+    for (const p of r.passes) if (p.metric !== "VirtualTexture") expect(p.absent_runs).toBeUndefined();
+    for (const p of r.passes) expect([p.baseline_runs, p.candidate_runs]).toEqual([3, 3]);
+  });
+
   test("metrics is an object keyed by name in compare, as in a sample", () => {
     const r = compareSamples(side("baseline", fixed), side("candidate", fixed)) as any;
     expect(Array.isArray(r.metrics)).toBe(false);

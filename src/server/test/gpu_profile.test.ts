@@ -385,7 +385,34 @@ function stored(id: string, gpuMu: number, seed: number, passes: Record<string, 
 }
 
 describe("comparison", () => {
-  test("gpu_ms increase found; passes sorted by |delta|; pass on one side only", () => {
+  test("GAP-130: a pass absent from SOME runs of a side is 0 ms there, not dropped from the side mean", () => {
+    const a1 = stored("a1", 9, 1, { BasePass: normals(2, 300, 3, 0.2), Fog: normals(8, 300, 0.6, 0.05) });
+    const a2 = stored("a2", 9, 2, { BasePass: normals(3, 300, 3, 0.2) }); // Fog never reported
+    const b1 = stored("b1", 9, 4, { BasePass: normals(5, 300, 3, 0.2), Fog: normals(9, 300, 0.6, 0.05) });
+    const b2 = stored("b2", 9, 5, { BasePass: normals(6, 300, 3, 0.2), Fog: normals(10, 300, 0.6, 0.05) });
+    const fog = (compareSamples([a1, a2], [b1, b2]) as any).passes.find((p: any) => p.metric === "Fog");
+    expect(fog.baseline_runs).toBe(2);
+    expect(fog.baseline_mean).toBeCloseTo(0.3, 1); // (0.6 + 0) / 2 — before: 0.6 over one run
+    expect(fog.absent_runs).toEqual({ baseline: 1, candidate: 0 });
+  });
+
+  test("GAP-130: a run WITHOUT a pass breakdown still contributes nothing (missing, not zero)", () => {
+    const a = stored("a", 9, 1, {}); // no breakdown at all
+    const b = stored("b", 9, 4, { BasePass: normals(5, 300, 3, 0.2) });
+    const r = compareSamples([a], [b]) as any;
+    const base = r.passes.find((p: any) => p.metric === "BasePass");
+    expect(base.verdict).toBe("missing_in_baseline");
+    expect(base.baseline_runs).toBe(0);
+    expect(base.absent_runs).toBeUndefined();
+  });
+
+  test("GAP-130: a pass present in neither side's runs never appears", () => {
+    const a = stored("a", 9, 1, { BasePass: normals(2, 300, 3, 0.2) });
+    const b = stored("b", 9, 4, { BasePass: normals(5, 300, 3, 0.2) });
+    expect((compareSamples([a], [b]) as any).passes.map((p: any) => p.metric)).toEqual(["BasePass"]);
+  });
+
+  test("gpu_ms increase found; passes sorted by |delta|; pass on one side only counts as 0 ms on the other", () => {
     const a = stored("a", 9, 1, { BasePass: normals(2, 300, 3, 0.2), Shadows: normals(3, 300, 1, 0.1) });
     const b = stored("b", 10, 4, { BasePass: normals(5, 300, 4, 0.2), Shadows: normals(6, 300, 1, 0.1), Decals: normals(7, 300, 0.2, 0.05) });
     const r = compareSamples([a], [b]) as any;
@@ -393,7 +420,16 @@ describe("comparison", () => {
     expect(gpu.verdict).toBe("increase");
     expect(gpu.delta).toBeCloseTo(1, 0);
     expect(r.passes[0].metric).toBe("BasePass");
-    expect(r.passes.find((p: any) => p.metric === "Decals").verdict).toBe("missing_in_baseline");
+    // GAP-130: the baseline HAD a pass breakdown and Decals did not report in it → 0 ms there, so
+    // the candidate's Decals is a measured increase, not missing data.
+    const decals = r.passes.find((p: any) => p.metric === "Decals");
+    expect(decals.verdict).toBe("increase");
+    expect(decals.baseline_mean).toBe(0);
+    expect(decals.baseline_runs).toBe(1);
+    expect(decals.baseline_n).toBe(300);
+    expect(decals.absent_runs).toEqual({ baseline: 1, candidate: 0 });
+    expect(decals.delta).toBeCloseTo(0.2, 1);
+    expect(r.passes.find((p: any) => p.metric === "BasePass").absent_runs).toBeUndefined();
     expect(r.passes.find((p: any) => p.metric === "Shadows").verdict).toBe("inconclusive");
     expect(r.warnings.some((w: string) => /One run on at least one side/.test(w))).toBe(true);
     expect(r.comparable).toBe(true);

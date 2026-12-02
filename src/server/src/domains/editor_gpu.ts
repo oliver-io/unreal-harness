@@ -321,7 +321,9 @@ const editorGpuCompare = defineTool({
     "pass on either side. Each row: baseline_mean, candidate_mean, delta (candidate − baseline), delta_pct, median_delta, " +
     "ci95, noise_ms (the 95% half-width — the smallest difference this data can tell from zero), noise_method, " +
     "verdict ('increase' | 'decrease' only when ci95 excludes 0, else 'inconclusive'; 'missing_in_baseline' / " +
-    "'missing_in_candidate' for a pass only one side has). Passes are sorted by |delta|. Noise: per run, batch means " +
+    "'missing_in_candidate' when that side has no pass breakdown at all). A pass that did not report in a run that " +
+    "HAS a breakdown ran 0 ms there and is counted as 0 (absent_runs {baseline, candidate} says how many) — so a pass " +
+    "that appears or disappears in the candidate is a measured increase / decrease. Passes are sorted by |delta|. Noise: per run, batch means " +
     "over 10 contiguous batches (absorbs frame-to-frame correlation) or s/sqrt(n), whichever is larger; with 2+ runs " +
     "per side the spread of the run means (run-to-run drift) is used when larger — so INTERLEAVE runs (A, B, A, B) " +
     "and pass every run's id. Also returns comparable + warnings[] (different resolution / pose / PIE-vs-editor / RHI " +
