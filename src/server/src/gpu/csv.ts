@@ -8,9 +8,16 @@
  *   EVENTS,<stat>,<stat>,...            the same header again at the end (FCsvStreamWriter::Finalize)
  *   [HasHeaderRowAtEnd],1,[Key],Value,...,[Commandline],...   metadata, Commandline last
  *
- * The writer strips commas from event names (FCsvStreamWriter::WriteSemicolonSeparatedStringList,
- * CsvProfiler.cpp:1730-1740); a row's values are still taken from the END of the line — the last
- * (header length − 1) fields — so an events cell can never shift them. A `.csv.gz`
+ * COLUMNS GROW DURING A CAPTURE. The first header lists the series visible when the first row
+ * was written (FCsvStreamWriter::FinalizeNextRow, CsvProfiler.cpp:2875-2885); a series that first
+ * reports later (a new tick, a stat registered mid-capture) is APPENDED as a new column, so later
+ * rows are longer than the first header; the trailing EVENTS header is the complete list
+ * (FCsvStreamWriter::Finalize, CsvProfiler.cpp:2955-2970; HasHeaderRowAtEnd) and the first one is a
+ * prefix of it. So the parser uses the LAST header row it finds and aligns every row from the
+ * START (field 1 = column 0); a row shorter than that header had not seen the later series yet
+ * and is padded with 0. (Before GAP-126 rows were aligned from the end against the first header:
+ * every row that had grown was read shifted by the appended columns.) The events cell never
+ * contains a comma (WriteSemicolonSeparatedStringList, CsvProfiler.cpp:1730-1740). A `.csv.gz`
  * (csv.CompressionMode=1) is gunzipped first.
  *
  * GPU pass timings are the "GPU/<stat>" columns: per frame, the EXCLUSIVE busy+wait ms of
@@ -56,27 +63,37 @@ export function parseCsvProfile(text: string): CsvCapture {
   let i = 0;
   while (i < lines.length && lines[i]!.trim() === "") i++;
   if (i >= lines.length) throw new Error("the CSV capture is empty");
-  const header = lines[i]!.split(",");
-  if (header[0]!.trim() !== "EVENTS") {
-    throw new Error(`the CSV capture has no EVENTS header row (first line starts '${header[0]!.slice(0, 40)}')`);
+  const first = lines[i]!.split(",");
+  if (first[0]!.trim() !== "EVENTS") {
+    throw new Error(`the CSV capture has no EVENTS header row (first line starts '${first[0]!.slice(0, 40)}')`);
   }
-  const columns = header.slice(1).map((c) => c.trim());
-  const rows: number[][] = [];
+  // The column list: the LAST EVENTS header (complete; the first is its prefix).
+  let header = first;
+  const dataFields: string[][] = [];
   const metadata: Record<string, string> = {};
   for (i = i + 1; i < lines.length; i++) {
     const line = lines[i]!;
     if (line.trim() === "") continue;
     const fields = line.split(",");
-    if (fields[0]!.trim() === "EVENTS") continue; // the summary header at the end
+    if (fields[0]!.trim() === "EVENTS") {
+      if (fields.length >= header.length) header = fields;
+      continue;
+    }
     if (fields[0]!.startsWith("[")) {
       parseMetadataLine(fields, metadata);
       continue;
     }
-    if (fields.length < columns.length + 1) continue; // truncated row
-    const values = fields.slice(fields.length - columns.length).map((f) => {
-      const v = Number(f);
-      return Number.isFinite(v) ? v : 0;
-    });
+    dataFields.push(fields);
+  }
+  const columns = header.slice(1).map((c) => c.trim());
+  const rows: number[][] = [];
+  for (const fields of dataFields) {
+    if (fields.length > columns.length + 1) continue; // wider than every header: not a row of this capture
+    const values = new Array<number>(columns.length).fill(0);
+    for (let c = 0; c + 1 < fields.length; c++) {
+      const v = Number(fields[c + 1]);
+      values[c] = Number.isFinite(v) ? v : 0;
+    }
     rows.push(values);
   }
   return { columns, rows, metadata };

@@ -316,8 +316,9 @@ const editorGpuCompare = defineTool({
   domain: "editor",
   description:
     "A/B two sets of editor_gpu_sample runs (by sample_id) and say whether each difference is REAL or within " +
-    "noise. For every frame metric (frame_ms, game/render/rhi thread ms, gpu_ms, draw_calls, primitives) and every " +
-    "GPU pass on either side: baseline_mean, candidate_mean, delta (candidate − baseline), delta_pct, median_delta, " +
+    "noise. metrics is an OBJECT keyed by metric name (frame_ms, game_thread_ms, render_thread_ms, rhi_thread_ms, " +
+    "gpu_ms, draw_calls, primitives — the same shape as editor_gpu_sample's metrics); passes is a LIST of every GPU " +
+    "pass on either side. Each row: baseline_mean, candidate_mean, delta (candidate − baseline), delta_pct, median_delta, " +
     "ci95, noise_ms (the 95% half-width — the smallest difference this data can tell from zero), noise_method, " +
     "verdict ('increase' | 'decrease' only when ci95 excludes 0, else 'inconclusive'; 'missing_in_baseline' / " +
     "'missing_in_candidate' for a pass only one side has). Passes are sorted by |delta|. Noise: per run, batch means " +

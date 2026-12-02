@@ -1,0 +1,296 @@
+{
+  "baseline_r0": {
+    "recorded_metrics": {
+      "frame_ms": {
+        "n": 300,
+        "mean": 17.326,
+        "median": 17.272,
+        "p95": 18.166,
+        "min": 9.853,
+        "max": 27.604,
+        "stddev": 0.927,
+        "se": 0.054,
+        "se_method": "iid"
+      },
+      "gpu_ms": {
+        "n": 300,
+        "mean": 16.841,
+        "median": 16.812,
+        "p95": 17.496,
+        "min": 16.141,
+        "max": 18.018,
+        "stddev": 0.332,
+        "se": 0.019,
+        "se_method": "iid"
+      }
+    },
+    "recorded_slateui": {
+      "name": "SlateUI",
+      "n": 301,
+      "mean": 331.817,
+      "median": 0.652,
+      "p95": 2232,
+      "min": 0,
+      "max": 2329,
+      "stddev": 782.616,
+      "se": 119.336,
+      "se_method": "batch_means"
+    }
+  },
+  "baseline_r1": {
+    "recorded_metrics": {
+      "frame_ms": {
+        "n": 300,
+        "mean": 17.383,
+        "median": 17.327,
+        "p95": 18.311,
+        "min": 8.999,
+        "max": 27.508,
+        "stddev": 0.958,
+        "se": 0.055,
+        "se_method": "iid"
+      },
+      "gpu_ms": {
+        "n": 300,
+        "mean": 16.889,
+        "median": 16.868,
+        "p95": 17.515,
+        "min": 16.019,
+        "max": 18.034,
+        "stddev": 0.33,
+        "se": 0.019,
+        "se_method": "iid"
+      }
+    },
+    "recorded_slateui": {
+      "name": "SlateUI",
+      "n": 301,
+      "mean": 0.868,
+      "median": 0.663,
+      "p95": 1.117,
+      "min": 0.645,
+      "max": 1.647,
+      "stddev": 0.238,
+      "se": 0.066,
+      "se_method": "batch_means"
+    }
+  },
+  "baseline_r2": {
+    "recorded_metrics": {
+      "frame_ms": {
+        "n": 300,
+        "mean": 17.64,
+        "median": 17.595,
+        "p95": 18.626,
+        "min": 9.699,
+        "max": 26.499,
+        "stddev": 1.078,
+        "se": 0.062,
+        "se_method": "iid"
+      },
+      "gpu_ms": {
+        "n": 300,
+        "mean": 17.144,
+        "median": 17.13,
+        "p95": 17.788,
+        "min": 16.259,
+        "max": 18.312,
+        "stddev": 0.348,
+        "se": 0.028,
+        "se_method": "batch_means"
+      }
+    },
+    "recorded_slateui": {
+      "name": "SlateUI",
+      "n": 301,
+      "mean": 0.592,
+      "median": 0.664,
+      "p95": 1.179,
+      "min": 0,
+      "max": 1.547,
+      "stddev": 0.541,
+      "se": 0.168,
+      "se_method": "batch_means"
+    }
+  },
+  "candidate_r0": {
+    "recorded_metrics": {
+      "frame_ms": {
+        "n": 300,
+        "mean": 17.364,
+        "median": 17.282,
+        "p95": 18.318,
+        "min": 8.765,
+        "max": 42.333,
+        "stddev": 2.013,
+        "se": 0.116,
+        "se_method": "iid"
+      },
+      "gpu_ms": {
+        "n": 300,
+        "mean": 16.831,
+        "median": 16.813,
+        "p95": 17.457,
+        "min": 16.026,
+        "max": 17.861,
+        "stddev": 0.324,
+        "se": 0.019,
+        "se_method": "iid"
+      }
+    },
+    "recorded_slateui": {
+      "name": "SlateUI",
+      "n": 301,
+      "mean": 0.036,
+      "median": 0.002,
+      "p95": 0.067,
+      "min": 0,
+      "max": 0.653,
+      "stddev": 0.111,
+      "se": 0.019,
+      "se_method": "batch_means"
+    }
+  },
+  "candidate_r1": {
+    "recorded_metrics": {
+      "frame_ms": {
+        "n": 300,
+        "mean": 17.459,
+        "median": 17.436,
+        "p95": 18.379,
+        "min": 9.478,
+        "max": 26.491,
+        "stddev": 0.861,
+        "se": 0.05,
+        "se_method": "iid"
+      },
+      "gpu_ms": {
+        "n": 300,
+        "mean": 16.962,
+        "median": 16.926,
+        "p95": 17.629,
+        "min": 16.195,
+        "max": 18.146,
+        "stddev": 0.348,
+        "se": 0.022,
+        "se_method": "batch_means"
+      }
+    },
+    "recorded_slateui": {
+      "name": "SlateUI",
+      "n": 301,
+      "mean": 0.611,
+      "median": 1.061,
+      "p95": 1.14,
+      "min": 0,
+      "max": 1.555,
+      "stddev": 0.556,
+      "se": 0.173,
+      "se_method": "batch_means"
+    }
+  },
+  "candidate_r2": {
+    "recorded_metrics": {
+      "frame_ms": {
+        "n": 300,
+        "mean": 17.622,
+        "median": 17.537,
+        "p95": 18.539,
+        "min": 10.611,
+        "max": 25.522,
+        "stddev": 0.797,
+        "se": 0.046,
+        "se_method": "iid"
+      },
+      "gpu_ms": {
+        "n": 300,
+        "mean": 17.131,
+        "median": 17.046,
+        "p95": 17.871,
+        "min": 16.5,
+        "max": 18.336,
+        "stddev": 0.371,
+        "se": 0.032,
+        "se_method": "batch_means"
+      }
+    },
+    "recorded_slateui": {
+      "name": "SlateUI",
+      "n": 301,
+      "mean": 0.552,
+      "median": 0.659,
+      "p95": 1.124,
+      "min": 0,
+      "max": 1.539,
+      "stddev": 0.523,
+      "se": 0.16,
+      "se_method": "batch_means"
+    }
+  },
+  "recorded_compare": {
+    "gpu_ms": {
+      "metric": "gpu_ms",
+      "baseline_mean": 16.958,
+      "candidate_mean": 16.975,
+      "delta": 0.016,
+      "delta_pct": 0.096,
+      "median_delta": 0,
+      "ci95": [
+        -0.391,
+        0.424
+      ],
+      "noise_ms": 0.407,
+      "se": 0.128,
+      "df": 4,
+      "noise_method": "between_runs",
+      "baseline_runs": 3,
+      "candidate_runs": 3,
+      "baseline_n": 900,
+      "candidate_n": 900,
+      "verdict": "inconclusive"
+    },
+    "SlateUI": {
+      "metric": "SlateUI",
+      "baseline_mean": 111.092,
+      "candidate_mean": 0.399,
+      "delta": -110.693,
+      "delta_pct": -99.64,
+      "median_delta": -0.646,
+      "ci95": [
+        -585.583,
+        364.197
+      ],
+      "noise_ms": 474.89,
+      "se": 110.363,
+      "df": 2,
+      "noise_method": "between_runs",
+      "baseline_runs": 3,
+      "candidate_runs": 3,
+      "baseline_n": 903,
+      "candidate_n": 903,
+      "verdict": "inconclusive"
+    },
+    "Unaccounted": {
+      "metric": "Unaccounted",
+      "baseline_mean": 50.409,
+      "candidate_mean": 0.077,
+      "delta": -50.332,
+      "delta_pct": -99.847,
+      "median_delta": 0,
+      "ci95": [
+        -265.67,
+        165.007
+      ],
+      "noise_ms": 215.339,
+      "se": 50.044,
+      "df": 2,
+      "noise_method": "between_runs",
+      "baseline_runs": 3,
+      "candidate_runs": 3,
+      "baseline_n": 903,
+      "candidate_n": 903,
+      "verdict": "inconclusive"
+    }
+  },
+  "provenance": "Recorded 2026-12-02 by editor_gpu_sample (plugin protocol 10, D3D12) — 6 captures, 3 per side, same pose; reduced to FrameTime, GPU/*, RHI/DrawCalls and the columns that appeared mid-capture (renamed Late/n), plus the columns next to them so the old end-aligned parse reads what it read on the originals (renamed Other/n); events, all other stat names and metadata stripped. recorded_* = what the tools returned BEFORE the GAP-126 fix."
+}

@@ -94,15 +94,18 @@ export function comparabilityWarnings(baseline: StoredSample[], candidate: Store
 
 /** The comparison: every frame metric, then every GPU pass present on either side (largest |delta| first). */
 export function compareSamples(baseline: StoredSample[], candidate: StoredSample[]): Record<string, unknown> {
-  const metrics: CompareRow[] = SERIES_METRICS.map((m) =>
-    row(
+  // Keyed by metric name — the same shape as editor_gpu_sample's `metrics` (GAP-127). Passes stay
+  // an ordered list in both tools: their order (largest mean / largest |delta| first) is the point.
+  const metrics: Record<string, CompareRow> = {};
+  for (const m of SERIES_METRICS) {
+    metrics[m] = row(
       m,
       compareRuns(
         baseline.map((s) => s.series[m]),
         candidate.map((s) => s.series[m]),
       ),
-    ),
-  );
+    );
+  }
   const passNames = new Set<string>();
   for (const s of [...baseline, ...candidate]) for (const p of Object.keys(s.passes)) passNames.add(p);
   const passes = [...passNames]

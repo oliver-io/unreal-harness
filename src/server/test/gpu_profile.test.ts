@@ -263,6 +263,25 @@ describe("CSV profiler parser", () => {
     expect(s.zero_passes).toEqual(["Nanite"]);
   });
 
+  test("columns appended mid-capture: the trailing header wins, rows align from the start (GAP-126)", () => {
+    const grown = [
+      "EVENTS,FrameTime,GPU/BasePass",
+      ",16,2",
+      ",17,3,999",
+      ",18,4,888,7",
+      "EVENTS,FrameTime,GPU/BasePass,Late/A,GPU/Late",
+      "[HasHeaderRowAtEnd],1",
+    ].join(String.fromCharCode(10));
+    const cap = parseCsvProfile(grown);
+    expect(cap.columns).toEqual(["FrameTime", "GPU/BasePass", "Late/A", "GPU/Late"]);
+    expect(cap.rows).toEqual([
+      [16, 2, 0, 0],
+      [17, 3, 999, 0],
+      [18, 4, 888, 7],
+    ]);
+    expect(gpuPassSeries(cap).passes.BasePass).toEqual([2, 3, 4]);
+  });
+
   test("no header → a clear error", () => {
     expect(() => parseCsvProfile("FrameTime,1\n2,3")).toThrow(/EVENTS header/);
     expect(() => parseCsvProfile("\n\n")).toThrow(/empty/);
@@ -370,7 +389,7 @@ describe("comparison", () => {
     const a = stored("a", 9, 1, { BasePass: normals(2, 300, 3, 0.2), Shadows: normals(3, 300, 1, 0.1) });
     const b = stored("b", 10, 4, { BasePass: normals(5, 300, 4, 0.2), Shadows: normals(6, 300, 1, 0.1), Decals: normals(7, 300, 0.2, 0.05) });
     const r = compareSamples([a], [b]) as any;
-    const gpu = r.metrics.find((m: any) => m.metric === "gpu_ms");
+    const gpu = r.metrics.gpu_ms;
     expect(gpu.verdict).toBe("increase");
     expect(gpu.delta).toBeCloseTo(1, 0);
     expect(r.passes[0].metric).toBe("BasePass");
@@ -570,7 +589,7 @@ describe("editor_gpu_compare (tool)", () => {
     storeSample(stored("gpu_on", 10, 2));
     const env = await call("editor_gpu_compare", { baseline: ["gpu_off"], candidate: ["gpu_on"] }, {});
     expect(env.status).toBe("success");
-    const gpu = env.result.metrics.find((m: any) => m.metric === "gpu_ms");
+    const gpu = env.result.metrics.gpu_ms;
     expect(gpu.verdict).toBe("increase");
     expect(gpu.noise_ms).toBeGreaterThan(0);
     const bad = await call("editor_gpu_compare", { baseline: ["gpu_off"], candidate: ["nope"] }, {});

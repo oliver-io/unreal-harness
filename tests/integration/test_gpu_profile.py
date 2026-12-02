@@ -104,7 +104,8 @@ def test_gpu_sample_pass_breakdown_comes_from_the_csv_file(mcp, needs_protocol_1
 def test_gpu_compare_of_a_sample_with_itself_is_inconclusive(mcp, needs_protocol_10):
     a = mcp.expect("editor_gpu_sample", {"frames": 40, "warmup_frames": 0, "pass_breakdown": False})
     cmp = mcp.expect("editor_gpu_compare", {"baseline": [a["sample_id"]], "candidate": [a["sample_id"]]})
-    for row in cmp["metrics"]:
+    assert isinstance(cmp["metrics"], dict), cmp
+    for row in cmp["metrics"].values():
         assert row["verdict"] in ("inconclusive", "no_data"), row
         if row["verdict"] == "inconclusive":
             assert row["delta"] == 0, row
