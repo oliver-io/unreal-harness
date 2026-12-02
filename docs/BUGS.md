@@ -2750,4 +2750,61 @@ done by hand against a different project's editor.
   `result.provider_status`, `attempts`, `provider_call`. The transient upload is still deleted.
 - **Tests:** `src/server/test/video_retry.test.ts` (mocked client: 503→success, persistent 503 with status in
   the error, 400 not retried, backoff schedule).
+- **Follow-up:** transport failures (no HTTP status) were not covered — GAP-129.
 
+## GAP-129 — `video_analyze` failed outright on a transport error ("socket closed", no HTTP status) — FIXED 2026-12-02 (server restart)
+- **Symptom (live, after GAP-128):** two `video_analyze` calls failed on "socket connection was closed"-style
+  errors with no HTTP status, on the first attempt.
+- **Root cause:** GAP-128's `withProviderRetry` retried only `isRetryableStatus(providerStatus(err))`; a fetch-level
+  failure has no `status`, so `isRetryableStatus(null)` was false → thrown at once. `@google/genai` 2.10 passes fetch
+  errors through unwrapped (`unaryApiCall` rethrows any `Error`; the client is built without `httpOptions.retryOptions`,
+  so its own `p-retry` path is off). Shapes probed on Bun 1.3.14: closed socket → `Error` `code: "ECONNRESET"`
+  "The socket connection was closed unexpectedly…"; refused and DNS failure → `code: "ConnectionRefused"` "Unable to
+  connect…"; `AbortSignal.timeout` → `DOMException` `TimeoutError` (numeric `code` 23, not a status).
+- **Fix (`src/server/src/video/retry.ts`):** `transportFailure(err)` — a transport code (Node/libuv errno, undici
+  `UND_ERR_*`, Bun `ConnectionClosed` / `ConnectionRefused` / `FailedToOpenSocket` …) or name (`TimeoutError`,
+  `AbortError`) anywhere in the `cause` chain, else a socket-closed / hang-up / `fetch failed` / connection reset
+  message (`"network"`); never when the error has a provider status. Transport failures get the same 4-attempt
+  full-jitter budget. `ProviderError` gains `kind` (`status` | `transport` | `other`) and `transport`; the envelope
+  adds `result.failure` (`provider_status` | `transport` | `other`) and `result.transport_error`; transport is
+  `engine_busy` with its own hint.
+- **Upload idempotency (decided):** the SDK's upload is a resumable start + chunk POSTs + finalize; a new call starts
+  a new upload, and a transport failure can lose the response of an upload that completed — a blind retry would park
+  an orphan copy of the footage in the provider's store (Files expire after ~48 h, but the module promises not to
+  leave footage). So `analyzer.ts` uploads under a client-chosen `files/mcpvid-<32 hex>` name (the Files API accepts a
+  caller-set id ≤ 40 chars, lowercase alphanumerics and dashes); attempt ≥ 2 first `files.get`s that name and reuses the
+  file if it landed, a 409 on re-upload resolves to it, and the `finally` deletes by that name even when the upload call
+  itself failed. The status poll is a GET (idempotent). A repeated `generateContent` may be billed twice; it changes
+  no state — accepted.
+- **Tests:** `src/server/test/video_retry.test.ts` — classification of the probed Bun shapes + undici
+  `TypeError: fetch failed` with a socket cause + DNS; each retried then succeeds with the same backoff; persistent
+  transport → `kind: "transport"` after 4 attempts; mixed transport→503 reports the last; non-transport not retried;
+  upload: response lost → reused (one upload), failed before landing → re-uploaded under the same name, 409 →
+  resolved, every attempt failing → still deleted, `engine_busy` + `failure: "transport"`.
+- **Not verified live:** that the provider honours the caller-set file name (documented Files API behaviour; if it
+  were refused, every `video_analyze` would fail at `file upload` with a 400 — the live check below catches it).
+- **Verify live (after a server restart):** one `video_analyze` on any recording → `status: "success"` (proves the named
+  upload is accepted). Transport path: not reproducible on demand; when it occurs the error has
+  `result.failure: "transport"`, `transport_error`, `attempts: 4`.
+
+## GAP-130 — `editor_gpu_compare` dropped a pass from the runs where it did not report — FIXED 2026-12-02 (server restart)
+- **Symptom (found re-verifying GAP-126 against the recorded fixtures):** `GPU/VirtualTexture` is reported by 5 of the
+  6 recorded runs; `candidate_r1` has no such column. `compareSamples` passed `[]` for that run and
+  `estimateSide` drops empty runs, so the candidate mean was taken over 2 runs (`candidate_runs: 2`), not 3 — biased
+  toward the runs where the pass did work. The extreme case: a pass present in only one side (e.g. a feature switched
+  off in the candidate) read `missing_in_candidate` with no delta instead of a measured decrease to 0.
+- **Fix (`src/server/src/gpu/compare.ts` `passRuns`):** a run that HAS a pass breakdown but did not report the pass
+  (no column, or all-zero — `gpuPassSeries` drops both) ran it for 0 ms: it contributes a zero series as long as its
+  GPU frame count. A run with no breakdown at all still contributes nothing; `missing_in_baseline` /
+  `missing_in_candidate` now means "that side has no breakdown". Pass rows carry `absent_runs {baseline, candidate}`
+  when any run was zero-filled.
+- **Behaviour changed:** before, a pass on one side only → `verdict: "missing_in_*"`, `delta: null`; after → a number
+  and `increase` / `decrease` / `inconclusive`. Per-side means of passes that some runs lacked change (fixtures:
+  VirtualTexture candidate mean 0.0053 → 0.0035 ms). Whole-frame metrics are untouched.
+- **Also checked, no defect:** rows narrower than the final header (padded with 0 = the series had not reported yet —
+  correct; no `GPU/*` column of the fixtures is short in any row anyway), frames without any GPU value (excluded per
+  run, consistently with the zero-fill length), a pass that is zero everywhere (never listed), rows wider than every
+  header (skipped).
+- **Tests:** `gpu_profile.test.ts` (a pass absent in one of two runs → mean over both; one side only → `increase` with
+  `baseline_mean: 0`, `absent_runs`; a side with no breakdown → still `missing_in_baseline`), `gpu_fixtures.test.ts`
+  (VirtualTexture over all 3 recorded candidate runs, every other pass row 3/3 runs, no other zero-fill).

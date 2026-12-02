@@ -5,6 +5,19 @@ same change that alters behavior.
 
 ## Unreleased
 
+- **GAP-129 / GAP-130 (2026-12-02)** — `video_analyze` / `pie_analyze`: transport failures with
+  no HTTP status (reset / closed socket, refused, DNS, timeout / abort) are retried with the same
+  4-attempt full-jitter budget as 408/429/5xx (`video/retry.ts` `transportFailure`); the final
+  error says which (`result.failure` `provider_status` | `transport` | `other`,
+  `result.transport_error`), both transient kinds `engine_busy`. The upload uses a client-chosen
+  `files/mcpvid-<hex>` name: a retry probes it first (no duplicate when only the response was
+  lost), a 409 on re-upload resolves to it, cleanup deletes by it even if the upload call failed.
+  `editor_gpu_compare`: a pass that did not report in a run WITH a pass breakdown counts as 0 ms
+  there (was: dropped, so the side mean covered only the runs where it reported, and a pass on one
+  side only read `missing_in_*`); pass rows gain `absent_runs`; `missing_in_*` now means that
+  side has no breakdown at all. Tests: `test/video_retry.test.ts`, `test/gpu_profile.test.ts`,
+  `test/gpu_fixtures.test.ts`. Server restart only.
+
 - **GAP-126 / GAP-127 / GAP-128 (2026-12-02)** — `gpu/csv.ts` reads the CSV capture's column
   list from the trailing header and aligns rows from the start (the profiler appends columns
   mid-capture; rows were read shifted → impossible pass timings in `editor_gpu_sample` /
