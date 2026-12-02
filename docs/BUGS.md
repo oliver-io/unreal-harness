@@ -2568,3 +2568,50 @@ done by hand against a different project's editor.
   family targets.
 - **Wanted:** one shared world selector (`pie_instance` or `server`/`client:N`) honoured by every PIE-world
   tool, plus a protocol gate — not small, deliberately not bundled with GAP-119.
+
+## GAP-121 — `stop-editor.ps1` left a suffixed crash reporter (`CrashReportClientEditor-Win64-Development.exe`) running — FIXED 2026-12-02 (scripts; immediate)
+- **Symptom (consumer verification pass 24):** after an editor crash, `stop-editor.ps1` (via the project's
+  `stop.sh`) stopped the editor but left `CrashReportClientEditor-Win64-Development.exe` running.
+- **Root cause:** the script matched an exact image-name list (`Get-Process -Name`, pre-fix
+  `stop-editor.ps1:21-25,34`): `CrashReportClient`, `CrashReportClientEditor`, … . UE names a program built
+  in a non-default configuration — and on this engine build the crash reporter even in Development —
+  `<Base>-<Platform>-<Configuration>`, which no exact name matches. The same blind spot covered every
+  entry (`UnrealEditor-Win64-DebugGame`, `ShaderCompileWorker-Win64-Debug`, …).
+- **Fix:** the rules moved to `scripts/_ue-processes.ps1` (functions only, dot-sourced): an image matches a
+  base when it IS the base or starts with `<base>-` (case-insensitive, `.exe` optional).
+  `stop-editor.ps1` takes one process snapshot and stops every UE-unique match; the shared names
+  (`EpicWebHelper`, `crashpad_handler`) still need the executable under `UNREAL_ENGINE_ROOT`, now checked
+  on a whole path segment (`D:\UE_5.7_old\…` no longer passes for root `D:\UE_5.7`).
+- **Scope unchanged:** the script was and stays machine-wide (every UE editor on the box, any project) —
+  there was no per-project scoping to keep. A look-alike name that only shares a prefix without the
+  dash (`UnrealEditorFoo`, `CrashReportClientX`) does not match.
+- **Siblings checked, no defect:** no other script or server code lists processes by image name —
+  `launch-editor.ps1` starts `UnrealEditor[-Cmd].exe` by path, `find-engine.ps1` tests the file,
+  `build-editor.ps1` already matches `UnrealEditor-<Module>(-Win64-<Config>)?.dll` by regex, the
+  test harnesses (`src/server/test/harness/editor.ts`, `tests/harness/editor.py`) tree-kill their own
+  editor's pid and reclaim the bridge port by its owning pid.
+- **Tests:** `src/server/test/ue_processes.test.ts` (5) — dot-sources the helper in PowerShell and checks
+  the suffixed / bare / case variants match, unrelated and look-alike names do not, shared names need the
+  engine root; pins that `stop-editor.ps1` uses the helper and has no `Get-Process -Name` left.
+- **Verify live:** with an editor (and its `CrashReportClientEditor-*` monitor) running, `scripts/stop-editor.ps1`
+  lists both as stopped; afterwards `Get-Process | ? ProcessName -like 'CrashReportClient*'` is empty.
+
+## GAP-122 — an agent kept an old `pie_start` schema (no `net_mode`) after a server restart — KNOWN LIMITATION (client side; documented 2026-12-02)
+- **Symptom (consumer, 2026-12-02):** an agent session whose MCP client connected before the server was
+  restarted onto GAP-119 saw `pie_start` without `net_mode` / `num_clients` / `single_process`, while the
+  served `tools/list` and `catalog_describe` carried all three (verified live in pass 24 driver A). The
+  agent's `pie_start {net_mode: "client"}` then worked — the server accepts what it declares.
+- **What the server already does (GAP-077):** `McpServer` declares `capabilities.tools.listChanged: true`
+  at initialize, and a session that calls a tool before listing tools is sent one
+  `notifications/tools/list_changed` (`src/server/src/server.ts`). The tool set never changes inside one
+  server process (the registry is immutable after boot; plugin-protocol gating such as GAP-119's happens
+  at call time, not in the list), so there is no later moment to notify.
+- **Why it can still happen:** a restart ends every session — the new process cannot reach a client until
+  it comes back, and then only through that one nudge. Whether a client re-fetches is the client's
+  behaviour, and even a re-fetch cannot replace a schema the agent already read into its conversation
+  (e.g. a deferred tool's schema loaded earlier by a tool-search step). Nothing server-side can rewrite that.
+- **Workaround (USAGE §2.23 "What the server cannot fix"):** `catalog_describe` is authoritative — call the
+  tool directly with the documented parameter or via `catalog_call`; or re-load the schema through the
+  client (tool search again, `/mcp` reconnect); or raw JSON-RPC against `:8765/mcp`.
+- **Tests:** `src/server/test/advertised-schema.test.ts` now also pins `capabilities.tools.listChanged`
+  in every surface mode (the nudge itself was already covered).

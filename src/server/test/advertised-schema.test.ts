@@ -109,6 +109,20 @@ describe("advertised tool schemas derive from the registry", () => {
 });
 
 describe("a client holding a cached tool list is told to refresh it", () => {
+  // GAP-122: a client honours tools/list_changed only from a server that declared
+  // the capability at initialize. The SDK's McpServer declares it on the first
+  // registerTool; pin it so a server rebuilt on the low-level Server cannot drop it.
+  test("initialize declares capabilities.tools.listChanged", async () => {
+    for (const surface of ["full", "compact", "code"] as const) {
+      const c = await connect(surface);
+      try {
+        expect(c.client.getServerCapabilities()?.tools?.listChanged).toBe(true);
+      } finally {
+        await c.close();
+      }
+    }
+  });
+
   test("first tool call without a prior tools/list sends tools/list_changed exactly once", async () => {
     const c = await connect("full");
     try {

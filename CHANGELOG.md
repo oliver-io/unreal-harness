@@ -5,6 +5,20 @@ same change that alters behavior.
 
 ## Unreleased
 
+- **GAP-122 (2026-12-02)** — known limitation documented, no server behaviour change: an agent that
+  read a tool's schema before a server restart keeps that copy in its conversation; the server
+  already declares `tools.listChanged` and nudges a session that calls before listing (GAP-077).
+  USAGE §2.23 lists the workarounds (`catalog_describe` + direct call / `catalog_call`, re-load
+  through the client, raw JSON-RPC). `test/advertised-schema.test.ts` now pins
+  `capabilities.tools.listChanged` in every surface mode.
+
+- **GAP-121 (2026-12-02)** — `scripts/stop-editor.ps1` stops UE processes under any
+  `-<Platform>-<Configuration>` image suffix (`CrashReportClientEditor-Win64-Development.exe` was
+  left running after an editor crash). Matching rules moved to `scripts/_ue-processes.ps1`
+  (base name or `<base>-…`, case-insensitive; shared names still only under
+  `UNREAL_ENGINE_ROOT`, now on a whole path segment). Still machine-wide. Test:
+  `test/ue_processes.test.ts`. Takes effect immediately (script).
+
 - **GAP-119 (2026-12-02)** — `pie_start` takes `net_mode` (`standalone` | `listen` | `client`),
   `num_clients` (int 1-64) and `single_process` (bool), all optional with no default: each is
   forwarded only when given, so a call without them sends the old payload. Gated on plugin
