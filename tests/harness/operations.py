@@ -126,6 +126,7 @@ ALL_OPERATIONS = frozenset({
     "editor_build_reflection_captures",
     "editor_console_exec",
     "editor_content_browser_refresh",
+    "editor_gpu_sample",
     "editor_live_coding_compile",
     "editor_modal_dismiss",
     "editor_perf_snapshot",
@@ -306,4 +307,4 @@ ALL_OPERATIONS = frozenset({
     "widget_tree_read",
 })
 
-assert len(ALL_OPERATIONS) == 291
+assert len(ALL_OPERATIONS) == 292

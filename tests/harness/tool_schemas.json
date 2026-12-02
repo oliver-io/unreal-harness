@@ -1509,6 +1509,31 @@
     ],
     "required": []
   },
+  "editor_gpu_compare": {
+    "kwargs": [
+      "baseline",
+      "candidate"
+    ],
+    "required": [
+      "baseline",
+      "candidate"
+    ]
+  },
+  "editor_gpu_sample": {
+    "kwargs": [
+      "frames",
+      "warmup_frames",
+      "pass_breakdown",
+      "label",
+      "location",
+      "rotation",
+      "fov",
+      "restore_view",
+      "timeout_seconds",
+      "include_frames"
+    ],
+    "required": []
+  },
   "editor_live_coding_compile": {
     "kwargs": [
       "dry_run"

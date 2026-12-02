@@ -42,6 +42,21 @@ editorSuite("reads", (ctx) => {
     expect(r.memory && typeof r.memory === "object").toBeTruthy();
   });
 
+  // Port of tests/integration/test_gpu_profile.py::test_gpu_sample_records_the_frames_the_engine_ran
+  // — the sample's frame count is checked against the engine's own frame counter.
+  test("editor_gpu_sample records the frames the engine ran (protocol 10)", async () => {
+    const status = await ctx.mcp.expect("mcp_status", {});
+    if (Number(status.protocol ?? 1) < 10) return; // older plugin binary: nothing to observe
+    const before = Number((await ctx.mcp.expect("editor_perf_snapshot", {})).frame_counter);
+    const r = await ctx.mcp.expect("editor_gpu_sample", { frames: 20, warmup_frames: 2, pass_breakdown: false });
+    const after = Number((await ctx.mcp.expect("editor_perf_snapshot", {})).frame_counter);
+    expect(r.state).toBe("done");
+    expect((r.metrics as any).frame_ms.n).toBe(20);
+    expect(after - before).toBeGreaterThanOrEqual(22);
+    const snap = await ctx.mcp.expect("editor_perf_snapshot", {});
+    expect(snap.last_frame && typeof snap.last_frame === "object").toBeTruthy();
+  });
+
   test("bp_read", async () => {
     const r = await ctx.mcp.expect("bp_read", { blueprint_path: SAMPLE_BP });
     expect(r && typeof r === "object").toBeTruthy();

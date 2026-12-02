@@ -26,7 +26,14 @@ const editorPerfSnapshot = bridgeTool({
   description:
     "One-shot snapshot of editor frame stats and memory usage. Snapshot, not a " +
     "profile — average_fps / average_frame_ms reflect the engine's running " +
-    "averages at the instant of the call. Returns frame stats, memory{}, gpu{}.",
+    "averages at the instant of the call. Returns frame stats, memory{}, gpu{} " +
+    "{rhi_name, adapter_name, vendor_id, max_shader_platform} and — plugin protocol 10 — " +
+    "last_frame {frame_ms, game_thread_ms, render_thread_ms, rhi_thread_ms, gpu_ms, " +
+    "draw_calls, primitives, render_resolution{x,y}, resolution_fraction, " +
+    "gpu_timestamps_supported, shader_jobs_remaining, pso_precache_requests}: the engine's " +
+    "counters for ONE frame (the `stat unit` sources). For a distribution over many frames " +
+    "(mean/median/p95) and a GPU pass breakdown use editor_gpu_sample; for an A/B, " +
+    "editor_gpu_compare.",
   input: z.object({}),
   annotations: { readOnlyHint: true, idempotentHint: true },
 });

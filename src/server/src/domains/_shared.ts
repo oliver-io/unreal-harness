@@ -102,6 +102,12 @@ export const PLUGIN_PROTOCOL = {
    * whatever the Play settings say (standalone by default).
    */
   pieNetMode: 9,
+  /**
+   * editor_gpu_sample (start | read | cancel — the per-frame GPU / thread timing sampler and
+   * its CSV pass breakdown) and editor_perf_snapshot `last_frame`. GATED: an older binary
+   * answers "Unknown command" for editor_gpu_sample; `last_frame` is reporting-only.
+   */
+  gpuSample: 10,
 } as const;
 
 /**

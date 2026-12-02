@@ -5,6 +5,23 @@ same change that alters behavior.
 
 ## Unreleased
 
+- **GAP-123 (2026-12-02)** — GPU profiling. New `editor_gpu_sample` (bridge tool; composite
+  handler in `domains/editor_gpu.ts`): optional pose parked through `pie_capture_from_pose`
+  (restore:false, render:"window", handed back after), plugin sampler started and polled
+  (`editor_gpu_sample` action start/read/cancel), the CSV capture's `GPU/*` columns parsed into
+  `passes[]`, per-metric n/mean/median/p95/min/max/stddev/se, `warnings[]` for unstable
+  conditions, the raw sample stored by id (last 64, in memory). New server-local
+  `editor_gpu_compare`: per metric and per pass delta / ci95 / noise_ms / verdict, batch-means
+  and between-run standard errors, Welch df, `noise_model` + `does_not_prove[]`. Pure logic in
+  `src/server/src/gpu/` (`stats.ts`, `csv.ts`, `sample.ts`, `compare.ts`). Gated on plugin
+  protocol 10 (`PLUGIN_PROTOCOL.gpuSample`; `feature_disabled` below, nothing sent).
+  `editor_perf_snapshot` description documents `last_frame`. USAGE §2.17 "GPU profiling", §1.11;
+  BUGS GAP-123 (live check), GAP-124 (limits), GAP-125 (shader complexity / material stats not
+  built). `tests/harness/tool_schemas.json` and `operations.py` regenerated. Tests:
+  `test/gpu_profile.test.ts`, `tests/integration/test_gpu_profile.py`, a port in
+  `test/integration/reads.test.ts`. Takes effect on server restart; `editor_gpu_sample` works
+  once the plugin is rebuilt (plugin CHANGELOG).
+
 - **GAP-122 (2026-12-02)** — known limitation documented, no server behaviour change: an agent that
   read a tool's schema before a server restart keeps that copy in its conversation; the server
   already declares `tools.listChanged` and nudges a session that calls before listing (GAP-077).

@@ -29,6 +29,7 @@ import { classTools } from "./domains/class.ts";
 import { coreTools } from "./domains/core.ts";
 import { datatableTools } from "./domains/datatable.ts";
 import { editorTools } from "./domains/editor.ts";
+import { editorGpuTools } from "./domains/editor_gpu.ts";
 import { enumTools } from "./domains/enum.ts";
 import { eqsTools } from "./domains/eqs.ts";
 import { foliageTools } from "./domains/foliage.ts";
@@ -68,6 +69,7 @@ const ALL_DOMAINS = [
   coreTools,
   datatableTools,
   editorTools,
+  editorGpuTools,
   enumTools,
   eqsTools,
   foliageTools,
