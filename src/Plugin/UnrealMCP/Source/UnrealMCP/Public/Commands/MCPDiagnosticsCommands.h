@@ -12,6 +12,8 @@
  *   - editor_perf_snapshot
  *   - content_browser_refresh
  *   - editor_window_screenshot   (this commit)
+ *   - editor_gpu_sample          (protocol 10; implemented in Private/Commands/MCPGpuProfile*.cpp)
+ *   - editor_perf_snapshot `last_frame` (protocol 10; MCPGpuProfile::DescribeLastFrame)
  *   - read_logs (extended in Python wrapper layer; not on the C++ side here)
  *
  * Doc 11 invariant: no `save_all_dirty` (philosophy #5 — auto-save policy

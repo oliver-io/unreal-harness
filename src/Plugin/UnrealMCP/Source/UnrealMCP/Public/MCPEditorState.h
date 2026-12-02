@@ -74,8 +74,13 @@ namespace MCPEditorState
 	 *       pie_get_state net_mode {…}, worlds[] and world_targeting. An older binary ignores
 	 *       the parameters and plays whatever the Play settings say, so the server refuses them
 	 *       below this level.
+	 *  10 — editor_gpu_sample (start | read | cancel): per-frame frame / game / render / RHI /
+	 *       GPU ms, draw calls and primitives over N engine frames from the core ticker, with an
+	 *       optional CSV capture for the GPU pass breakdown (Private/Commands/MCPGpuProfile.h);
+	 *       editor_perf_snapshot `last_frame`. An older binary answers "Unknown command", so the
+	 *       server refuses editor_gpu_sample below this level with feature_disabled.
 	 */
-	constexpr int32 PluginProtocol = 9;
+	constexpr int32 PluginProtocol = 10;
 
 	/**
 	 * Bind whatever can be bound right now. Idempotent — call it at subsystem

@@ -1112,7 +1112,8 @@ FString UMCPBridge::ExecuteCommand(const FString& InCommandType, const TSharedPt
             // Editor Diagnostics — perf snapshot + content-browser refresh (todo/11_editor_diagnostics.md)
             else if (CommandType == TEXT("editor_perf_snapshot") ||
                      CommandType == TEXT("editor_content_browser_refresh") ||
-                     CommandType == TEXT("editor_window_screenshot"))
+                     CommandType == TEXT("editor_window_screenshot") ||
+                     CommandType == TEXT("editor_gpu_sample"))
             {
                 ResultJson = DiagnosticsCommands->HandleCommand(CommandType, Params);
             }

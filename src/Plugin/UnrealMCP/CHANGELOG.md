@@ -5,6 +5,28 @@ change that alters behavior.
 
 ## Unreleased
 
+- **Protocol 10 — `editor_gpu_sample` + `editor_perf_snapshot` `last_frame` (GAP-123,
+  2026-12-02).** New `Private/Commands/MCPGpuProfile.{h,cpp}`, `MCPGpuProfile_Sampler.cpp`,
+  `MCPGpuProfile_Internal.h`, dispatched from `FMCPDiagnosticsCommands` (and the bridge's
+  diagnostics branch). One command, `action` start | read | cancel: a sampler on the core ticker
+  skips `warmup_frames`, records `frames` engine frames of frame ms (`FApp` current−last),
+  game / render / RHI thread ms (`GGameThreadTime` / `GRenderThreadTime` / `GRHIThreadTime`), GPU ms
+  (every GPU frame from `FRHIGPUFrameTimeHistory`), draw calls / primitives (`GNumDrawCallsRHI` /
+  `GNumPrimitivesDrawnRHI`) and the render resolution (`GPixelRenderCounters`); with
+  `pass_breakdown` it switches `r.GPUCsvStatsEnabled` on, runs an `FCsvProfiler` capture of the
+  window into `Saved/Profiling/MCPGpuSample/<id>/`, ends it, waits for the file (≤ 20 s) and restores
+  the cvar — never touching a capture someone else started. Context at start and end: PIE, RHI,
+  viewports (realtime level viewports), vsync / `t.MaxFPS`, shader jobs, PSO precaches, unattended
+  throttle, PIE window. One sample at a time (`engine_busy`); the last 8 kept for `read`.
+  `editor_perf_snapshot` adds `last_frame` (the same counters for one frame).
+  `MCPEditorState::PluginProtocol` = 10. **New .cpp + header changes → full build, not Live
+  Coding. Uncompiled as of this entry.** Engine APIs relied on (5.7 source, file:line in the
+  `MCPGpuProfile.cpp` header): `GPUProfiler.h:938-977`, `RenderTimer.h:108-117`, `RHIStats.h:70-71`,
+  `RenderCounters.h:49`, `DynamicRHI.h:1301`, `CsvProfiler.h:427-456`, `Future.h:256-267`,
+  `IConsoleManager.h:736-760`, `ShaderCompiler.h:1156,1307`, `PipelineStateCache.h:224`,
+  `EditorViewportClient.h:413,962,1902`, `EditorEngine.h:702`. No `.Build.cs` change (RHI,
+  RenderCore, Engine, UnrealEd, Json, Core — all already dependencies).
+
 - **Protocol 9 — `pie_start` net mode (GAP-119, 2026-12-02).** New
   `Private/Commands/MCPPieNetMode.{h,cpp}`: `net_mode` (standalone|listen|client) /
   `num_clients` (1-64) / `single_process` parsed in `HandleStartPIE` (invalid →

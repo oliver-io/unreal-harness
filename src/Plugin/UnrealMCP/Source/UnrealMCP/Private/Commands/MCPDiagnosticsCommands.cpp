@@ -1,5 +1,6 @@
 #include "Commands/MCPDiagnosticsCommands.h"
 #include "Commands/MCPCommonUtils.h"
+#include "MCPGpuProfile.h"
 
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetRegistry/IAssetRegistry.h"
@@ -34,11 +35,13 @@ TSharedPtr<FJsonObject> FMCPDiagnosticsCommands::HandleCommand(const FString& Co
     if (CommandType == TEXT("editor_perf_snapshot"))     return HandlePerfSnapshot(Params);
     if (CommandType == TEXT("editor_content_browser_refresh"))  return HandleContentBrowserRefresh(Params);
     if (CommandType == TEXT("editor_window_screenshot")) return HandleWindowScreenshot(Params);
+    // Per-frame GPU / thread timing sampler (plugin protocol 10) — MCPGpuProfile.cpp.
+    if (CommandType == TEXT("editor_gpu_sample"))        return MCPGpuProfile::HandleGpuSample(Params);
 
     return FMCPCommonUtils::CreateErrorResponse(
         FString::Printf(TEXT("Unknown diagnostics command: %s"), *CommandType),
         EMCPErrorCode::InvalidArgument,
-        TEXT("Supported diagnostics commands in this build: editor_perf_snapshot, content_browser_refresh, editor_window_screenshot."));
+        TEXT("Supported diagnostics commands in this build: editor_perf_snapshot, editor_content_browser_refresh, editor_window_screenshot, editor_gpu_sample."));
 }
 
 TSharedPtr<FJsonObject> FMCPDiagnosticsCommands::HandlePerfSnapshot(const TSharedPtr<FJsonObject>& /*Params*/)
@@ -86,6 +89,13 @@ TSharedPtr<FJsonObject> FMCPDiagnosticsCommands::HandlePerfSnapshot(const TShare
     GpuObj->SetNumberField(TEXT("vendor_id"), static_cast<double>(GRHIVendorId));
     GpuObj->SetNumberField(TEXT("max_shader_platform"), static_cast<double>(GMaxRHIShaderPlatform));
     ResultObj->SetObjectField(TEXT("gpu"), GpuObj);
+
+    // ── Last frame (plugin protocol 10) ─────────────────────────────────────
+    // The engine's own per-frame counters — the `stat unit` sources: game /
+    // render / RHI thread ms, GPU ms, draw calls, primitives, render resolution,
+    // shader / PSO compiles outstanding. ONE frame; editor_gpu_sample samples a
+    // distribution. Sources and file:line in MCPGpuProfile.cpp.
+    ResultObj->SetObjectField(TEXT("last_frame"), MCPGpuProfile::DescribeLastFrame());
 
     ResultObj->SetBoolField(TEXT("success"), true);
     return ResultObj;
