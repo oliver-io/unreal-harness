@@ -13,6 +13,9 @@ import type { ToolDef, ToolContext } from "../registry/types.ts";
 import { defineTool } from "./_shared.ts";
 import { config } from "../config.ts";
 import { getVideoAnalyzer, type AnalyzeSpec } from "../video/analyzer.ts";
+import { isRetryableStatus, ProviderError } from "../video/retry.ts";
+import type { Envelope } from "../bridge/envelope.ts";
+import { ErrorCode } from "../bridge/errors.ts";
 
 export const videoAnalyzeInput = z.object({
   path: z
@@ -90,13 +93,36 @@ export async function analyzeVideoFile(
     const result = await analyzer.analyze(args.path, spec);
     return { status: "success", result: { ...result, path: args.path } };
   } catch (err) {
-    return {
-      status: "error",
-      error_code: "internal",
-      error: `Video analysis failed: ${err instanceof Error ? err.message : String(err)}`,
-      result: { path: args.path, verdict: "inconclusive" },
-    };
+    return videoAnalysisError(err, args.path);
   }
+}
+
+/**
+ * The envelope for a failed analysis. A provider failure (after the bounded retries of
+ * video/retry.ts, GAP-128) carries `provider_status` (the LAST HTTP status) and `attempts`; a
+ * transient status (429 / 5xx) is `engine_busy` — retry later — anything else `internal`.
+ */
+export function videoAnalysisError(err: unknown, path: string): Envelope & Record<string, unknown> {
+  const result: Record<string, unknown> = { path, verdict: "inconclusive" };
+  let code: string = ErrorCode.INTERNAL;
+  let hint: string | undefined;
+  if (err instanceof ProviderError) {
+    result.provider_status = err.status;
+    result.attempts = err.attempts;
+    result.provider_call = err.what;
+    if (isRetryableStatus(err.status)) {
+      code = ErrorCode.ENGINE_BUSY;
+      hint = `The video provider was unavailable (HTTP ${err.status}) for all ${err.attempts} attempts (backoff with jitter between them). Retry later; nothing is wrong with the recording.`;
+    }
+  }
+  const env: Envelope & Record<string, unknown> = {
+    status: "error",
+    error_code: code,
+    error: `Video analysis failed: ${err instanceof Error ? err.message : String(err)}`,
+    result,
+  };
+  if (hint) env.error_hint = hint;
+  return env;
 }
 
 const videoAnalyze = defineTool({
@@ -112,7 +138,9 @@ const videoAnalyze = defineTool({
     "which frames EXIST; analysis_fps decides how densely the model SAMPLES " +
     "them (~300 tokens per sampled second — default 1, raise only for fast/" +
     "transient events). Requires GEMINI_API_KEY (refused with feature_disabled " +
-    "otherwise). Expect tens of seconds of latency (upload + inference).",
+    "otherwise). Expect tens of seconds of latency (upload + inference). Provider " +
+    "overload (HTTP 429 / 5xx) is retried up to 4 attempts with exponential backoff + " +
+    "jitter; if it persists the error is engine_busy with result.provider_status and attempts.",
   input: videoAnalyzeInput,
   annotations: { readOnlyHint: true },
   handler: (args, _ctx: ToolContext) => analyzeVideoFile(args),

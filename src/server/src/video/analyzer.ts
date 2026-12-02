@@ -18,6 +18,7 @@
 
 import { GoogleGenAI, Type } from "@google/genai";
 import { config } from "../config.ts";
+import { withProviderRetry, type RetryOptions } from "./retry.ts";
 
 export interface AnalyzeSpec {
   /** What SHOULD happen, in plain language. */
@@ -107,19 +108,32 @@ const SYSTEM_PROMPT =
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
+/** The slice of the `@google/genai` client the analyzer uses (a test passes a fake). */
+export type GenAIClient = Pick<GoogleGenAI, "files" | "models">;
+
 export class GoogleGenAIAnalyzer implements VideoAnalyzer {
-  constructor(private readonly apiKey: string) {}
+  /**
+   * `makeClient` / `retry` are test hooks; production builds the real client and retries each
+   * provider call (upload, status poll, generateContent) on 408 / 429 / 5xx with backoff + jitter
+   * (`retry.ts`, GAP-128).
+   */
+  constructor(
+    private readonly apiKey: string,
+    private readonly makeClient: (apiKey: string) => GenAIClient = (apiKey) => new GoogleGenAI({ apiKey }),
+    private readonly retry: RetryOptions = {},
+  ) {}
 
   async analyze(mp4Path: string, spec: AnalyzeSpec): Promise<AnalyzeResult> {
     const model = spec.model?.trim() || config.videoModel;
     const fps = spec.analysisFps && spec.analysisFps > 0 ? spec.analysisFps : config.videoDefaultAnalysisFps;
-    const ai = new GoogleGenAI({ apiKey: this.apiKey });
+    const ai = this.makeClient(this.apiKey);
 
     // 1. Upload (Files API) and wait until the service has processed it.
-    const uploaded = await ai.files.upload({
-      file: mp4Path,
-      config: { mimeType: "video/mp4" },
-    });
+    const uploaded = await withProviderRetry(
+      "file upload",
+      () => ai.files.upload({ file: mp4Path, config: { mimeType: "video/mp4" } }),
+      this.retry,
+    );
     const fileName = uploaded.name ?? "";
     try {
       let file = uploaded;
@@ -131,7 +145,7 @@ export class GoogleGenAIAnalyzer implements VideoAnalyzer {
           );
         }
         await sleep(2000);
-        file = await ai.files.get({ name: fileName });
+        file = await withProviderRetry("file status poll", () => ai.files.get({ name: fileName }), this.retry);
       }
       if (file.state !== "ACTIVE" || !file.uri) {
         throw new Error(`Gemini file upload failed (state=${file.state ?? "unknown"})`);
@@ -151,7 +165,7 @@ export class GoogleGenAIAnalyzer implements VideoAnalyzer {
         `\nWatch the video and report the verdict, a summary, and every timestamped ` +
         `divergence from the expected behaviour.`;
 
-      const response = await ai.models.generateContent({
+      const response = await withProviderRetry("generateContent", () => ai.models.generateContent({
         model,
         contents: [
           {
@@ -170,7 +184,7 @@ export class GoogleGenAIAnalyzer implements VideoAnalyzer {
           responseMimeType: "application/json",
           responseSchema: RESPONSE_SCHEMA,
         },
-      });
+      }), this.retry);
 
       const text = response.text;
       if (!text) {
