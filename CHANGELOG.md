@@ -5,6 +5,16 @@ same change that alters behavior.
 
 ## Unreleased
 
+- **GAP-126 / GAP-127 / GAP-128 (2026-12-02)** — `gpu/csv.ts` reads the CSV capture's column
+  list from the trailing header and aligns rows from the start (the profiler appends columns
+  mid-capture; rows were read shifted → impossible pass timings in `editor_gpu_sample` /
+  `editor_gpu_compare`); whole-frame `gpu_ms` / `frame_ms` unaffected. `editor_gpu_compare.metrics`
+  is now an object keyed by metric name (like `editor_gpu_sample`); `passes` stays a list.
+  `video_analyze` / `pie_analyze`: provider calls retried on 408/429/5xx (4 attempts, exponential
+  backoff + full jitter, `video/retry.ts`); a final failure is `engine_busy` / `internal` with
+  `result.provider_status`, `attempts`, `provider_call`. Tests: `test/gpu_fixtures.test.ts`
+  (recorded captures in `test/fixtures/gpu/`), `test/video_retry.test.ts`. Server restart only.
+
 - **GAP-123 (2026-12-02)** — GPU profiling. New `editor_gpu_sample` (bridge tool; composite
   handler in `domains/editor_gpu.ts`): optional pose parked through `pie_capture_from_pose`
   (restore:false, render:"window", handed back after), plugin sampler started and polled

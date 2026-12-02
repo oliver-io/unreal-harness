@@ -2655,7 +2655,7 @@ done by hand against a different project's editor.
      false, label: "base"}` → ids A1, A2. Then `actor_spawn {world: "pie", class_path:
      "/Script/Engine.PointLight", location: <8 points in front of P>}` ×8. Candidate: 2 more samples, same
      pose and settings, `label: "lights"` → B1, B2. `editor_gpu_compare {baseline: [A1, A2], candidate:
-     [B1, B2]}` → `metrics[gpu_ms].verdict: "increase"`, `delta` > `noise_ms`, a lighting / shadow pass
+     [B1, B2]}` → `metrics.gpu_ms.verdict: "increase"`, `delta` > `noise_ms`, a lighting / shadow pass
      (`Lights`, `ShadowDepths`, … — whatever this project's renderer names them) at the top of `passes[]`;
      `editor_gpu_compare {baseline: [A1], candidate: [A2]}` → `gpu_ms` `inconclusive`. Every sample:
      `pose_capture.pose_verified: true`, its PNG shows the pose; `warnings[]` read (vsync / throttle /
@@ -2709,3 +2709,45 @@ done by hand against a different project's editor.
   (`ApplyViewMode`, `ShowFlags.cpp:292-406`, bypassing the cheat-manager gate), waits for
   `GShaderCompilingManager` to drain, reports the mode read back from the client, and restores it — plus a
   protocol bump and a GUI test.
+
+## GAP-126 — `editor_gpu_sample` / `editor_gpu_compare` GPU passes showed impossible values (SlateUI 111 ms, Unaccounted −328 ms deltas) — FIXED 2026-12-02 (server restart)
+- **Symptom (first live use, build 34):** an A/B of 3+3 runs reported `SlateUI` baseline 111.092 ms against a
+  ~17 ms frame, `Unaccounted` deltas of −50 … −328 ms, `VirtualTextureUpdate` / `MotionBlur` ±190 / ±128 ms and a
+  spurious `BasePass` "decrease". Whole-frame `gpu_ms` was steady.
+- **Root cause (server, not the plugin):** `parseCsvProfile` in `src/server/src/gpu/csv.ts` (as committed in
+  `42e2d0d`, `:59` header, `:76` the slice) took the column list from the FIRST header row and read each row's values from its END
+  (`fields.slice(fields.length - columns.length)`). The engine's CSV writer APPENDS a column when a series first
+  reports mid-capture (`FCsvStreamWriter::FinalizeNextRow` / `Finalize`, `CsvProfiler.cpp:2875-2885, 2955-2970` —
+  the trailing header is the complete list, the first one its prefix), so later rows are wider: every widened
+  row was read shifted by 1-3 columns, landing integer counters in GPU columns (≈2200 "ms" in `GPU/SlateUI` on
+  ~45 of 300 rows of one run). The compare then averaged per-run means correctly — of corrupted runs. Reproduced
+  from the 30 recorded captures under the project's `Saved/Profiling/MCPGpuSample/`: e.g. a capture with rows of
+  47-50 fields against a 47-field first header; the old alignment reproduces the recorded SlateUI mean 331.817 ms
+  exactly. The plugin's capture is correct.
+- **Fix:** the parser uses the last EVENTS header and aligns rows from the start (field 1 = column 0), padding a
+  short row with 0 (that series had not reported yet). Verified on all 30 recorded captures: CSV `FrameTime` mean
+  = the sampler's `frame_ms` mean (±0.03 ms), largest pass ≈3.4 ms, passes sum to `gpu_ms` − 0.2…0.6 ms.
+- **Tests:** `src/server/test/gpu_fixtures.test.ts` on six anonymised recorded captures
+  (`src/server/test/fixtures/gpu/`, + `recorded.json` = what the tools returned before the fix): the old alignment
+  reproduces 331.817; the fixed parse matches `frame_ms`, passes sum under `gpu_ms`, no pass mean > a frame, the
+  four bad passes' deltas < 1 ms; whole-frame `gpu_ms` / `frame_ms` compare rows are identical with either parse
+  (that path never reads the CSV). Synthetic case in `test/gpu_profile.test.ts`.
+- **Re-check live:** see GAP-123 step 4 and the checkpoint; earlier stored samples must be re-taken (the server
+  parses at sample time).
+
+## GAP-127 — `editor_gpu_compare` returned `metrics` as a list, `editor_gpu_sample` as an object — FIXED 2026-12-02 (server restart)
+- `editor_gpu_compare.metrics` is now an object keyed by metric name (`metrics.gpu_ms`), like the sample's. Each
+  row keeps its `metric` field. `passes` stays a list in both tools — its order is the information. Test:
+  `gpu_fixtures.test.ts`. Description + USAGE §2.17 updated.
+
+## GAP-128 — `video_analyze` failed outright on one provider HTTP 503 — FIXED 2026-12-02 (server restart)
+- **Symptom:** two `video_analyze` calls failed with the provider's 503 (transient overload) — no retry existed
+  (`src/server/src/video/analyzer.ts`: upload, status poll and `generateContent` were single calls).
+- **Fix:** `src/server/src/video/retry.ts` `withProviderRetry`: 408 / 429 / 5xx (the `@google/genai` `ApiError`
+  numeric `status`) retried, 4 attempts total, full-jitter backoff with a 2 s ceiling doubling to 20 s; other
+  errors are not retried. Giving up throws `ProviderError` {status (the LAST one), attempts, call}; `video_analyze`
+  / `pie_analyze` answer `engine_busy` (transient status, with a hint) or `internal`, with
+  `result.provider_status`, `attempts`, `provider_call`. The transient upload is still deleted.
+- **Tests:** `src/server/test/video_retry.test.ts` (mocked client: 503→success, persistent 503 with status in
+  the error, 400 not retried, backoff schedule).
+
