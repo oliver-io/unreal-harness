@@ -18,7 +18,7 @@
 
 import { GoogleGenAI, Type } from "@google/genai";
 import { config } from "../config.ts";
-import { withProviderRetry, type RetryOptions } from "./retry.ts";
+import { providerStatus, withProviderRetry, type RetryOptions } from "./retry.ts";
 
 export interface AnalyzeSpec {
   /** What SHOULD happen, in plain language. */
@@ -114,8 +114,9 @@ export type GenAIClient = Pick<GoogleGenAI, "files" | "models">;
 export class GoogleGenAIAnalyzer implements VideoAnalyzer {
   /**
    * `makeClient` / `retry` are test hooks; production builds the real client and retries each
-   * provider call (upload, status poll, generateContent) on 408 / 429 / 5xx with backoff + jitter
-   * (`retry.ts`, GAP-128).
+   * provider call (upload, status poll, generateContent) on 408 / 429 / 5xx (GAP-128) and on
+   * transport failures — reset / closed socket, refused, DNS, timeout (GAP-129) — with backoff +
+   * jitter (`retry.ts`). A repeated generateContent may be billed twice; it changes no state.
    */
   constructor(
     private readonly apiKey: string,
@@ -129,13 +130,34 @@ export class GoogleGenAIAnalyzer implements VideoAnalyzer {
     const ai = this.makeClient(this.apiKey);
 
     // 1. Upload (Files API) and wait until the service has processed it.
-    const uploaded = await withProviderRetry(
-      "file upload",
-      () => ai.files.upload({ file: mp4Path, config: { mimeType: "video/mp4" } }),
-      this.retry,
-    );
-    const fileName = uploaded.name ?? "";
+    //
+    // The upload is NOT idempotent as the SDK does it (a resumable start + chunk POSTs + finalize; a
+    // fresh call starts a new upload), and a transport failure (GAP-129) can lose the RESPONSE of an
+    // upload the provider completed. Re-uploading blindly would then park an orphan copy of the
+    // footage in the provider's store (Files expire after ~48 h, but this module promises not to
+    // leave footage there). So the upload carries a client-chosen resource name: a retry first
+    // probes that name and reuses the file if the earlier attempt landed, a 409 on re-upload means
+    // the same, and the `finally` below deletes by that name even when the upload call itself failed.
+    const uploadName = `files/mcpvid-${crypto.randomUUID().replace(/-/g, "")}`; // 39-char id ≤ 40
+    let fileName = "";
     try {
+      const uploaded = await withProviderRetry(
+        "file upload",
+        async (attempt) => {
+          if (attempt > 1) {
+            const existing = await ai.files.get({ name: uploadName }).catch(() => undefined);
+            if (existing?.name) return existing;
+          }
+          try {
+            return await ai.files.upload({ file: mp4Path, config: { mimeType: "video/mp4", name: uploadName } });
+          } catch (err) {
+            if (attempt > 1 && providerStatus(err) === 409) return await ai.files.get({ name: uploadName });
+            throw err;
+          }
+        },
+        this.retry,
+      );
+      fileName = uploaded.name ?? uploadName;
       let file = uploaded;
       const deadline = Date.now() + config.videoUploadTimeoutMs;
       while (file.state === "PROCESSING") {
@@ -195,9 +217,8 @@ export class GoogleGenAIAnalyzer implements VideoAnalyzer {
     } finally {
       // The upload is transient by design — never leave gameplay footage parked
       // in the provider's file store.
-      if (fileName) {
-        await ai.files.delete({ name: fileName }).catch(() => {});
-      }
+      // `fileName` is empty when the upload call failed — the upload may still have landed.
+      await ai.files.delete({ name: fileName || uploadName }).catch(() => {});
     }
   }
 }

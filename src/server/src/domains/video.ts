@@ -99,18 +99,26 @@ export async function analyzeVideoFile(
 
 /**
  * The envelope for a failed analysis. A provider failure (after the bounded retries of
- * video/retry.ts, GAP-128) carries `provider_status` (the LAST HTTP status) and `attempts`; a
- * transient status (429 / 5xx) is `engine_busy` — retry later — anything else `internal`.
+ * video/retry.ts) carries `failure` — "provider_status" (the provider answered with an HTTP error;
+ * `provider_status` is the LAST one, GAP-128), "transport" (no HTTP answer: reset / closed socket,
+ * refused, DNS, timeout; `transport_error` is the code, GAP-129) or "other" — plus `attempts` and
+ * `provider_call`. A transient failure (retryable status, or transport) is `engine_busy` — retry
+ * later — anything else `internal`.
  */
 export function videoAnalysisError(err: unknown, path: string): Envelope & Record<string, unknown> {
   const result: Record<string, unknown> = { path, verdict: "inconclusive" };
   let code: string = ErrorCode.INTERNAL;
   let hint: string | undefined;
   if (err instanceof ProviderError) {
+    result.failure = err.kind === "status" ? "provider_status" : err.kind;
     result.provider_status = err.status;
+    if (err.kind === "transport") result.transport_error = err.transport;
     result.attempts = err.attempts;
     result.provider_call = err.what;
-    if (isRetryableStatus(err.status)) {
+    if (err.kind === "transport") {
+      code = ErrorCode.ENGINE_BUSY;
+      hint = `The connection to the video provider failed without an HTTP response (${err.transport}) on all ${err.attempts} attempts (backoff with jitter between them) — a network / transport problem, not a provider status. Check connectivity and retry; nothing is wrong with the recording.`;
+    } else if (isRetryableStatus(err.status)) {
       code = ErrorCode.ENGINE_BUSY;
       hint = `The video provider was unavailable (HTTP ${err.status}) for all ${err.attempts} attempts (backoff with jitter between them). Retry later; nothing is wrong with the recording.`;
     }
@@ -139,8 +147,10 @@ const videoAnalyze = defineTool({
     "them (~300 tokens per sampled second — default 1, raise only for fast/" +
     "transient events). Requires GEMINI_API_KEY (refused with feature_disabled " +
     "otherwise). Expect tens of seconds of latency (upload + inference). Provider " +
-    "overload (HTTP 429 / 5xx) is retried up to 4 attempts with exponential backoff + " +
-    "jitter; if it persists the error is engine_busy with result.provider_status and attempts.",
+    "overload (HTTP 408 / 429 / 5xx) and transport failures (reset / closed socket, refused, " +
+    "DNS, timeout) are retried up to 4 attempts with exponential backoff + jitter; if it " +
+    "persists the error is engine_busy with result.failure ('provider_status' | 'transport'), " +
+    "provider_status / transport_error and attempts.",
   input: videoAnalyzeInput,
   annotations: { readOnlyHint: true },
   handler: (args, _ctx: ToolContext) => analyzeVideoFile(args),
