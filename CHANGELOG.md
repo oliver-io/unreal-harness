@@ -5,6 +5,17 @@ same change that alters behavior.
 
 ## Unreleased
 
+- **GAP-119 (2026-12-02)** — `pie_start` takes `net_mode` (`standalone` | `listen` | `client`),
+  `num_clients` (int 1-64) and `single_process` (bool), all optional with no default: each is
+  forwarded only when given, so a call without them sends the old payload. Gated on plugin
+  protocol 9 (`PLUGIN_PROTOCOL.pieNetMode`) — below it an override is refused with
+  `feature_disabled`, nothing sent (an older binary would silently play the Play settings' net
+  mode); a plain `pie_start` is never gated. `pie_start` / `pie_get_state` descriptions document
+  the result fields, the `asset_dirty` refusal for a separate-process override, and the
+  first-PIE-world targeting (GAP-120). `tests/harness/tool_schemas.json` regenerated. Test:
+  `test/pie_net_mode.test.ts`. Takes effect on server restart; the parameters work once the
+  plugin is rebuilt (plugin CHANGELOG).
+
 - **GAP-118 (2026-11-30)** — `actor_spawn`'s `rotation` / `scale` descriptions now state the
   optional-transform contract (omitted = the class's own root rotation/scale; the payload
   carries no default). No wire change — the server already omitted unset optionals; the

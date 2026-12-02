@@ -95,6 +95,7 @@ async function takeoverAndStart(
   inViewport: boolean,
   failOnBlueprintErrors: boolean,
   signal: AbortSignal | undefined,
+  netMode: PieNetModeArgs = {},
 ): Promise<Envelope> {
   if (await editorPieRunning(conn)) {
     await conn.sendCommand("pie_stop", {}); // best-effort; async end
@@ -120,7 +121,18 @@ async function takeoverAndStart(
   if (mapPath) params.map_path = mapPath;
   if (inViewport) params.in_viewport = true;
   if (failOnBlueprintErrors) params.fail_on_blueprint_errors = true;
+  // Net mode (GAP-119): forwarded only when given — omitted keeps the editor's Play settings.
+  if (netMode.net_mode !== undefined) params.net_mode = netMode.net_mode;
+  if (netMode.num_clients !== undefined) params.num_clients = netMode.num_clients;
+  if (netMode.single_process !== undefined) params.single_process = netMode.single_process;
   return conn.sendCommand("pie_start", params);
+}
+
+/** pie_start's optional per-session net mode (GAP-119); every field absent = the editor's Play settings. */
+interface PieNetModeArgs {
+  net_mode?: "standalone" | "listen" | "client";
+  num_clients?: number;
+  single_process?: boolean;
 }
 
 function sessionOf(ctx: ToolContext): string {
@@ -268,7 +280,19 @@ const pieStart = defineTool({
     "is created shown without activation, unfocused, at the bottom of the z-order; " +
     "'engine_default' (the engine's own window, which activates), " +
     "'engine_default_multi_client' (unattended, but several PIE clients need the engine's " +
-    "windows) or 'level_viewport' (in_viewport).",
+    "windows) or 'level_viewport' (in_viewport). " +
+    "NET MODE (plugin protocol 9): net_mode 'standalone' | 'listen' (the first PIE instance is a " +
+    "listen server with a local player, further clients connect to it) | 'client' (every instance " +
+    "is a client of a dedicated server), num_clients (1-64) and single_process override the editor's " +
+    "Play settings for THIS session only (the settings themselves are never written); all omitted = " +
+    "the Play settings, exactly as before. The result reports net_mode, num_clients, single_process, " +
+    "net_mode_source ('request' | 'editor_settings') and launches_separate_process. single_process " +
+    "false with more than one client or net_mode 'client' starts separate processes, which makes the " +
+    "engine save every dirty package first behind a blocking prompt — such an override is refused " +
+    "(asset_dirty, dirty_packages[]) while anything is unsaved; pass single_process:true instead. " +
+    "With several PIE worlds most tools act on the FIRST one (under 'client' + single_process that is " +
+    "the windowless dedicated server) — pie_get_state lists worlds[] and world_targeting; there is no " +
+    "world selector yet (docs/BUGS.md GAP-120).",
   input: z.object({
     map_path: z
       .string()
@@ -301,8 +325,48 @@ const pieStart = defineTool({
           "window. Use when the editor viewport is being Pixel-Streamed (a remote " +
           "viewer can only see in-viewport PIE).",
       ),
+    net_mode: z
+      .enum(["standalone", "listen", "client"])
+      .optional()
+      .describe(
+        "Net mode for THIS session (plugin protocol 9): 'standalone' (no networking), 'listen' " +
+          "(the first PIE instance hosts as a listen server; further clients connect to it) or " +
+          "'client' (all instances are clients of a dedicated server — in-process and windowless " +
+          "with single_process, else a separate process). Omit to use the editor's Play settings.",
+      ),
+    num_clients: z
+      .number()
+      .int()
+      .min(1)
+      .max(64)
+      .optional()
+      .describe(
+        "Number of PIE client instances (1-64) for THIS session; a dedicated server is not counted. " +
+          "Omit to use the editor's Play settings.",
+      ),
+    single_process: z
+      .boolean()
+      .optional()
+      .describe(
+        "true: every instance (and the dedicated server) runs inside the editor process — no save " +
+          "prompt, every world visible to the harness. false: extra clients and the dedicated server " +
+          "are separate processes (refused while packages are unsaved). Omit to use the editor's Play settings.",
+      ),
   }),
   handler: async (args, ctx: ToolContext) => {
+    const netMode: PieNetModeArgs = {};
+    if (args.net_mode !== undefined) netMode.net_mode = args.net_mode;
+    if (args.num_clients !== undefined) netMode.num_clients = args.num_clients;
+    if (args.single_process !== undefined) netMode.single_process = args.single_process;
+    if (Object.keys(netMode).length > 0) {
+      // An older plugin ignores these and silently plays the Play settings' net mode.
+      const tooOld = await pluginTooOld(
+        ctx.conn,
+        PLUGIN_PROTOCOL.pieNetMode,
+        "pie_start net_mode/num_clients/single_process",
+      );
+      if (tooOld) return tooOld;
+    }
     if (args.fail_on_blueprint_errors) {
       // An older plugin ignores the flag and would start PIE (and open the dialog).
       const tooOld = await pluginTooOld(
@@ -362,6 +426,7 @@ const pieStart = defineTool({
       args.in_viewport,
       args.fail_on_blueprint_errors,
       ctx.signal,
+      netMode,
     );
     if (startEnv.status === "error") {
       // Don't hold a lease we couldn't use — release so the next agent proceeds.
@@ -670,8 +735,13 @@ const pieGetState = defineTool({
     "engine_would_throttle, setting_throttle_cpu_when_not_foreground, app_foreground, " +
     "app_has_focus, all_windows_minimized}, frame_rate{fps, avg_frame_ms, max_frame_ms, frames, " +
     "window_seconds, pie_active, sampled_ms_ago}} and pie_window {exists, created_by_harness, " +
-    "minimized, cloaked (another virtual desktop), foreground, client_size{x,y}}. Read-only — " +
-    "does not affect the lease.",
+    "minimized, cloaked (another virtual desktop), foreground, client_size{x,y}}. Plugin protocol 9, " +
+    "while PIE runs: net_mode {net_mode, num_clients, single_process, launch_separate_server_setting, " +
+    "server_in_separate_process, pie_instances, client_instances_created} of the running session, " +
+    "worlds[] {pie_instance, world_name, net_mode (standalone|dedicated_server|listen_server|client), " +
+    "has_authority, has_viewport, local_players, first} and — with more than one PIE world — " +
+    "world_targeting {first_pie_world, note}: which world each tool acts on (no selector yet, GAP-120). " +
+    "Read-only — does not affect the lease.",
   input: z.object({
     random_string: z
       .string()

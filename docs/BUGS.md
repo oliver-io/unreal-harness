@@ -2506,3 +2506,65 @@ done by hand against a different project's editor.
   root scale and `scale_source: "class_default"`; spawn it without `scale` → `actor_inspect` root relative
   scale equals the CDO's; spawn with `scale: {x:2,y:2,z:2}` → (2,2,2); spawn with `rotation: {pitch:-50,yaw:30,roll:0}`
   → rotation round-trips (GAP-005 still holds). Delete the test actors; do not save the level.
+
+## GAP-119 — `pie_start` could only play the editor's saved net mode (no listen / dedicated-server session from the harness) — FIXED 2026-12-02 (plugin rebuild + server restart)
+- **Symptom:** a game-agnostic multiplayer check (a listen server, or clients of a dedicated server) needed a
+  human to change Editor Preferences → Play → Multiplayer Options first; `pie_start` always played whatever
+  those per-user settings said (shipped default: standalone, 1 client).
+- **Root cause:** `HandleStartPIE` (`MCPAutomationCommands.cpp`) built `FRequestPlaySessionParams` with
+  `EditorPlaySettings` null, so `UEditorEngine::RequestPlaySession` (`PlayLevel.cpp:977-992`, UE 5.7) copied
+  the `ULevelEditorPlaySettings` CDO. There was no parameter to vary it.
+- **Fix:** `pie_start` takes `net_mode` (`standalone` | `listen` | `client` — client = every instance is a
+  client of a dedicated server), `num_clients` (1-64) and `single_process`; all omitted = the old request,
+  byte for byte. New `Private/Commands/MCPPieNetMode.{h,cpp}`: parse (invalid → `invalid_argument`),
+  overlay on the CDO, and — only when overriding — hand a transient copy of the CDO with the three setters
+  applied to `SessionParams.EditorPlaySettings` (the engine copies it again; the persistent settings are
+  never written). An override that would run a separate process (`single_process:false` with more than one
+  client or `client`; the engine's predicate, `PlayLevel.cpp:1161-1177`) is refused with `asset_dirty`
+  (`dirty_packages[]`, `untitled_map`) while anything is unsaved: the engine would first call
+  `SaveDirtyPackages` with a prompt (`:1017-1052`) — a modal hang for an unattended caller. Result:
+  `net_mode`, `num_clients`, `single_process`, `net_mode_source`, `launches_separate_process`,
+  `launch_separate_server_setting`, `net_mode_note`. `pie_get_state` (running): `net_mode` {…} read back
+  from `GetPlayInEditorSessionInfo()`, `worlds[]` {pie_instance, world_name, net_mode, has_authority,
+  has_viewport, local_players, first}, `world_targeting` when several worlds run. The unattended PIE window
+  follows the session's client count (`MCPUnattended::...ForClients`). Plugin protocol 9; the server refuses
+  the three parameters below it (`feature_disabled`, nothing sent) — an older binary would silently play
+  the Play settings' mode.
+- **Tests:** `src/server/test/pie_net_mode.test.ts` (13) — wire forwarding only when given, schema refusals,
+  protocol-8 gate, C++ source contract (CDO copy never written, parse/refuse order, dirty refusal predicate,
+  window client count, pie_get_state fields).
+- **Verify live (after the consuming project's next full build syncs the plugin, then a server restart):**
+  1. `mcp_status` → `protocol: 9`.
+  2. Default: `pie_start {}` → `net_mode_source: "editor_settings"`, `net_mode`/`num_clients` = the Play
+     settings (standalone/1 unless the user changed them), `pie_window` as before; `pie_get_state` →
+     `worlds` has 1 entry `net_mode: "standalone"`, `first: true`, no `world_targeting`; `pie_query` works.
+     `pie_stop`.
+  3. `pie_start {net_mode: "listen", num_clients: 2, single_process: true}` → `net_mode: "listen"`,
+     `launches_separate_process: false`; poll `pie_get_state` → `net_mode.net_mode: "listen"`,
+     `worlds` 2 entries: [0] `listen_server`, `has_authority: true`, `has_viewport: true`, `first: true`;
+     [1] `client`, `has_authority: false`; `world_targeting` present. `pie_stop`.
+  4. `pie_start {net_mode: "client", num_clients: 1, single_process: true}` → `worlds` 2 entries: [0]
+     `dedicated_server`, `has_viewport: false`, `local_players: 0`; [1] `client` with a viewport and 1 local
+     player; `net_mode.server_in_separate_process: false`. `pie_stop`.
+  5. With a dirty package: `pie_start {net_mode: "client", single_process: false}` → `asset_dirty`, nothing
+     started, lease released. `pie_start {net_mode: "fast"}` → `invalid_params` at the server.
+  6. After every step: Editor Preferences → Play → Net Mode / Number of Players / Run Under One Process are
+     unchanged (the override is per session).
+
+## GAP-120 — multi-world PIE has no world selector: most tools act on the FIRST PIE world — OPEN
+- **Context:** since GAP-119 a session can run several PIE worlds (listen server + clients; dedicated server
+  + clients). The tools choose a world by different rules, none selectable:
+  - FIRST PIE context: `pie_query`, `editor_console_exec`, `editor_python_run` (exec world),
+    `pie_inject_input_action` (errors on a server world: no local player), `ai_*`, `kinematics_*`,
+    `pie_get_state` `world_name`;
+  - AUTHORITY world: `actor_spawn world:"pie"`, Python `mcp_pie_world` (none when the server is out of
+    process);
+  - first world with a VIEWPORT: `pie_send_keystrokes` / `pie_send_mouse`, `mcp_widget_rect`;
+  - `GEngine->GameViewport`: `editor_screenshot`; first local player controller: `pie_capture_from_pose`;
+  - `navigation_*` prefers the authority world with nav data; `gas_effect_apply` uses `GEditor->PlayWorld`.
+  Under `net_mode: "client"` + `single_process` the first PIE world is the windowless dedicated server, so
+  the first-context tools read the server.
+- **Workaround:** `pie_get_state` `worlds[]` + `world_targeting` say which world is first and what each
+  family targets.
+- **Wanted:** one shared world selector (`pie_instance` or `server`/`client:N`) honoured by every PIE-world
+  tool, plus a protocol gate — not small, deliberately not bundled with GAP-119.

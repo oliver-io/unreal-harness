@@ -95,6 +95,13 @@ export const PLUGIN_PROTOCOL = {
    * binary the script raises NameError / AttributeError itself.
    */
   widgetGeometry: 8,
+  /**
+   * pie_start net_mode / num_clients / single_process — a per-session override of the
+   * editor's Play settings (GAP-119) — and pie_get_state net_mode / worlds[] /
+   * world_targeting. GATED: an older binary ignores the parameters and silently plays
+   * whatever the Play settings say (standalone by default).
+   */
+  pieNetMode: 9,
 } as const;
 
 /**

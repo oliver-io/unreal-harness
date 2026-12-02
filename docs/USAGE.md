@@ -186,7 +186,7 @@ How it works, for maintainers: `FSlateApplication::AddModalWindow` broadcasts `G
 
 ### 1.11. Server and plugin are deployed separately — plugin protocol level
 
-The MCP server restarts in a second; the plugin changes only when the consuming project rebuilds it. A new server therefore routinely talks to an older plugin binary, and a parameter the old binary has never heard of would simply be ignored by it. So the plugin reports a feature level — `mcp_status.result.protocol` (absent = 1) — and **a parameter that changes what happens is refused with `feature_disabled` when the loaded plugin is too old**, before anything is sent: `actor_spawn world:"pie"`, `pie_send_keystrokes game_only`, `pie_start fail_on_blueprint_errors`, `editor_python_run session`, `bp_inspect graph_guid` / `node_guid`, `asset_save dry_run` / `include_maps:false`, `editor_modal_dismiss` (all level 2); `statetree_transition_add index` (level 3); `pie_capture_from_pose` as a whole (level 4 — every earlier binary read the pose as the world origin and reported success, §2.18); the `navigation_*` tools (level 5 — an older binary does not know the commands, §2.24); `editor_set_unattended` and `pie_capture_from_pose render:"offscreen"|"window"` / `width` / `height` / `require_ui` (level 6 — unattended mode, §1.15). Level 5 is also the **wire framing** level (§1.14): below it the server refuses any command that could crash the old plugin's read loop. `bp_set_component_property dry_run` needs level 5 too but is not checked by the server — an older binary refuses it itself (`dry_run_unsupported`). Level 7 is the same kind: `mesh_set_collision` without `shape` (a trace-flag-only change) and its `dry_run`, and `pie_send_mouse event_type:"wheel"` — an older binary refuses each itself (`Missing required param: shape` / `dry_run_unsupported` / `Invalid event_type`), nothing applied. `pie_stop restore_editor_map` degrades instead of refusing: PIE is still stopped, and the restore is skipped with the reason when the plugin is below level 3 (§2.18). Parameters that only add reporting need no check. Authors: bump `MCPEditorState::PluginProtocol` and add a `PLUGIN_PROTOCOL` entry (`src/server/src/domains/_shared.ts`) when a command gains such a parameter, and guard the tool with `pluginTooOld`.
+The MCP server restarts in a second; the plugin changes only when the consuming project rebuilds it. A new server therefore routinely talks to an older plugin binary, and a parameter the old binary has never heard of would simply be ignored by it. So the plugin reports a feature level — `mcp_status.result.protocol` (absent = 1) — and **a parameter that changes what happens is refused with `feature_disabled` when the loaded plugin is too old**, before anything is sent: `actor_spawn world:"pie"`, `pie_send_keystrokes game_only`, `pie_start fail_on_blueprint_errors`, `editor_python_run session`, `bp_inspect graph_guid` / `node_guid`, `asset_save dry_run` / `include_maps:false`, `editor_modal_dismiss` (all level 2); `statetree_transition_add index` (level 3); `pie_capture_from_pose` as a whole (level 4 — every earlier binary read the pose as the world origin and reported success, §2.18); the `navigation_*` tools (level 5 — an older binary does not know the commands, §2.24); `editor_set_unattended` and `pie_capture_from_pose render:"offscreen"|"window"` / `width` / `height` / `require_ui` (level 6 — unattended mode, §1.15); `pie_start net_mode` / `num_clients` / `single_process` (level 9 — an older binary plays the Play settings' net mode, §2.18). Level 5 is also the **wire framing** level (§1.14): below it the server refuses any command that could crash the old plugin's read loop. `bp_set_component_property dry_run` needs level 5 too but is not checked by the server — an older binary refuses it itself (`dry_run_unsupported`). Level 7 is the same kind: `mesh_set_collision` without `shape` (a trace-flag-only change) and its `dry_run`, and `pie_send_mouse event_type:"wheel"` — an older binary refuses each itself (`Missing required param: shape` / `dry_run_unsupported` / `Invalid event_type`), nothing applied. `pie_stop restore_editor_map` degrades instead of refusing: PIE is still stopped, and the restore is skipped with the reason when the plugin is below level 3 (§2.18). Parameters that only add reporting need no check. Authors: bump `MCPEditorState::PluginProtocol` and add a `PLUGIN_PROTOCOL` entry (`src/server/src/domains/_shared.ts`) when a command gains such a parameter, and guard the tool with `pluginTooOld`.
 
 ### 1.12. Driving the harness from a shell (Git Bash, scripts, curl)
 
@@ -953,7 +953,7 @@ on the MCP server serializes builds:
 
 | Tool | Behavior |
 |---|---|
-| `pie_start(map_path?, requester?, fail_on_blueprint_errors?, in_viewport?)` / `pie_stop(session_id?, restore_editor_map?)` | Lifecycle (lease-serialized — see below). `map_path` replaces the editor's loaded map and it **stays** loaded — see **The map `pie_start` loads stays loaded** |
+| `pie_start(map_path?, requester?, fail_on_blueprint_errors?, in_viewport?, net_mode?, num_clients?, single_process?)` / `pie_stop(session_id?, restore_editor_map?)` | Lifecycle (lease-serialized — see below). `map_path` replaces the editor's loaded map and it **stays** loaded — see **The map `pie_start` loads stays loaded**. `net_mode`/`num_clients`/`single_process` override the Play settings for one session — see **Net mode** |
 | `pie_lease_release(force?, stop_pie?)` | Release the PIE lease and report who held it; `force: true` takes it from a dead/stuck holder |
 | `pie_get_state` | Current PIE state (running, world info), the editor's loaded map (`editor_map`, `editor_map_dirty`, `editor_map_before_pie_start`) + the full lease/queue readout; protocol 6+: `unattended` {throttle, frame_rate} and `pie_window` {minimized, cloaked, foreground, …} (§1.15) |
 | `pie_query(query?, filter?, limit?)` | Read the **live PIE world** — the editor-world actor tools never see PIE-spawned actors. `query`: `summary` (default), `players`/`player`/`pawn` (piloted pawn + camera POV), `actors` (substring-filtered, capped by `limit`), `all` |
@@ -1179,6 +1179,34 @@ session (one agent = one session). Behaviour an agent must handle:
   `_TAKEOVER_TIMEOUT_MS` / `_LIVENESS_POLL_MS` / `_STARTUP_GRACE_MS` /
   `_EDITOR_DOWN_GRACE_MS` / `_HOLDER_IDLE_MS` (0 disables the idle rule) /
   `_WAITER_IDLE_MS`, and `UNREAL_MCP_SESSION_GONE_GRACE_MS`.
+
+**Net mode (`pie_start net_mode / num_clients / single_process`, plugin protocol 9, GAP-119).**
+Omitted, `pie_start` plays the editor's Play settings (Editor Preferences → Play → Multiplayer
+Options; shipped default standalone, 1 client) exactly as before. Any of the three overrides
+them **for that session only** — the plugin hands the engine a transient copy of the settings
+(`FRequestPlaySessionParams::EditorPlaySettings`); the user's settings are never written.
+
+| `net_mode` | PIE worlds (single process) |
+|---|---|
+| `standalone` | `num_clients` independent games, no networking |
+| `listen` | world 0 is a listen server **with a local player and viewport**; the other `num_clients - 1` are clients connected to it |
+| `client` | world 0 is a **windowless dedicated server** (no local player), then `num_clients` clients |
+
+`single_process: false` runs extra clients and the dedicated server as separate processes the
+harness cannot see; the engine then saves every dirty package first behind a blocking prompt,
+so an override that would do that is refused with `asset_dirty` (`dirty_packages[]`,
+`untitled_map`) while anything is unsaved — prefer `single_process: true`. The result reports
+`net_mode`, `num_clients`, `single_process`, `net_mode_source` (`request` | `editor_settings`),
+`launches_separate_process`, `launch_separate_server_setting` (the user's "Launch Separate
+Server", not overridden). While PIE runs, `pie_get_state` adds `net_mode` {…} read back from the
+running session, `worlds[]` {`pie_instance`, `world_name`, `net_mode`
+(`standalone`|`dedicated_server`|`listen_server`|`client`), `has_authority`, `has_viewport`,
+`local_players`, `first`} and, with more than one world, `world_targeting`. **There is no world
+selector yet (GAP-120):** `pie_query`, `editor_console_exec`, `editor_python_run`,
+`pie_inject_input_action`, `ai_*`, `kinematics_*` act on the FIRST PIE world — under `client`
+that is the dedicated server; `actor_spawn world:"pie"` uses the authority world; the input
+tools the first world with a viewport. Below protocol 9 the server refuses the three parameters
+(`feature_disabled`): an older binary would ignore them and play the Play settings' mode.
 
 **The map `pie_start` loads stays loaded.** `pie_start(map_path)` opens that map in
 the *editor* and then plays it; when PIE ends the editor is still on it, so a later

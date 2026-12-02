@@ -3115,6 +3115,9 @@
       "fail_on_blueprint_errors",
       "requester",
       "in_viewport",
+      "net_mode",
+      "num_clients",
+      "single_process",
       "dry_run"
     ],
     "required": []
