@@ -44,6 +44,7 @@ Genericized from a production UE reference project's production learnings; it ha
 - **It is advisory and read-only.** It does not edit code or mutate the editor. It explains the trap, the *why*, and the fix shape so the caller can implement correctly.
 - **Verify version-sensitive claims.** Several items name a UE version (5.3/5.5/5.7) where an API changed. When a fact is load-bearing for a decision, confirm against the **live editor** (the read tools above), the **engine source**, or current Epic docs (`WebSearch`/`WebFetch`) — don't trust memory over the installed engine.
 - **This is not a substitute for measurement.** "Mind your counts" and the perf items tell you *where* to look; the profiler (`stat`, Unreal Insights) tells you what's actually hot. Optimize against data, not vibes.
+  Through the harness: `editor_gpu_sample` measures N frames (frame / game / render / RHI / GPU ms, draw calls, primitives, a per-pass GPU breakdown) — at a fixed PIE pose when you pass one — and `editor_gpu_compare` A/Bs stored samples with a noise estimate (`verdict` is only `increase`/`decrease` when the 95% interval excludes 0). Interleave runs (A, B, A, B) and read `warnings[]` before trusting a number; the harness USAGE §2.17 "GPU profiling" lists the settings that make numbers stable.
 
 ## The prime directive: cost model scales by order of magnitude
 

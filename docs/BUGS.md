@@ -2615,3 +2615,97 @@ done by hand against a different project's editor.
   client (tool search again, `/mcp` reconnect); or raw JSON-RPC against `:8765/mcp`.
 - **Tests:** `src/server/test/advertised-schema.test.ts` now also pins `capabilities.tools.listChanged`
   in every surface mode (the nudge itself was already covered).
+
+## GAP-123 — no measured GPU cost: no per-frame GPU / pass timings, no A/B with a noise estimate — ADDED 2026-12-02 (plugin rebuild + server restart; uncompiled)
+- **Symptom:** "does this material cost more to render than a plain one?" had no harness answer.
+  `editor_perf_snapshot` returned one running average (`GAverageMS`) and an RHI name — no GPU time, no
+  pass breakdown, no distribution, nothing to tell a real difference from frame-to-frame noise.
+- **Added:** `editor_gpu_sample` (plugin + server) and `editor_gpu_compare` (server), `editor_perf_snapshot`
+  `last_frame`. Plugin (`Private/Commands/MCPGpuProfile.{h,cpp}`, `MCPGpuProfile_Sampler.cpp`,
+  `MCPGpuProfile_Internal.h`, dispatched through the diagnostics handler): one wire command
+  `editor_gpu_sample` with `action` start | read | cancel; the sampler runs once per engine frame from the core
+  ticker, skips the warm-up, records frame / game / render / RHI ms (`FApp` current−last time,
+  `GGameThreadTime` / `GRenderThreadTime` / `GRHIThreadTime` — `RenderTimer.h:108-117`), GPU ms from
+  `FRHIGPUFrameTimeHistory` (`GPUProfiler.h:938-977`, one value per GPU frame), `GNumDrawCallsRHI` /
+  `GNumPrimitivesDrawnRHI` (`RHIStats.h:70-71`) and `GPixelRenderCounters` (`RenderCounters.h`); for the pass
+  breakdown it sets `r.GPUCsvStatsEnabled` and runs an `FCsvProfiler` capture of the window
+  (`GPUProfiler.cpp:111-114, 1660-1693, 2528-2564`; `CsvProfiler.h:446-456`), then restores the cvar. Server
+  (`src/server/src/gpu/`, `domains/editor_gpu.ts`): polls read, parses the CSV `GPU/*` columns, computes
+  mean / median / p95 / se (batch means), warnings, stores the raw sample; `editor_gpu_compare` = Welch
+  interval on the delta with batch-means / between-run SE. Optional pose through `pie_capture_from_pose`
+  (restore:false, render:"window", then restore:true). Plugin protocol 10 (`PLUGIN_PROTOCOL.gpuSample`); the
+  server refuses `editor_gpu_sample` below it (`feature_disabled`, nothing sent).
+- **Tests:** `src/server/test/gpu_profile.test.ts` (35: statistics incl. seeded false-positive rates on iid
+  and AR(1) data and the drift case, CSV parser incl. gzip, warnings, comparison, the tools over a fake
+  bridge, C++ source contract); `tests/integration/test_gpu_profile.py` + a port in
+  `test/integration/reads.test.ts` (live).
+- **Verify live (after the consuming project's next full build syncs the plugin, then a server restart):**
+  1. `mcp_status` → `protocol: 10`. `editor_perf_snapshot` → `last_frame` with `gpu_ms > 0`,
+     `render_resolution` non-zero, `shader_jobs_remaining` a number.
+  2. Editor viewport (realtime on): `editor_gpu_sample {frames: 60, warmup_frames: 10, pass_breakdown: false}`
+     → `state: "done"`, `metrics.frame_ms.n: 60`, `gpu_frames` ≈ 60, `metrics.gpu_ms.mean > 0`,
+     `passes: []`, `passes_unavailable` "pass_breakdown was false".
+  3. `editor_gpu_sample {frames: 120}` → `csv.status: "written"`, `csv.file` exists under
+     `Saved/Profiling/MCPGpuSample/<id>/`, `passes[]` non-empty (expect `BasePass`, `ShadowDepths`,
+     `Unaccounted` among them), `csv_rows_with_gpu` > 0; afterwards `editor_console_exec "r.GPUCsvStatsEnabled"`
+     reports its old value (0).
+  4. PIE trivial A/B ("heavy actor" = shadow-casting point lights, game-agnostic): `pie_start`;
+     `editor_viewport_get_camera` on a view of open ground → pose P. Baseline: 2 samples
+     `editor_gpu_sample {location, rotation, fov (from P), frames: 240, warmup_frames: 60, restore_view:
+     false, label: "base"}` → ids A1, A2. Then `actor_spawn {world: "pie", class_path:
+     "/Script/Engine.PointLight", location: <8 points in front of P>}` ×8. Candidate: 2 more samples, same
+     pose and settings, `label: "lights"` → B1, B2. `editor_gpu_compare {baseline: [A1, A2], candidate:
+     [B1, B2]}` → `metrics[gpu_ms].verdict: "increase"`, `delta` > `noise_ms`, a lighting / shadow pass
+     (`Lights`, `ShadowDepths`, … — whatever this project's renderer names them) at the top of `passes[]`;
+     `editor_gpu_compare {baseline: [A1], candidate: [A2]}` → `gpu_ms` `inconclusive`. Every sample:
+     `pose_capture.pose_verified: true`, its PNG shows the pose; `warnings[]` read (vsync / throttle /
+     compiles). Then one sample with `restore_view: true` (hands the view back), `pie_stop`. (Not
+     interleaved — B follows A — so drift between the two halves is not separated from the lights' cost;
+     the lights' cost is large enough for a tool check.)
+  5. A second `editor_gpu_sample` while one runs (two callers) → `engine_busy` naming `active_sample_id`.
+
+## GAP-124 — GPU profiling limits (what `editor_gpu_sample` cannot see) — KNOWN LIMITATIONS (2026-12-02)
+- **No GPU, no GPU numbers:** a `-nullrhi` / headless editor pushes no GPU frame times and writes no `GPU/*`
+  CSV columns → `gpu_ms: null`, `passes: []`, both with a warning. Same on an RHI without timestamp queries
+  (`last_frame.gpu_timestamps_supported: false`).
+- **The GPU time is the whole frame:** every viewport drawn in the frame (PIE plus realtime level viewports,
+  thumbnail renders, scene captures) is in `gpu_ms` and in the pass totals. Warned when realtime level
+  viewports are visible during PIE; keep the layout identical across an A/B.
+- **Editor viewport:** a non-realtime level viewport only redraws when something changes (few GPU frames —
+  warned). There is no fixed pose for the editor viewport (`pie_capture_from_pose` is PIE-only): measure what
+  it shows, or sample in PIE.
+- **Pass timings:** exclusive times of graphics queue 0 only (`GPUProfiler.cpp:1670`); async-compute passes
+  are not broken down and overlap graphics, so passes need not sum to `gpu_ms`. Stats only exist where the
+  engine declares a GPU stat; work outside one lands in `Unaccounted`.
+- **Resolution:** `GPixelRenderCounters` describes the LAST view rendered in a frame; with several viewports
+  drawing it can be another viewport's.
+- **One CSV capture at a time, process-wide:** a user's `csvprofile start` makes the sampler skip the
+  breakdown (`csv.status: "busy"`); a sample's capture would equally block a user starting one mid-sample.
+  `r.GPUCsvStatsEnabled` set at a higher priority (console) cannot be switched on by the sampler
+  (`csv.problem` says so); it is restored with code priority afterwards.
+- **Thread times** are set once per frame in `FViewport::Draw`; a frame in which no viewport drew repeats
+  the previous value.
+- **Samples live in the server process** (the last 64); a server restart forgets them — re-sample.
+
+## GAP-125 — shader-complexity / quad-overdraw captures and material instruction counts are not typed tools — OPEN (2026-12-02)
+- **Why not built with GAP-123 (not cheap to do correctly without a build to test):**
+  - *Material instruction counts:* `UMaterialEditingLibrary::GetStatistics` (`MaterialEditingLibrary.h:456`,
+    `MaterialEditingLibrary.cpp:1546-1590`) is the facility, but it lives in the `MaterialEditor` module (the
+    plugin does not depend on it — `MCPMaterialCommands.cpp` deliberately mirrors what it needs instead), and
+    it calls `FMaterialResource::FinishCompilation()` — a game-thread block for as long as the material's
+    shaders compile, which can exceed the bridge wait budget.
+  - *View-mode captures:* `viewmode ShaderComplexity|QuadOverdraw` in PIE goes through
+    `UGameViewportClient::HandleViewModeCommand` (`GameViewportClient.cpp:3838-3898`), which silently does
+    nothing without a cheat manager (game-dependent); the first use compiles the debug-view shaders (the
+    capture would show placeholder colours until they settle); and nothing verifies the mode took effect.
+- **Workaround today:** `editor_python_run` `print(unreal.MaterialEditingLibrary.get_statistics(unreal.load_asset("/Game/…")))`
+  (PIE stopped; give `timeout_ms` room for compiles) → `num_pixel_shader_instructions`,
+  `num_vertex_shader_instructions`, `num_samplers`, texture samples, interpolators. View modes:
+  `editor_console_exec "viewmode ShaderComplexity"` in PIE, wait for `editor_perf_snapshot`
+  `last_frame.shader_jobs_remaining: 0`, then `pie_capture_from_pose`; `viewmode Lit` afterwards.
+- **What it would take:** `material_get_statistics` (C++, `MaterialEditor` private dependency, refuse during
+  PIE, a long wait budget like `material_read`, report `shader_map_complete` before/after); and a
+  `pie_capture_from_pose view_mode` parameter that sets `EngineShowFlags` on the game viewport client directly
+  (`ApplyViewMode`, `ShowFlags.cpp:292-406`, bypassing the cheat-manager gate), waits for
+  `GShaderCompilingManager` to drain, reports the mode read back from the client, and restores it — plus a
+  protocol bump and a GUI test.

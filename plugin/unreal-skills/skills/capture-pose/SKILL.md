@@ -101,6 +101,15 @@ This is the payoff — any later run reproduces the exact view deterministically
 Use this to gate an iteration loop: change the art/material/scene → replay the shot → judge → repeat,
 with the framing held perfectly constant across every iteration.
 
+## Measuring render cost at a saved shot
+
+A saved pose is also the fixed camera a GPU measurement needs. `editor_gpu_sample` takes the same
+`location` / `rotation` / `fov` (PIE only): it parks the view there through `pie_capture_from_pose`
+(`restore:false`, window path — the image it writes is the record of what was measured), samples N frames,
+and hands the view back. For "does change X cost more", run interleaved samples with and without X at the
+same pose and pass their ids to `editor_gpu_compare`. Settings and limits: harness USAGE §2.17 "GPU
+profiling".
+
 ## Foot-guns
 - **Perspective only.** An ortho viewport has no meaningful FOV; the reproduction will be wrong. Reframe.
 - **Pass `aspect`.** Without it the capture fills the game window's aspect, which usually differs from the
