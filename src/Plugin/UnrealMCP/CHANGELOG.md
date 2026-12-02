@@ -5,6 +5,26 @@ change that alters behavior.
 
 ## Unreleased
 
+- **Protocol 9 — `pie_start` net mode (GAP-119, 2026-12-02).** New
+  `Private/Commands/MCPPieNetMode.{h,cpp}`: `net_mode` (standalone|listen|client) /
+  `num_clients` (1-64) / `single_process` parsed in `HandleStartPIE` (invalid →
+  `invalid_argument`); an override becomes a transient copy of the `ULevelEditorPlaySettings`
+  CDO with `SetPlayNetMode` / `SetPlayNumberOfClients` / `SetRunUnderOneProcess` applied, passed
+  as `FRequestPlaySessionParams::EditorPlaySettings` (the CDO is never written; omitted = null =
+  the engine copies the CDO, as before). An override that runs a separate process is refused
+  with `asset_dirty` while packages are dirty or the map is untitled (the engine's save prompt
+  would block). Result: `net_mode`, `num_clients`, `single_process`, `net_mode_source`,
+  `launches_separate_process`, `launch_separate_server_setting`, `net_mode_note`.
+  `pie_get_state` (running): `net_mode` {…} from `GetPlayInEditorSessionInfo()`, `worlds[]`,
+  `world_targeting`. `MCPUnattended`: `CreateNonActivatingPieWindowForClients` /
+  `PlannedPieWindowForClients` (the session's client count; the old functions delegate with the
+  Play settings' count). `MCPEditorState::PluginProtocol` = 9. **New .cpp + header changes →
+  full build, not Live Coding. Uncompiled as of this entry.** Engine APIs relied on (5.7
+  source): `LevelEditorPlaySettings.h:93,373,502-513`, `PlayInEditorDataTypes.h:162,216`,
+  `EditorEngine.h:1821`, `FileHelpers.h:435,688`, `UObjectGlobals.h:231,639`,
+  `GameInstance.h:362`, `World.h:3911`, `Engine.h:333-460`. No `.Build.cs` change (all in
+  UnrealEd / Engine / CoreUObject / Json, already dependencies).
+
 - **`actor_spawn` keeps the class's own root scale / rotation when omitted (GAP-118,
   2026-11-30).** `MCPSceneCommands.cpp` HandleActorSpawn wrote `SetActorScale3D((1,1,1))`
   and `SetActorRotation(zero)` after every spawn, clobbering a constructor-set root

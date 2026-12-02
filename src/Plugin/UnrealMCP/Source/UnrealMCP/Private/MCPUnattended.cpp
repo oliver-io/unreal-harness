@@ -380,6 +380,13 @@ namespace MCPUnattended
 
 	TSharedPtr<SWindow> CreateNonActivatingPieWindow(FString& OutNote)
 	{
+		int32 NumClients = 1;
+		GetDefault<ULevelEditorPlaySettings>()->GetPlayNumberOfClients(NumClients);
+		return CreateNonActivatingPieWindowForClients(NumClients, OutNote);
+	}
+
+	TSharedPtr<SWindow> CreateNonActivatingPieWindowForClients(int32 NumClients, FString& OutNote)
+	{
 		OutNote.Reset();
 		if (!FSlateApplication::IsInitialized())
 		{
@@ -387,8 +394,6 @@ namespace MCPUnattended
 			return nullptr;
 		}
 		const ULevelEditorPlaySettings* PlaySettings = GetDefault<ULevelEditorPlaySettings>();
-		int32 NumClients = 1;
-		PlaySettings->GetPlayNumberOfClients(NumClients);
 		if (NumClients > 1)
 		{
 			// Every PIE instance would be put into the one CustomPIEWindow.
@@ -435,6 +440,13 @@ namespace MCPUnattended
 
 	FString PlannedPieWindow(bool bInLevelViewport)
 	{
+		int32 NumClients = 1;
+		GetDefault<ULevelEditorPlaySettings>()->GetPlayNumberOfClients(NumClients);
+		return PlannedPieWindowForClients(bInLevelViewport, NumClients);
+	}
+
+	FString PlannedPieWindowForClients(bool bInLevelViewport, int32 NumClients)
+	{
 		if (bInLevelViewport)
 		{
 			return TEXT("level_viewport");
@@ -443,8 +455,6 @@ namespace MCPUnattended
 		{
 			return TEXT("engine_default");
 		}
-		int32 NumClients = 1;
-		GetDefault<ULevelEditorPlaySettings>()->GetPlayNumberOfClients(NumClients);
 		return NumClients > 1 ? TEXT("engine_default_multi_client") : TEXT("harness_non_activating");
 	}
 

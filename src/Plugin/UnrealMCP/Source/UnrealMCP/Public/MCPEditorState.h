@@ -69,8 +69,13 @@ namespace MCPEditorState
 	 *       editor_python_run pre-defines (GAP-115): a UMG widget's laid-out rect read in
 	 *       C++, in desktop and PIE-viewport pixels. Python-only; on an older binary the
 	 *       script raises NameError itself, so the server does not gate it.
+	 *   9 — pie_start net_mode (standalone|listen|client) / num_clients / single_process: a
+	 *       per-session override of the Play settings' net mode (GAP-119, MCPPieNetMode.h);
+	 *       pie_get_state net_mode {…}, worlds[] and world_targeting. An older binary ignores
+	 *       the parameters and plays whatever the Play settings say, so the server refuses them
+	 *       below this level.
 	 */
-	constexpr int32 PluginProtocol = 8;
+	constexpr int32 PluginProtocol = 9;
 
 	/**
 	 * Bind whatever can be bound right now. Idempotent — call it at subsystem

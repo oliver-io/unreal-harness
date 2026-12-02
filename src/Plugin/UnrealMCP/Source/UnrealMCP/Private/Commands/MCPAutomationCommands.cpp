@@ -1,6 +1,7 @@
 #include "Commands/MCPAutomationCommands.h"
 #include "Commands/MCPCommonUtils.h"
 #include "Commands/MCPPieInput.h"
+#include "Commands/MCPPieNetMode.h"
 #include "Commands/MCPPythonRunner.h"
 #include "MCPEditorState.h"
 #include "MCPLogCollector.h"
@@ -334,6 +335,14 @@ TSharedPtr<FJsonObject> FMCPAutomationCommands::HandleStartPIE(
 			TEXT("A Play-In-Editor session is already running. Call `stop_pie` to end it before requesting a new one, or call `get_pie_state` to check the active session's id. Concurrent PIE sessions are not supported."));
 	}
 
+	// Optional net mode for THIS session (GAP-119, MCPPieNetMode.h): net_mode / num_clients /
+	// single_process. Omitted → the editor's Play settings, exactly as before.
+	MCPPieNetMode::FRequest NetModeRequest;
+	if (TSharedPtr<FJsonObject> NetModeError = MCPPieNetMode::Parse(Params, NetModeRequest))
+	{
+		return NetModeError;
+	}
+
 	// Optional: load a specific map before starting PIE. Skipped when the
 	// requested map IS the currently-open editor level — re-loading it is
 	// pure churn and needlessly destroys/rebuilds the world.
@@ -401,6 +410,14 @@ TSharedPtr<FJsonObject> FMCPAutomationCommands::HandleStartPIE(
 		return Err;
 	}
 
+	// An explicit net-mode override that runs a separate process would make the engine save
+	// dirty packages first, behind a modal prompt: refuse it instead (MCPPieNetMode.cpp).
+	const MCPPieNetMode::FEffective NetModeEffective = MCPPieNetMode::Resolve(NetModeRequest);
+	if (TSharedPtr<FJsonObject> SaveError = MCPPieNetMode::CheckSeparateProcessSave(NetModeRequest, NetModeEffective))
+	{
+		return SaveError;
+	}
+
 	// Generate session ID before requesting play
 	ActiveSessionId = FGuid::NewGuid().ToString();
 	StartRequestedSeconds = FPlatformTime::Seconds();
@@ -437,7 +454,7 @@ TSharedPtr<FJsonObject> FMCPAutomationCommands::HandleStartPIE(
 	// fires at the top of FEngineLoop::Tick — outside any UWorld::Tick — so
 	// the world teardown is safe there.
 	FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda(
-		[MapToLoad, bInViewport](float) -> bool
+		[MapToLoad, bInViewport, NetModeRequest](float) -> bool
 		{
 			if (GEditor && !GEditor->IsPlaySessionInProgress())
 			{
@@ -446,6 +463,9 @@ TSharedPtr<FJsonObject> FMCPAutomationCommands::HandleStartPIE(
 					FEditorFileUtils::LoadMap(MapToLoad, false, true);
 				}
 				FRequestPlaySessionParams SessionParams;
+				// Net-mode override: a transient copy of the Play settings (null = the CDO, as before).
+				SessionParams.EditorPlaySettings = MCPPieNetMode::MakeSessionSettings(NetModeRequest);
+				const int32 SessionClients = MCPPieNetMode::Resolve(NetModeRequest).NumClients;
 				if (bInViewport)
 				{
 					// Replicate the toolbar "Play in viewport": target the first
@@ -470,7 +490,7 @@ TSharedPtr<FJsonObject> FMCPAutomationCommands::HandleStartPIE(
 				if (!SessionParams.DestinationSlateViewport.IsSet() && MCPUnattended::IsEnabled())
 				{
 					FString WindowNote;
-					const TSharedPtr<SWindow> PieWindow = MCPUnattended::CreateNonActivatingPieWindow(WindowNote);
+					const TSharedPtr<SWindow> PieWindow = MCPUnattended::CreateNonActivatingPieWindowForClients(SessionClients, WindowNote);
 					if (PieWindow.IsValid())
 					{
 						SessionParams.CustomPIEWindow = PieWindow;
@@ -500,7 +520,9 @@ TSharedPtr<FJsonObject> FMCPAutomationCommands::HandleStartPIE(
 	// Unattended mode (MCPUnattended.h): which window the session gets, and whether the
 	// editor runs unthrottled in the background (always, for a session started here).
 	Result->SetBoolField(TEXT("unattended"), MCPUnattended::IsEnabled());
-	Result->SetStringField(TEXT("pie_window"), MCPUnattended::PlannedPieWindow(bInViewport));
+	Result->SetStringField(TEXT("pie_window"), MCPUnattended::PlannedPieWindowForClients(bInViewport, NetModeEffective.NumClients));
+	// The net mode the session runs with (GAP-119): net_mode, num_clients, single_process, net_mode_source.
+	MCPPieNetMode::AppendStartResult(Result, NetModeRequest, NetModeEffective);
 	if (!MapToLoad.IsEmpty())
 	{
 		Result->SetStringField(TEXT("map_note"),
@@ -648,6 +670,8 @@ TSharedPtr<FJsonObject> FMCPAutomationCommands::HandleGetPIEState(
 				break;
 			}
 		}
+		// GAP-119/120: the running session's net mode, every PIE world, which one tools target.
+		MCPPieNetMode::AppendState(Result, bIsRunning);
 	}
 	else if (FPlatformTime::Seconds() - StartRequestedSeconds > 5.0)
 	{

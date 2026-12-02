@@ -70,12 +70,18 @@ namespace MCPUnattended
 	 */
 	TSharedPtr<SWindow> CreateNonActivatingPieWindow(FString& OutNote);
 
+	/** The same for a session whose client count is not the Play settings' (pie_start num_clients, MCPPieNetMode.h). */
+	TSharedPtr<SWindow> CreateNonActivatingPieWindowForClients(int32 NumClients, FString& OutNote);
+
 	/**
 	 * Game thread. Which window a pie_start made now will get: "level_viewport",
 	 * "harness_non_activating" (unattended, one client), "engine_default_multi_client"
 	 * (unattended, several clients) or "engine_default".
 	 */
 	FString PlannedPieWindow(bool bInLevelViewport);
+
+	/** The same for a session whose client count is not the Play settings'. */
+	FString PlannedPieWindowForClients(bool bInLevelViewport, int32 NumClients);
 
 	/** Game thread. {exists, minimized, cloaked, foreground, client_size{x,y}} of the PIE game viewport's window. */
 	TSharedRef<FJsonObject> DescribePieWindow();
