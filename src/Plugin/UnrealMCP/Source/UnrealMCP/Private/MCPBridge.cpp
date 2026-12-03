@@ -2,6 +2,7 @@
 #include "MCPServerRunnable.h"
 #include "MCPEditorState.h" // modal-dialog visibility/dismissal, editor-map cache, plugin protocol level
 #include "MCPUnattended.h" // unattended mode: editor_set_unattended, the CPU-throttle opt-out
+#include "Commands/MCPPieTooltip.h" // pie_tooltip_read / _show / _capture / _hide
 #include "HAL/PlatformTime.h"
 #include <atomic> // CommandState — withdraw a queued command the game thread never started
 #include "Sockets.h"
@@ -1340,6 +1341,24 @@ FString UMCPBridge::ExecuteCommand(const FString& InCommandType, const TSharedPt
                      CommandType == TEXT("navigation_find_path"))
             {
                 ResultJson = NavigationCommands->HandleCommand(CommandType, Params);
+            }
+            // UMG tooltips in PIE (protocol 12) — read / show through SpawnToolTip and hold /
+            // capture the tooltip window / hide. Design: Commands/MCPPieTooltip.h. Not PIE-blocked.
+            else if (CommandType == TEXT("pie_tooltip_read"))
+            {
+                ResultJson = MCPPieTooltip::HandleRead(Params);
+            }
+            else if (CommandType == TEXT("pie_tooltip_show"))
+            {
+                ResultJson = MCPPieTooltip::HandleShow(Params);
+            }
+            else if (CommandType == TEXT("pie_tooltip_capture"))
+            {
+                ResultJson = MCPPieTooltip::HandleCapture(Params);
+            }
+            else if (CommandType == TEXT("pie_tooltip_hide"))
+            {
+                ResultJson = MCPPieTooltip::HandleHide(Params);
             }
             // Pixel Streaming 2 control (portable.dev#19 M2). Deliberately NOT in
             // the PIE blocklist — streaming keeps running during PIE (AutoStreamPIE).

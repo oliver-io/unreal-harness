@@ -85,8 +85,14 @@ namespace MCPEditorState
 	 *       session; the result reports window_size / window_size_source. An older binary
 	 *       ignores the parameters and opens the Play settings' size, so the server refuses
 	 *       them below this level.
+	 *  12 — pie_tooltip_read / pie_tooltip_show / pie_tooltip_capture / pie_tooltip_hide: a UMG
+	 *       widget's tooltip in PIE — read (UMG + Slate + the tooltip a resting cursor would
+	 *       get), shown through FSlateApplication::SpawnToolTip and held, captured with its
+	 *       tooltip window composited over the PIE viewport, hidden (GAP-132,
+	 *       Public/Commands/MCPPieTooltip.h). An older binary answers "Unknown command", so the
+	 *       server refuses them below this level with feature_disabled.
 	 */
-	constexpr int32 PluginProtocol = 11;
+	constexpr int32 PluginProtocol = 12;
 
 	/**
 	 * Bind whatever can be bound right now. Idempotent — call it at subsystem

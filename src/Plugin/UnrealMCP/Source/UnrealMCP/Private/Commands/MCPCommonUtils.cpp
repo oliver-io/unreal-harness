@@ -293,6 +293,8 @@ bool FMCPCommonUtils::IsBlockedFromDryRun(const FString& CommandType)
         TEXT("physics_set_properties"),
         TEXT("pie_inject_input_action"),
         TEXT("pie_send_mouse"),
+        TEXT("pie_tooltip_hide"),
+        TEXT("pie_tooltip_show"),
         TEXT("st_add_property_binding"),
         TEXT("st_remove_property_binding"),
         TEXT("statetree_compile"),
