@@ -238,7 +238,7 @@ namespace MCPPieWindowSize
 		if (Request.IsSet())
 		{
 			Result->SetStringField(TEXT("window_size_note"),
-				TEXT("The size applies to this session's first PIE window only (client area, pixels; further clients keep the Play settings' client-window size) and only when PIE opens a new window (not in_viewport). The Play settings are not changed: the window size and position the engine saves when PIE ends are put back once this session is over. Verify the real size with pie_get_state pie_window.client_size — the OS may shrink a window larger than the work area."));
+				TEXT("The size applies to this session's first PIE window only (client area, pixels; further clients keep the Play settings' client-window size) and only when PIE opens a new window (not in_viewport). The Play settings are not changed: the window size and position the engine saves when PIE ends are put back once this session is over. Verify with pie_get_state pie_window: client_size is this client area (= the request unless the window was clamped to the work area); viewport_size is the rendered size (the engine lays the title bar out at its measured height, not the 34 px it assumes when sizing, so the viewport can be a few pixels taller — 2 px in the UE 5.7 editor style); os_client_size is the whole window (UE draws its own border and title bar)."));
 		}
 		else if (Size.X <= 0 || Size.Y <= 0)
 		{

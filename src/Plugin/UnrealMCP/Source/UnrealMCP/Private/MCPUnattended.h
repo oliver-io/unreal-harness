@@ -90,7 +90,12 @@ namespace MCPUnattended
 	/** The same for a session whose client count is not the Play settings'. */
 	FString PlannedPieWindowForClients(bool bInLevelViewport, int32 NumClients);
 
-	/** Game thread. {exists, minimized, cloaked, foreground, client_size{x,y}} of the PIE game viewport's window. */
+	/**
+	 * Game thread. {exists, created_by_harness, minimized, cloaked, foreground, client_size, viewport_size,
+	 * os_client_size} of the PIE game viewport's window: client_size = Slate client area (the Play settings'
+	 * / pie_start's window size), viewport_size = rendered pixels, os_client_size = Win32 client rect (the
+	 * whole window: UE draws its own border and title bar). Meanings and engine references in the .cpp.
+	 */
 	TSharedRef<FJsonObject> DescribePieWindow();
 
 	/** Game thread. The PIE window is minimized (IsIconic) or cloaked (another virtual desktop / DWM-cloaked). */

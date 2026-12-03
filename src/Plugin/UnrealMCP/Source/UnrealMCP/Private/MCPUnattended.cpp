@@ -509,12 +509,38 @@ namespace MCPUnattended
 		Obj->SetBoolField(TEXT("created_by_harness"), Window.IsValid() && HarnessPieWindow.Pin() == Window);
 		Obj->SetBoolField(TEXT("minimized"), IsPieWindowMinimized());
 		Obj->SetBoolField(TEXT("cloaked"), IsPieWindowCloaked());
+
+		// Three sizes, three meanings (GAP-131 follow-up; UE 5.7 source):
+		//  - client_size: Slate's client area, SWindow::GetClientSizeInScreen (SWindow.cpp:869-889) =
+		//    the window minus the Slate-drawn border (Window style BorderPadding 3 px a side,
+		//    StarshipCoreStyle.cpp:820) and the NOMINAL title bar (SWindowDefs::DefaultTitleBarSize
+		//    34, SWindow.h:97). The same quantity as the Play settings' NewWindowWidth/Height, as
+		//    SWindow ClientSize(...) at creation (PlayLevel.cpp:3335, GetWindowSizeFromClientSize
+		//    SWindow.cpp:193-232) and as the size EndPlayMap stores back (PlayLevel.cpp:3433) — so it
+		//    equals a pie_start window_width/window_height request.
+		//  - viewport_size: the game viewport's render size in pixels (FViewport::GetSizeXY) — what a
+		//    screenshot measures. The title bar is laid out at its MEASURED height (AutoHeight slot,
+		//    SWindow.cpp:553-562; content-sized in SWindowTitleBar.cpp:316-357), not the nominal 34
+		//    the size conversion assumed (the engine's own "@todo ... Don't use a hard-coded size!",
+		//    SWindow.cpp:555), so the viewport can differ from client_size in height by that
+		//    difference — the engine's own PIE windows behave identically.
+		//  - os_client_size: Win32 GetClientRect. UE draws its own border and title bar (no OS
+		//    border, PlayLevel.cpp:3316/3337), so this is the WHOLE window: client_size + {6, 40} at 100% DPI.
+		if (Window.IsValid())
+		{
+			const FVector2f SlateClient = Window->GetClientSizeInScreen();
+			Obj->SetObjectField(TEXT("client_size"), SizeJson(FIntPoint(FMath::RoundToInt(SlateClient.X), FMath::RoundToInt(SlateClient.Y))));
+		}
+		if (GEngine && GEngine->GameViewport && GEngine->GameViewport->Viewport)
+		{
+			Obj->SetObjectField(TEXT("viewport_size"), SizeJson(GEngine->GameViewport->Viewport->GetSizeXY()));
+		}
 #if PLATFORM_WINDOWS
 		const HWND Hwnd = static_cast<HWND>(Handle);
 		Obj->SetBoolField(TEXT("foreground"), ::GetForegroundWindow() == Hwnd);
 		RECT Client = {};
 		::GetClientRect(Hwnd, &Client);
-		Obj->SetObjectField(TEXT("client_size"), SizeJson(FIntPoint(Client.right - Client.left, Client.bottom - Client.top)));
+		Obj->SetObjectField(TEXT("os_client_size"), SizeJson(FIntPoint(Client.right - Client.left, Client.bottom - Client.top)));
 #endif
 		return Obj;
 	}
