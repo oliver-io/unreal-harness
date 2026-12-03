@@ -5,6 +5,12 @@ change that alters behavior.
 
 ## Unreleased
 
+- **`pie_tooltip_show` reports the pinned window position on the first show too (GAP-132 follow-up, 2026-12-03).**
+  On the tooltip window's first show per launch `SWindow::ShowWindow` re-centres it on screen for a frame, and the
+  answer reported that; `MCPPieTooltip_Hold.cpp` now applies the engine's own interactive-tooltip pin
+  (`CalculatePopupWindowPosition(…, ToolTip)` → `MoveWindowTo`) before answering. Answer shape unchanged; no
+  protocol change. **.cpp body only (Live Coding-safe). Uncompiled as of this entry.**
+
 - **Protocol 13 — `mcp_rename()` / `UMCPPythonLibrary::RenameObjectChecked` (GAP-133, 2026-12-03).** A rename
   inside the object's outer that refuses a taken name — also one a DELETED actor still holds until garbage
   collection — instead of `UObject::Rename`'s fatal "Renaming an object on top of an existing object" (which closed

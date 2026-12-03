@@ -254,6 +254,22 @@ describe("pie_tooltip tools: C++ source contract", () => {
     expect(hold).toContain(`TooltipMaxDurationMs = ${TOOLTIP_DURATION_MS.max}.0`);
   });
 
+  test("show pins the window before answering (first show after launch was reported at the screen centre)", () => {
+    const hold = SRC["MCPPieTooltip_Hold.cpp"]!;
+    const spawn = hold.indexOf("App.SpawnToolTip(");
+    const pin = hold.indexOf("Window->MoveWindowTo(Pinned);");
+    const report = hold.indexOf('Result->SetObjectField(TEXT("window_screen")');
+    // The engine's own interactive-tooltip placement (SlateUser.cpp UpdateTooltip), applied now.
+    expect(hold).toContain(
+      "App.CalculatePopupWindowPosition(AnchorRect, TipSize, false, FVector2D::ZeroVector, Orient_Vertical, EPopupLayoutMode::ToolTip)",
+    );
+    expect(spawn).toBeGreaterThan(0);
+    expect(pin).toBeGreaterThan(spawn);
+    expect(report).toBeGreaterThan(pin);
+    // window_screen is read from the window after the pin, not computed.
+    expect(hold.slice(pin, report)).toContain("Window->GetPositionInScreen()");
+  });
+
   test("read never builds a delegate tooltip (FDelegateToolTip::AsWidget runs game code)", () => {
     const main = SRC["MCPPieTooltip.cpp"]!;
     const at = main.indexOf("if (bWidgetBound)");

@@ -356,6 +356,22 @@ namespace MCPPieTooltip
                 TEXT("FSlateApplication::SpawnToolTip returned without a tooltip window holding the widget. Check the editor log for Slate warnings and retry."));
         }
 
+        // Pin the window now, where the engine pins it on the next frame. ShowTooltip moves the
+        // window to the anchor (SlateUser.cpp:573-576) and then calls ShowWindow; on the FIRST show
+        // of the user's tooltip window (once per editor launch) SWindow::ShowWindow re-centres an
+        // Autosized window with an AutoCenter rule — every tooltip window (SWindow.cpp:1433-1440,
+        // MakeToolTipWindow :445-464) — so for one frame it sat at the screen centre and this answer
+        // reported that (consumer project pass 32, 2 of 2 launches). The engine's next UpdateTooltip
+        // places an interactive tooltip once, at OnSetInteractiveWindowLocation (= Anchor) put
+        // through CalculatePopupWindowPosition(…, EPopupLayoutMode::ToolTip) (SlateUser.cpp:1360-1384);
+        // doing the same move here makes that next placement a no-op and the answer the real position.
+        {
+            const FVector2D TipSize(Window->GetDesiredSizeDesktopPixels());
+            const FSlateRect AnchorRect(static_cast<float>(Anchor.X), static_cast<float>(Anchor.Y), static_cast<float>(Anchor.X), static_cast<float>(Anchor.Y));
+            const FVector2D Pinned(App.CalculatePopupWindowPosition(AnchorRect, TipSize, /*bAutoAdjustForDPIScale=*/false, FVector2D::ZeroVector, Orient_Vertical, EPopupLayoutMode::ToolTip));
+            Window->MoveWindowTo(Pinned);
+        }
+
         const double Now = FPlatformTime::Seconds();
         S.ShownAt = Now;
         S.ExpiresAt = Now + DurationMs / 1000.0;
@@ -381,8 +397,8 @@ namespace MCPPieTooltip
         Result->SetStringField(TEXT("text"), S.Text);
         Result->SetObjectField(TEXT("anchor_screen"), PointJson(Anchor.X, Anchor.Y));
 
-        // The window as ShowTooltip placed it: size from the prepass it just ran; it may still
-        // slide by up to 30 x 5 px while fading in (SlateUser.cpp:1485-1490).
+        // The window where it was pinned above: size from the prepass ShowTooltip just ran; it may
+        // still slide by up to 30 x 5 px while fading in (SlateUser.cpp:1485-1490).
         const FVector2D WinPos(Window->GetPositionInScreen());
         const FVector2D WinSize(Window->GetDesiredSizeDesktopPixels());
         Result->SetObjectField(TEXT("window_screen"), RectJson(WinPos.X, WinPos.Y, WinSize.X, WinSize.Y));

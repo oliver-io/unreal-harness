@@ -2918,8 +2918,10 @@ done by hand against a different project's editor.
   2. `pie_tooltip_read {widget_name: "<button>"}` → `tooltip.has_tooltip: true`, `tooltip.slate.kind: "text"`,
      `tooltip.text` = the expected string, `umg_and_slate_text_agree: true`, `hover.tooltip_source: "self"`. With a
      duplicate name → `ambiguous_target` + `candidates[]`; `{widget_name: "Nope"}` → `node_not_found`.
-  3. Editor in the BACKGROUND (another app in front, cursor away): `pie_tooltip_show {widget_name: "<button>"}` →
-     `shown: true`, `window_viewport` near the button centre + (12, 8). Within 300 ms `pie_tooltip_capture {}` →
+  3. Editor in the BACKGROUND (another app in front, cursor away; the answer's `engine_conditions.app_active` must be
+     `false`, else this step did not test the background case): `pie_tooltip_show {widget_name: "<button>"}` →
+     `shown: true`, `window_screen` (x, y) = `anchor_screen` (button centre + (12, 8); also on the FIRST show after a
+     launch). Within 300 ms `pie_tooltip_capture {}` →
      `engine_busy` + `retry_after_ms`; after it → `status: "captured"`; open `path`: the game view with the tooltip
      box at `tooltip_in_image` showing the text; `tooltip_path` = the box alone, not blank/black.
   4. `pie_tooltip_read` again → `held_tooltip.active: true`; wait > `duration_ms` → `held_tooltip.active: false`,
@@ -2930,6 +2932,20 @@ done by hand against a different project's editor.
   7. Unproven (a): bring the editor to the FRONT with the OS cursor resting on a toolbar button that has a tooltip
      → the held tooltip is replaced (`last_ended.reason: "closed_by_engine"`) — expected; with the cursor over empty
      viewport space it must stay up.
+- **Live (consumer project pass 32, build 43, 2026-12-03):** text, hold, capture, hide all worked. One defect: the
+  FIRST `pie_tooltip_show` after each editor launch answered `window_screen` / `window_viewport` at the SCREEN CENTRE
+  (block 1: (1592, 702), 256 wide; block 2: (1528, 702), 383 wide — both centred at x ≈ 1720 of a 3440 screen) while
+  the capture 0.35 s later found the window at the anchor; later shows were right (2 of 2 launches). Cause (UE 5.7):
+  `FSlateUser::ShowTooltip` moves the window to the anchor, then `SWindow::ShowWindow` — on the window's first show
+  only — re-centres an Autosized window that has an AutoCenter rule (`SWindow.cpp:1433-1440`; every tooltip window,
+  `MakeToolTipWindow` :445-464); the next `UpdateTooltip` pins it (`SlateUser.cpp:1360-1384`). **FIXED 2026-12-03
+  (plugin, uncompiled):** `pie_tooltip_show` applies that same pin itself before answering
+  (`CalculatePopupWindowPosition(anchor, size, …, EPopupLayoutMode::ToolTip)` → `MoveWindowTo`), so the answer and the
+  window agree from the first frame; answer shape unchanged. Test: `pie_tooltip.test.ts` (+1, source contract).
+  Re-check: the first show after a launch → `window_screen` ≈ `anchor_screen` (x, y), not the screen centre.
+- **Still NOT exercised live — assumption (a):** every pass-32 show had `engine_conditions.app_active: true`, so a
+  held tooltip with the editor in the BACKGROUND (step 3's "editor in the background" condition, step 7) has not been
+  observed. Step 3 must be run with another app in front and the answer showing `app_active: false`.
 
 ## GAP-133 — renaming an object from editor Python onto a taken name (incl. a DELETED actor's) is a fatal error that closes the editor — MITIGATED 2026-12-03 (safe helper `mcp_rename`, protocol 13; uncompiled, not live-checked)
 - **Symptom / reproducer** (consumer project, walls build-43 slot, 2026-12-03; crash report
