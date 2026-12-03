@@ -3143,6 +3143,8 @@
       "net_mode",
       "num_clients",
       "single_process",
+      "window_width",
+      "window_height",
       "dry_run"
     ],
     "required": []

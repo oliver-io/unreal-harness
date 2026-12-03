@@ -189,7 +189,10 @@ describe("pie_start net mode (C++ source contract)", () => {
   test("the unattended window follows the session's client count", () => {
     expect(UNATTENDED_H).toContain("CreateNonActivatingPieWindowForClients(int32 NumClients, FString& OutNote);");
     expect(UNATTENDED_H).toContain("PlannedPieWindowForClients(bool bInLevelViewport, int32 NumClients);");
-    expect(AUTO).toContain("MCPUnattended::CreateNonActivatingPieWindowForClients(SessionClients, WindowNote)");
+    // GAP-131: the window is now made from the session settings too — the client count still goes in.
+    expect(AUTO).toContain(
+      "MCPUnattended::CreateNonActivatingPieWindowForSession(SessionParams.EditorPlaySettings.Get(), SessionClients, WindowNote)",
+    );
     expect(AUTO).toContain("MCPUnattended::PlannedPieWindowForClients(bInViewport, NetModeEffective.NumClients)");
     // The Play-settings variants delegate (unchanged behaviour for callers without a session count).
     expect(UNATTENDED).toContain("return CreateNonActivatingPieWindowForClients(NumClients, OutNote);");

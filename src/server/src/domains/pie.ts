@@ -96,6 +96,7 @@ async function takeoverAndStart(
   failOnBlueprintErrors: boolean,
   signal: AbortSignal | undefined,
   netMode: PieNetModeArgs = {},
+  windowSize?: { width: number; height: number },
 ): Promise<Envelope> {
   if (await editorPieRunning(conn)) {
     await conn.sendCommand("pie_stop", {}); // best-effort; async end
@@ -125,6 +126,11 @@ async function takeoverAndStart(
   if (netMode.net_mode !== undefined) params.net_mode = netMode.net_mode;
   if (netMode.num_clients !== undefined) params.num_clients = netMode.num_clients;
   if (netMode.single_process !== undefined) params.single_process = netMode.single_process;
+  // Window size (GAP-131): forwarded only when given — omitted keeps the Play settings' size.
+  if (windowSize) {
+    params.window_width = windowSize.width;
+    params.window_height = windowSize.height;
+  }
   return conn.sendCommand("pie_start", params);
 }
 
@@ -292,7 +298,16 @@ const pieStart = defineTool({
     "(asset_dirty, dirty_packages[]) while anything is unsaved; pass single_process:true instead. " +
     "With several PIE worlds most tools act on the FIRST one (under 'client' + single_process that is " +
     "the windowless dedicated server) — pie_get_state lists worlds[] and world_targeting; there is no " +
-    "world selector yet (docs/BUGS.md GAP-120).",
+    "world selector yet (docs/BUGS.md GAP-120). " +
+    "WINDOW SIZE (plugin protocol 11): window_width + window_height (pixels, 64-8192, both or " +
+    "neither) open THIS session's PIE window at that client-area size — e.g. a narrow window to " +
+    "check UI wrapping; refused with in_viewport (the level viewport has no window to size). The " +
+    "Play settings are not changed: the size is set on the session's copy, and the window size and " +
+    "position the engine itself saves when PIE ends are put back after the session, so a later " +
+    "pie_start without them opens exactly as before. Only the first PIE window is sized (further " +
+    "clients keep the Play settings' client-window size). The result reports window_size " +
+    "{width,height} and window_size_source ('request' | 'editor_settings' | 'level_viewport'); " +
+    "assert the real size with pie_get_state pie_window.client_size (docs/BUGS.md GAP-131).",
   input: z.object({
     map_path: z
       .string()
@@ -352,8 +367,51 @@ const pieStart = defineTool({
           "prompt, every world visible to the harness. false: extra clients and the dedicated server " +
           "are separate processes (refused while packages are unsaved). Omit to use the editor's Play settings.",
       ),
+    window_width: z
+      .number()
+      .int()
+      .min(64)
+      .max(8192)
+      .optional()
+      .describe(
+        "PIE window client-area width in pixels (64-8192) for THIS session (plugin protocol 11); pass " +
+          "with window_height. Not with in_viewport. Omit to use the Play settings' new-window size.",
+      ),
+    window_height: z
+      .number()
+      .int()
+      .min(64)
+      .max(8192)
+      .optional()
+      .describe(
+        "PIE window client-area height in pixels (64-8192); pass with window_width. Omit to use the " +
+          "Play settings' new-window size.",
+      ),
   }),
   handler: async (args, ctx: ToolContext) => {
+    if ((args.window_width === undefined) !== (args.window_height === undefined)) {
+      return envelopeError("pie_start: window_width and window_height go together", {
+        code: ErrorCode.INVALID_ARGUMENT,
+        hint: "Pass both (the PIE window's client-area size in pixels), or neither to use the Play settings' size. Nothing was started.",
+      });
+    }
+    const windowSize =
+      args.window_width !== undefined && args.window_height !== undefined
+        ? { width: args.window_width, height: args.window_height }
+        : undefined;
+    if (windowSize && args.in_viewport) {
+      return envelopeError("pie_start: window_width/window_height cannot be combined with in_viewport", {
+        code: ErrorCode.INVALID_ARGUMENT,
+        hint:
+          "In-viewport PIE plays inside the level-editor viewport, which has no window of its own to size. " +
+          "Drop in_viewport to play in a new window of that size, or drop the size. Nothing was started.",
+      });
+    }
+    if (windowSize) {
+      // An older plugin ignores these and silently opens the Play settings' window size.
+      const tooOld = await pluginTooOld(ctx.conn, PLUGIN_PROTOCOL.pieWindowSize, "pie_start window_width/window_height");
+      if (tooOld) return tooOld;
+    }
     const netMode: PieNetModeArgs = {};
     if (args.net_mode !== undefined) netMode.net_mode = args.net_mode;
     if (args.num_clients !== undefined) netMode.num_clients = args.num_clients;
@@ -427,6 +485,7 @@ const pieStart = defineTool({
       args.fail_on_blueprint_errors,
       ctx.signal,
       netMode,
+      windowSize,
     );
     if (startEnv.status === "error") {
       // Don't hold a lease we couldn't use — release so the next agent proceeds.

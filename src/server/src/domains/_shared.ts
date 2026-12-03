@@ -108,6 +108,11 @@ export const PLUGIN_PROTOCOL = {
    * answers "Unknown command" for editor_gpu_sample; `last_frame` is reporting-only.
    */
   gpuSample: 10,
+  /**
+   * pie_start window_width / window_height — the size of one session's PIE window (GAP-131).
+   * GATED: an older binary ignores the parameters and silently opens the Play settings' size.
+   */
+  pieWindowSize: 11,
 } as const;
 
 /**
