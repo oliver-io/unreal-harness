@@ -91,8 +91,13 @@ namespace MCPEditorState
 	 *       tooltip window composited over the PIE viewport, hidden (GAP-132,
 	 *       Public/Commands/MCPPieTooltip.h). An older binary answers "Unknown command", so the
 	 *       server refuses them below this level with feature_disabled.
+	 *  13 — UMCPPythonLibrary::RenameObjectChecked + the `mcp_rename(obj, new_name)` helper
+	 *       that editor_python_run pre-defines (GAP-133): a rename inside the object's outer
+	 *       that refuses a taken name — also one a deleted actor still holds — instead of the
+	 *       engine's fatal "Renaming an object on top of an existing object". Python-only; on an
+	 *       older binary the script raises NameError itself, so the server does not gate it.
 	 */
-	constexpr int32 PluginProtocol = 12;
+	constexpr int32 PluginProtocol = 13;
 
 	/**
 	 * Bind whatever can be bound right now. Idempotent — call it at subsystem

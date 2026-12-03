@@ -121,4 +121,18 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, Category = "MCP|Python")
 	static FMCPWidgetGeometry GetWidgetGeometry(UWidget* Widget);
+
+	/**
+	 * Rename Object to NewName inside its current outer — Python's `obj.rename(name)`
+	 * without the crash (GAP-133). UObject::Rename stops the editor with a FATAL error
+	 * when NewName is already taken in the outer (Obj.cpp, "Renaming an object … on top
+	 * of an existing object is not allowed"), and a DELETED actor still takes its name
+	 * until garbage collection frees it — which the editor's undo history can postpone
+	 * indefinitely. This checks first (StaticFindObjectFast in the outer, then the
+	 * engine's own UObject::Rename(REN_Test) probe) and refuses instead.
+	 * Returns "" when the object now has NewName (or already had exactly it); otherwise
+	 * why it was refused — nothing was changed. Same rename flags as Python's rename().
+	 */
+	UFUNCTION(BlueprintCallable, Category = "MCP|Python")
+	static FString RenameObjectChecked(UObject* Object, const FString& NewName);
 };

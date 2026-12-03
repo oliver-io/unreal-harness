@@ -67,8 +67,8 @@ namespace
             // reflected call that spawns into a given world:
             //   mcp_pie_world()                       -> the authoritative PIE world, or None
             //   mcp_pie_spawn_actor(cls, loc, rot)    -> actor spawned into that world
-            // A third, mcp_widget_rect(widget), is described below. All three forward
-            // to UMCPPythonLibrary (MCPPythonLibrary.h). They are
+            // A third, mcp_widget_rect(widget), and a fourth, mcp_rename(obj, name), are
+            // described below. All four forward to UMCPPythonLibrary (MCPPythonLibrary.h). They are
             // (re)defined on every run — also in a named session — so they always
             // reflect the CURRENT PIE session, never a world captured earlier.
             TEXT("def _mcp_make_helpers(_u):"),
@@ -93,11 +93,21 @@ namespace
             TEXT("        def _rect(p, s):"),
             TEXT("            return {'x': p.x, 'y': p.y, 'w': s.x, 'h': s.y}"),
             TEXT("        return {'laid_out': _g.laid_out, 'has_slate_widget': _g.has_slate_widget, 'local_size': (_g.local_size.x, _g.local_size.y), 'desired_size': (_g.desired_size.x, _g.desired_size.y), 'screen': _rect(_g.screen_position, _g.screen_size), 'has_pie_viewport': _g.has_pie_viewport, 'viewport': _rect(_g.viewport_position, _g.viewport_size), 'viewport_center': (_g.viewport_center.x, _g.viewport_center.y), 'center_in_viewport': _g.center_in_viewport, 'note': _g.note}"),
-            TEXT("    return mcp_pie_world, mcp_pie_spawn_actor, mcp_widget_rect"),
+            // mcp_rename(obj, new_name) -> obj: Python's obj.rename(new_name) without the
+            // crash (UMCPPythonLibrary::RenameObjectChecked, GAP-133). A name still held by a
+            // deleted actor (in memory until garbage collection) is a FATAL engine error for
+            // obj.rename(); this raises RuntimeError with the reason instead.
+            TEXT("    def mcp_rename(obj, new_name):"),
+            TEXT("        '''Rename obj to new_name inside its current outer and return obj. Use this instead of obj.rename(new_name): when the name is already taken in the outer -- also by a DELETED actor that is still in memory -- obj.rename() stops the editor with a fatal error, while this raises RuntimeError and changes nothing. Same outer only; for assets use asset_rename.'''"),
+            TEXT("        _e = _u.MCPPythonLibrary.rename_object_checked(obj, str(new_name))"),
+            TEXT("        if _e:"),
+            TEXT("            raise RuntimeError('mcp_rename: ' + _e)"),
+            TEXT("        return obj"),
+            TEXT("    return mcp_pie_world, mcp_pie_spawn_actor, mcp_widget_rect, mcp_rename"),
             TEXT("try:"),
             TEXT("    import unreal as _mcp_unreal"),
             TEXT("    _mcp_globals.setdefault('unreal', _mcp_unreal)"),
-            TEXT("    _mcp_globals['mcp_pie_world'], _mcp_globals['mcp_pie_spawn_actor'], _mcp_globals['mcp_widget_rect'] = _mcp_make_helpers(_mcp_unreal)"),
+            TEXT("    _mcp_globals['mcp_pie_world'], _mcp_globals['mcp_pie_spawn_actor'], _mcp_globals['mcp_widget_rect'], _mcp_globals['mcp_rename'] = _mcp_make_helpers(_mcp_unreal)"),
             TEXT("except ImportError:"),
             TEXT("    pass"),
             TEXT("try:"),

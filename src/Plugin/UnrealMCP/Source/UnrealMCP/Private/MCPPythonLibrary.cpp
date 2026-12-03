@@ -129,3 +129,82 @@ FMCPWidgetGeometry UMCPPythonLibrary::GetWidgetGeometry(UWidget* Widget)
 	}
 	return Out;
 }
+
+// RenameObjectChecked (GAP-133). Engine references (UE 5.7), read before writing this:
+//   - Runtime/CoreUObject/Private/UObject/Obj.cpp, UObject::Rename: looks the name up with
+//     `StaticFindObject(nullptr, NewOuter ? NewOuter : GetOuter(), InName, ExactClass)`; a hit that
+//     is not `this` returns false under REN_Test and is otherwise `UE_LOG(LogObj, Fatal, "Renaming an
+//     object (%s) on top of an existing object (%s) is not allowed")` — the editor exits. The lookup
+//     does not skip garbage, so a destroyed actor still in memory takes its name.
+//   - Runtime/Engine/Private/Actor.cpp, AActor::Rename: every editor-side step (external package,
+//     folder) is under `!bRenameTest`, and the level bookkeeping only runs when the outer changes —
+//     REN_Test with the same outer changes nothing.
+//   - Runtime/Engine/Private/LevelActor.cpp, UWorld::DestroyActor: does not rename the actor aside,
+//     so its name stays taken until garbage collection; the editor's delete runs in a transaction, and
+//     the undo buffer keeps the actor referenced.
+//   - Plugins/Experimental/PythonScriptPlugin/.../PyWrapperObject.cpp, Rename: Python's
+//     `obj.rename(name, outer)` calls `Rename(Name, Outer)` with REN_None — no REN_Test, no check.
+//   - The editor's own checked renames do the same probe first: FBlueprintEditorUtils::RenameGraph
+//     (`Graph->Rename(..., REN_Test)`) and ObjectTools::RenameSingleObject (`Object->Rename(..., REN_Test)`).
+//   - Runtime/Core/Public/UObject/NameTypes.h: INVALID_OBJECTNAME_CHARACTERS, NAME_SIZE,
+//     `FName::IsValidXName(const FString&, const FString& InvalidChars, FText* OutReason, ...)`.
+FString UMCPPythonLibrary::RenameObjectChecked(UObject* Object, const FString& NewName)
+{
+	if (!Object)
+	{
+		return TEXT("no object was given (None)");
+	}
+	if (!IsValid(Object))
+	{
+		return FString::Printf(TEXT("%s is destroyed (garbage, waiting for garbage collection) and cannot be renamed; nothing was changed"),
+			*Object->GetPathName());
+	}
+	if (NewName.IsEmpty())
+	{
+		return TEXT("the new name is empty; nothing was changed");
+	}
+	if (NewName.Len() >= NAME_SIZE)
+	{
+		return FString::Printf(TEXT("the new name is %d characters long; an object name must be shorter than %d; nothing was changed"),
+			NewName.Len(), static_cast<int32>(NAME_SIZE));
+	}
+	FText InvalidReason;
+	if (!FName::IsValidXName(NewName, INVALID_OBJECTNAME_CHARACTERS, &InvalidReason))
+	{
+		return FString::Printf(TEXT("'%s' is not a valid object name: %s; nothing was changed"), *NewName, *InvalidReason.ToString());
+	}
+	if (Object->GetName().Equals(NewName, ESearchCase::CaseSensitive))
+	{
+		return FString();
+	}
+
+	UObject* const Outer = Object->GetOuter();
+	UObject* const Existing = StaticFindObjectFast(nullptr, Outer, FName(*NewName));
+	if (Existing && Existing != Object)
+	{
+		const AActor* const ExistingActor = Cast<AActor>(Existing);
+		const bool bDestroyed = !IsValid(Existing) || (ExistingActor && ExistingActor->IsActorBeingDestroyed());
+		const FString State = bDestroyed
+			? TEXT("it was destroyed but is still in memory: a deleted object keeps its name until garbage collection frees it, and the editor's undo history can keep a deleted actor alive indefinitely. To reuse this name, save and reload the level (that drops the old object), then rename")
+			: TEXT("it is a live object; pick another name, or rename or delete that object first");
+		return FString::Printf(
+			TEXT("'%s' is already taken in %s by %s %s — %s. Renaming onto it would stop the editor with a fatal error (UObject::Rename: renaming an object on top of an existing object is not allowed); nothing was changed"),
+			*NewName,
+			Outer ? *Outer->GetPathName() : TEXT("(no outer)"),
+			*Existing->GetClass()->GetName(),
+			*Existing->GetPathName(),
+			*State);
+	}
+
+	// The engine's own probe: the same lookup UObject::Rename makes, answered without the fatal error.
+	if (!Object->Rename(*NewName, nullptr, REN_Test))
+	{
+		return FString::Printf(TEXT("the engine refused renaming %s to '%s' (UObject::Rename with REN_Test returned false); nothing was changed"),
+			*Object->GetPathName(), *NewName);
+	}
+	if (!Object->Rename(*NewName, nullptr, REN_None))
+	{
+		return FString::Printf(TEXT("UObject::Rename(%s -> '%s') returned false"), *Object->GetPathName(), *NewName);
+	}
+	return FString();
+}
