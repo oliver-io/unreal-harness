@@ -186,7 +186,7 @@ How it works, for maintainers: `FSlateApplication::AddModalWindow` broadcasts `G
 
 ### 1.11. Server and plugin are deployed separately — plugin protocol level
 
-The MCP server restarts in a second; the plugin changes only when the consuming project rebuilds it. A new server therefore routinely talks to an older plugin binary, and a parameter the old binary has never heard of would simply be ignored by it. So the plugin reports a feature level — `mcp_status.result.protocol` (absent = 1) — and **a parameter that changes what happens is refused with `feature_disabled` when the loaded plugin is too old**, before anything is sent: `actor_spawn world:"pie"`, `pie_send_keystrokes game_only`, `pie_start fail_on_blueprint_errors`, `editor_python_run session`, `bp_inspect graph_guid` / `node_guid`, `asset_save dry_run` / `include_maps:false`, `editor_modal_dismiss` (all level 2); `statetree_transition_add index` (level 3); `pie_capture_from_pose` as a whole (level 4 — every earlier binary read the pose as the world origin and reported success, §2.18); the `navigation_*` tools (level 5 — an older binary does not know the commands, §2.24); `editor_set_unattended` and `pie_capture_from_pose render:"offscreen"|"window"` / `width` / `height` / `require_ui` (level 6 — unattended mode, §1.15); `pie_start net_mode` / `num_clients` / `single_process` (level 9 — an older binary plays the Play settings' net mode, §2.18); `editor_gpu_sample` as a whole (level 10 — an older binary does not know the command, §2.17); `pie_start window_width` / `window_height` (level 11 — an older binary opens the Play settings' window size, §2.18). `editor_perf_snapshot` `last_frame` (level 10) only adds reporting and is not checked. Level 5 is also the **wire framing** level (§1.14): below it the server refuses any command that could crash the old plugin's read loop. `bp_set_component_property dry_run` needs level 5 too but is not checked by the server — an older binary refuses it itself (`dry_run_unsupported`). Level 7 is the same kind: `mesh_set_collision` without `shape` (a trace-flag-only change) and its `dry_run`, and `pie_send_mouse event_type:"wheel"` — an older binary refuses each itself (`Missing required param: shape` / `dry_run_unsupported` / `Invalid event_type`), nothing applied. `pie_stop restore_editor_map` degrades instead of refusing: PIE is still stopped, and the restore is skipped with the reason when the plugin is below level 3 (§2.18). Parameters that only add reporting need no check. Authors: bump `MCPEditorState::PluginProtocol` and add a `PLUGIN_PROTOCOL` entry (`src/server/src/domains/_shared.ts`) when a command gains such a parameter, and guard the tool with `pluginTooOld`.
+The MCP server restarts in a second; the plugin changes only when the consuming project rebuilds it. A new server therefore routinely talks to an older plugin binary, and a parameter the old binary has never heard of would simply be ignored by it. So the plugin reports a feature level — `mcp_status.result.protocol` (absent = 1) — and **a parameter that changes what happens is refused with `feature_disabled` when the loaded plugin is too old**, before anything is sent: `actor_spawn world:"pie"`, `pie_send_keystrokes game_only`, `pie_start fail_on_blueprint_errors`, `editor_python_run session`, `bp_inspect graph_guid` / `node_guid`, `asset_save dry_run` / `include_maps:false`, `editor_modal_dismiss` (all level 2); `statetree_transition_add index` (level 3); `pie_capture_from_pose` as a whole (level 4 — every earlier binary read the pose as the world origin and reported success, §2.18); the `navigation_*` tools (level 5 — an older binary does not know the commands, §2.24); `editor_set_unattended` and `pie_capture_from_pose render:"offscreen"|"window"` / `width` / `height` / `require_ui` (level 6 — unattended mode, §1.15); `pie_start net_mode` / `num_clients` / `single_process` (level 9 — an older binary plays the Play settings' net mode, §2.18); `editor_gpu_sample` as a whole (level 10 — an older binary does not know the command, §2.17); `pie_start window_width` / `window_height` (level 11 — an older binary opens the Play settings' window size, §2.18); the `pie_tooltip_*` tools as a whole (level 12 — an older binary does not know the commands, §2.18 **Tooltips**). `editor_perf_snapshot` `last_frame` (level 10) only adds reporting and is not checked. Level 5 is also the **wire framing** level (§1.14): below it the server refuses any command that could crash the old plugin's read loop. `bp_set_component_property dry_run` needs level 5 too but is not checked by the server — an older binary refuses it itself (`dry_run_unsupported`). Level 7 is the same kind: `mesh_set_collision` without `shape` (a trace-flag-only change) and its `dry_run`, and `pie_send_mouse event_type:"wheel"` — an older binary refuses each itself (`Missing required param: shape` / `dry_run_unsupported` / `Invalid event_type`), nothing applied. `pie_stop restore_editor_map` degrades instead of refusing: PIE is still stopped, and the restore is skipped with the reason when the plugin is below level 3 (§2.18). Parameters that only add reporting need no check. Authors: bump `MCPEditorState::PluginProtocol` and add a `PLUGIN_PROTOCOL` entry (`src/server/src/domains/_shared.ts`) when a command gains such a parameter, and guard the tool with `pluginTooOld`.
 
 ### 1.12. Driving the harness from a shell (Git Bash, scripts, curl)
 
@@ -988,6 +988,9 @@ on the MCP server serializes builds:
 | `pie_send_mouse(x, y, event_type?, wheel_delta?, button?, coordinate_space?, modifiers?)` | Synthetic mouse event (`move`/`pressed`/`released`/`click`/`wheel`). `x`/`y` are **PIE-viewport pixels** by default — see **Synthetic input** below |
 | `pie_inject_input_action(action_path, value?)` | Fire an **Enhanced Input** action (one-shot press) on the PIE player — the typed way to trigger event-driven actions (jump, vault, dash) that synthetic keystrokes can't fire; only continuous/axis input survives key simulation |
 | `pie_capture_from_pose(location, rotation, fov?, aspect?, restore?, filename?, directory?, render?, width?, height?, require_ui?)` | Screenshot from an **exact camera pose** through the real game render path — the sanctioned capture rig (below); `render: auto` also works with the PIE window minimized (offscreen, §1.15) |
+| `pie_tooltip_read(widget_name \| widget_path, index?, include_unconstructed?, subtree_depth?, subtree_max_nodes?)` | A UMG widget's tooltip as UMG and Slate hold it, the tooltip a cursor resting on it would get, visibility / enabled / geometry and a subtree — no hover needed. Read-only. See **Tooltips** below |
+| `pie_tooltip_show(widget_name \| widget_path, index?, include_unconstructed?, duration_ms?)` / `pie_tooltip_hide()` | Put the widget's own tooltip up through the engine's spawn path and hold it (default 8 s); hide it. No dry run. See **Tooltips** |
+| `pie_tooltip_capture(filename?, directory?)` | PNG of the PIE viewport with the shown tooltip window composited in (+ the tooltip alone). The only capture that includes a tooltip. See **Tooltips** |
 
 For AI-agent runtime introspection during PIE, see §2.19. For console commands during PIE, use `editor_console_exec`.
 
@@ -1309,6 +1312,48 @@ The lease codes — `pie_busy`, `pie_lease_lost`, `pie_not_holder`,
 server-side additions outside the closed C++ taxonomy** (§1.2): coordination signals
 synthesized in `src/server/src/domains/pie.ts`, never emitted by the plugin.
 `result.pie_lease.state` carries the precise outcome alongside the code.
+
+**Tooltips (`pie_tooltip_read` / `_show` / `_capture` / `_hide`, plugin protocol 12, GAP-132).**
+`pie_send_mouse move` does **not** raise a tooltip, and no screenshot tool shows one. Slate picks
+the tooltip every frame from the **real OS cursor** (`FSlateUser::UpdateTooltip`), only while the
+editor is the active application or that cursor is over a Slate window, after it has rested ~50 ms;
+a synthetic event moves no real cursor. And a tooltip is its **own top-level window**:
+`editor_screenshot` (PIE: `PrintWindow` of the PIE window) and `pie_capture_from_pose` (the game
+render) never contain it. So:
+
+- **Assert the text — `pie_tooltip_read`.** Name the widget with exactly one of `widget_name` (UMG
+  object name, case-insensitive) or `widget_path` (names outermost first, `/`-separated, crossing
+  UserWidget boundaries; any trailing part matches). Only displayed widgets of a PIE world match
+  (`include_unconstructed: true` for the rest); several matches → `ambiguous_target` with
+  `candidates[]` (pass a longer path or `index`). Assert on **`tooltip.text`** — Slate's live text
+  for a text tooltip, else the UMG `ToolTipText` — with `tooltip.has_tooltip`, `tooltip.slate.kind`
+  (`text` | `custom_widget` | `delegate_widget` | `other` | `empty` | `none`) and, for a custom
+  `ToolTipWidget`, `tooltip.umg.tooltip_widget.texts[]` (its TextBlocks). `hover` replays the
+  engine's own leaf-to-root walk at the widget's centre: `tooltip_source` `self` means a hover there
+  shows THIS widget's tooltip; `descendant` / `ancestor` / `other` name the widget whose tooltip
+  wins instead (`provider_path`) — the check for "the tooltip is on the wrong widget". A
+  `ToolTipWidgetDelegate` tooltip is reported but never built (building it runs game code), so its
+  text is not read.
+- **See it — `pie_tooltip_show`, wait `settle_ms` (300), `pie_tooltip_capture`, `pie_tooltip_hide`.**
+  `show` hands the widget's own `IToolTip` to `FSlateApplication::SpawnToolTip` — the engine's
+  tooltip window, sizing, placement (widget centre + the engine's 12×8 px cursor offset) and
+  fade-in — wrapped so it reports itself *interactive*: the engine otherwise closes a tooltip on the
+  next frame when no real hover backs it. It is held until `duration_ms` (250-60000, default 8000),
+  `pie_tooltip_hide`, the next `show`, or PIE end. A **real** hover over another widget with a
+  tooltip still replaces it (`held_tooltip.last_ended.reason: "closed_by_engine"`). While held,
+  **the tooltip window takes mouse input** inside `window_viewport` (that is what interactive
+  means to Slate): hide it before clicking anything under it. `capture` reads the PIE viewport
+  (game + UMG) and the tooltip window back from Slate's renderer (`TakeScreenshot`) and composites
+  them by desktop position → `path` (composite) + `tooltip_path` (tooltip alone), with
+  `tooltip_in_image` / `tooltip_viewport` rects; a tooltip overhanging the viewport grows the canvas
+  (black there, `tooltip_inside_viewport: false`). Within `settle_ms` of the show it is
+  `engine_busy` + `retry_after_ms`; no tooltip up → `window_not_found`. Neither tool needs the editor
+  in front; both refuse a **minimized** PIE window (`engine_busy`, `requires_visible_window`).
+  `show` refuses a widget without a non-empty tooltip (`invalid_argument`, with the `tooltip`
+  report), one not laid out (`engine_busy`), and tooltips disabled app-wide (`Slate.EnableTooltips
+  0` → `feature_disabled`).
+- Below protocol 12 all four are refused (`feature_disabled`, nothing sent). Not PIE-blocked;
+  `show` / `hide` have no dry run.
 
 **Video recording + analysis (`pie_record_*` → `video_analyze`; one-shot `pie_analyze`).**
 The recorder captures the live PIE viewport **in-engine** (no external binary):

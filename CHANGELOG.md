@@ -5,6 +5,14 @@ same change that alters behavior.
 
 ## Unreleased
 
+- **GAP-132 (2026-12-03)** — new `pie` tools `pie_tooltip_read` (read-only), `pie_tooltip_show`,
+  `pie_tooltip_capture` (read-only), `pie_tooltip_hide` (`src/domains/pie_tooltip.ts`): a UMG widget's tooltip
+  in PIE — read it, show it through the engine's spawn path and hold it, capture it (the only screenshot that
+  includes a tooltip window), hide it. Exactly one of `widget_name` / `widget_path` (else `invalid_argument`,
+  nothing sent); all four refused below plugin protocol 12 (`PLUGIN_PROTOCOL.pieTooltip`, `feature_disabled`);
+  `show` / `hide` in `DRY_RUN_UNSUPPORTED`. Tests: `test/pie_tooltip.test.ts` (12). `tool_schemas.json` /
+  `operations.py` regenerated. Needs the plugin full build (protocol 12) + server restart.
+
 - **GAP-131 follow-up (2026-12-03)** — `pie_start` / `pie_get_state` descriptions name the three
   `pie_window` sizes: `client_size` (Slate client area = the request / Play settings),
   `viewport_size` (rendered pixels; can be a few px taller — engine title-bar sizing),

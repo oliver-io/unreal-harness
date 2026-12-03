@@ -5,6 +5,17 @@ change that alters behavior.
 
 ## Unreleased
 
+- **Protocol 12 — UMG tooltips in PIE (GAP-132, 2026-12-03).** New `Public/Commands/MCPPieTooltip.h`,
+  `Private/Commands/MCPPieTooltip{,_Read,_Hold,_Capture}.cpp` + `_Internal.h`; routed in `MCPBridge.cpp`.
+  `pie_tooltip_read`: UMG + Slate tooltip (never builds a `ToolTipWidgetDelegate` tooltip), the tooltip a resting
+  cursor would get (UpdateTooltip's walk replayed at the widget centre), visibility / enabled / geometry / subtree.
+  `pie_tooltip_show`: the widget's own `IToolTip` in a proxy reporting `IsInteractive() = true` and pinning
+  `OnSetInteractiveWindowLocation`, via `FSlateApplication::SpawnToolTip`; held by a core ticker until
+  `duration_ms` / `pie_tooltip_hide` / next show / `EndPIE` / `OnPreExit` / engine replacement; closes only a
+  tooltip that is still its own. `pie_tooltip_capture`: `TakeScreenshot` of the PIE `SViewport` + the tooltip
+  window, composited PNG. `show` / `hide` added to `IsBlockedFromDryRun`. `PluginProtocol` = 12. **New .cpp +
+  header changes → full build, not Live Coding. Uncompiled as of this entry.**
+
 - **`pie_window.client_size` is the Slate client area (GAP-131 follow-up, 2026-12-03).** Pass 30
   measured 646×940 for a 640×900 request: `MCPUnattended::DescribePieWindow` reported Win32
   `GetClientRect`, which for UE's self-drawn window is the whole window (3-px border a side + the

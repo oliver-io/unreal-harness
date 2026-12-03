@@ -2874,3 +2874,59 @@ done by hand against a different project's editor.
      `pie_start window size: Play settings new-window size restored to …`. `pie_stop`.
   4. `pie_start {window_width: 640}` → `invalid_argument` at the server; `{window_width: 640, window_height: 900,
      in_viewport: true}` → `invalid_argument`.
+
+## GAP-132 — UMG tooltips could not be verified in PIE (no hover raises one; no capture shows one) — FIXED 2026-12-03 (plugin `9c9b9a1`, server `97add64`; uncompiled, not live-checked)
+- **Symptom:** a verification pass (MedievalCS pass 30, block 4) had to check a button's tooltip. `pie_send_mouse
+  move` over the button raised no tooltip, so nothing could be screenshotted; the text was read with a project
+  Python script (`get_editor_property('tool_tip_text')`), which sees only the UMG property — not what Slate shows,
+  not a custom `ToolTipWidget`, not which widget's tooltip a hover there actually picks.
+- **Root cause (UE 5.7 source):** `FSlateUser::UpdateTooltip` (`SlateUser.cpp:1218-1518`, every frame) hit-tests
+  `GetCursorPosition()` — the **platform cursor** (`:433-446`) — and only while the app is active or that cursor is
+  directly over a Slate window (`:1235-1245`); `pie_send_mouse` moves no OS cursor. A tooltip spawned without a real
+  hover is closed the next frame unless it is interactive (`:1446-1468`), before its fade-in (0.15 s + 0.1 s,
+  `:47-56`, `:1471-1490`). A tooltip is its own top-level window (`SWindow::MakeToolTipWindow`, `SWindow.cpp:445-464`),
+  which `editor_screenshot` (PIE: `PrintWindow` of the PIE window) and `pie_capture_from_pose` never contain.
+- **Fix (protocol 11 → 12):** four `pie` tools, C++ `Public/Commands/MCPPieTooltip.h` +
+  `Private/Commands/MCPPieTooltip{,_Read,_Hold,_Capture}.cpp`, server `src/domains/pie_tooltip.ts`.
+  `pie_tooltip_read` (read-only) — UMG (`ToolTipText`, `ToolTipWidget` + its TextBlock texts, bound delegates),
+  Slate (`GetToolTip()`: present / empty / kind / text; a `ToolTipWidgetDelegate` tooltip is never built), the
+  tooltip a cursor resting on the widget's centre would get (the engine's `LocateWindowUnderMouse` + leaf-to-root
+  walk replayed at that point: `hover.tooltip_source` self | descendant | ancestor | other | none), visibility,
+  enabled, geometry, subtree. `pie_tooltip_show` — the widget's OWN `IToolTip` wrapped in a proxy that forwards
+  everything but reports `IsInteractive() = true` and pins the window via `OnSetInteractiveWindowLocation` (widget
+  centre + 12×8, `SlateUser.cpp:22`), handed to `FSlateApplication::SpawnToolTip`; held until `duration_ms`
+  (250-60000, default 8000), `pie_tooltip_hide`, the next show, PIE end / editor exit, or engine replacement (a
+  real hover over another tooltip). `pie_tooltip_capture` — `TakeScreenshot` of the PIE `SViewport` and of the
+  tooltip window (each path-validated first), composited by desktop position into a PNG (+ the tooltip alone).
+  Widget lookup: exactly one of `widget_name` / `widget_path`; `ambiguous_target` with `candidates[]`, `index`.
+- **Costs / limits:** while held, the tooltip window is hit-testable (Slate treats an interactive tooltip's window
+  as input-taking, `SlateUser.cpp:1530-1538`) — a click on its rectangle lands on it; hence the bounded hold and
+  `hide`. A real hover (editor active, cursor resting over a widget with a tooltip) replaces the held one. The
+  PIE window must not be minimized. A delegate-built tooltip's text is not read by `read` (it is shown by `show`).
+- **Tests:** `src/server/test/pie_tooltip.test.ts` (12) — registry / gates, exactly-one target rule (nothing sent),
+  schema bounds, dry-run refusal, wire payloads, protocol-11 gate, C++ source contract (routing, SpawnToolTip +
+  interactive proxy + release reasons + close-only-if-ours, no AsWidget on a delegate tooltip, path validation
+  before TakeScreenshot, bounds mirrored, files ≤ 600 lines).
+- **Not verified:** nothing compiled or run. Unproven assumptions: (a) the held tooltip is not closed by
+  `UpdateTooltip` when the editor is inactive / the cursor is elsewhere (source reading says it is kept); (b)
+  `TakeScreenshot` of the PIE `SViewport` includes the UMG layer (it reads that rectangle of the window's back
+  buffer after drawing the whole window); (c) the tooltip window's back buffer is fully drawn although its OS
+  opacity ramps (opacity is a native-window attribute).
+- **Verify live (after the consuming project's next FULL build — new .cpp files — then a server restart):**
+  1. `mcp_status` → `protocol: 12`. `pie_start`; open a panel with a widget that has a tooltip (e.g. a button with
+     `ToolTipText`).
+  2. `pie_tooltip_read {widget_name: "<button>"}` → `tooltip.has_tooltip: true`, `tooltip.slate.kind: "text"`,
+     `tooltip.text` = the expected string, `umg_and_slate_text_agree: true`, `hover.tooltip_source: "self"`. With a
+     duplicate name → `ambiguous_target` + `candidates[]`; `{widget_name: "Nope"}` → `node_not_found`.
+  3. Editor in the BACKGROUND (another app in front, cursor away): `pie_tooltip_show {widget_name: "<button>"}` →
+     `shown: true`, `window_viewport` near the button centre + (12, 8). Within 300 ms `pie_tooltip_capture {}` →
+     `engine_busy` + `retry_after_ms`; after it → `status: "captured"`; open `path`: the game view with the tooltip
+     box at `tooltip_in_image` showing the text; `tooltip_path` = the box alone, not blank/black.
+  4. `pie_tooltip_read` again → `held_tooltip.active: true`; wait > `duration_ms` → `held_tooltip.active: false`,
+     `last_ended.reason: "expired"`, and the tooltip window is gone (capture → `window_not_found`).
+  5. `show` then `pie_tooltip_hide {}` → `was_held: true`, `closed: true`; `hide` again → `was_held: false`.
+  6. `show`, then `pie_stop` → no stray tooltip window remains; next `read` (new PIE) → `last_ended.reason:
+     "pie_ended"`. `pie_tooltip_show {widget_name: "<widget without tooltip>"}` → `invalid_argument` with `tooltip`.
+  7. Unproven (a): bring the editor to the FRONT with the OS cursor resting on a toolbar button that has a tooltip
+     → the held tooltip is replaced (`last_ended.reason: "closed_by_engine"`) — expected; with the cursor over empty
+     viewport space it must stay up.
