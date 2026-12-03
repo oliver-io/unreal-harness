@@ -307,7 +307,10 @@ const pieStart = defineTool({
     "pie_start without them opens exactly as before. Only the first PIE window is sized (further " +
     "clients keep the Play settings' client-window size). The result reports window_size " +
     "{width,height} and window_size_source ('request' | 'editor_settings' | 'level_viewport'); " +
-    "assert the real size with pie_get_state pie_window.client_size (docs/BUGS.md GAP-131).",
+    "assert the real size with pie_get_state pie_window.client_size (= the requested client area) " +
+    "and pie_window.viewport_size (the rendered pixels — the engine lays its title bar out at the " +
+    "measured height, not the 34 px it assumes when sizing, so the viewport can be a few pixels " +
+    "taller than requested; 2 px measured in UE 5.7) (docs/BUGS.md GAP-131).",
   input: z.object({
     map_path: z
       .string()
@@ -794,7 +797,11 @@ const pieGetState = defineTool({
     "engine_would_throttle, setting_throttle_cpu_when_not_foreground, app_foreground, " +
     "app_has_focus, all_windows_minimized}, frame_rate{fps, avg_frame_ms, max_frame_ms, frames, " +
     "window_seconds, pie_active, sampled_ms_ago}} and pie_window {exists, created_by_harness, " +
-    "minimized, cloaked (another virtual desktop), foreground, client_size{x,y}}. Plugin protocol 9, " +
+    "minimized, cloaked (another virtual desktop), foreground, client_size{x,y}, viewport_size{x,y}, " +
+    "os_client_size{x,y}}: client_size = the window's Slate client area (the Play settings' / " +
+    "pie_start's window size; UE draws its own border and title bar), viewport_size = the game " +
+    "viewport's rendered pixels, os_client_size = the OS client rect = the whole window. Binaries " +
+    "without os_client_size reported the OS client rect under client_size (GAP-131). Plugin protocol 9, " +
     "while PIE runs: net_mode {net_mode, num_clients, single_process, launch_separate_server_setting, " +
     "server_in_separate_process, pie_instances, client_instances_created} of the running session, " +
     "worlds[] {pie_instance, world_name, net_mode (standalone|dedicated_server|listen_server|client), " +

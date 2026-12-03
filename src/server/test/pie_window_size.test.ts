@@ -237,9 +237,33 @@ describe("pie_start window size (C++ source contract)", () => {
     );
   });
 
+  test("pie_window reports the Slate client area as client_size, plus viewport_size and os_client_size", () => {
+    // Pass 30 (build 41): client_size was the Win32 client rect — the WHOLE window, because UE draws
+    // its own border and title bar — 646 x 940 for a 640 x 900 request. client_size is now the same
+    // quantity as the Play settings / the request (SWindow::GetClientSizeInScreen).
+    const describe = UNATTENDED.slice(
+      UNATTENDED.indexOf("TSharedRef<FJsonObject> DescribePieWindow()"),
+      UNATTENDED.indexOf("FIntPoint GetLastUsablePieViewportSize()"),
+    );
+    expect(describe).toContain("const FVector2f SlateClient = Window->GetClientSizeInScreen();");
+    expect(describe).toMatch(/SetObjectField\(TEXT\("client_size"\), SizeJson\(FIntPoint\(FMath::RoundToInt\(SlateClient\.X\)/);
+    expect(describe).toContain(
+      'Obj->SetObjectField(TEXT("viewport_size"), SizeJson(GEngine->GameViewport->Viewport->GetSizeXY()));',
+    );
+    expect(describe).toContain("::GetClientRect(Hwnd, &Client);");
+    expect(describe).toContain('Obj->SetObjectField(TEXT("os_client_size"), SizeJson(');
+    // The OS rect is never reported as client_size again.
+    expect(describe).not.toMatch(/TEXT\("client_size"\), SizeJson\(FIntPoint\(Client\./);
+    const def = registry.get("pie_get_state") as ToolDef;
+    for (const field of ["client_size", "viewport_size", "os_client_size"]) {
+      expect(def.description).toContain(field);
+    }
+  });
+
   test("the new files stay under 600 lines", () => {
     for (const f of ["MCPPieWindowSize.cpp", "MCPPieWindowSize.h"]) {
       expect(read("Private", "Commands", f).split("\n").length).toBeLessThanOrEqual(600);
     }
+    expect(read("Private", "MCPUnattended.cpp").split("\n").length).toBeLessThanOrEqual(600);
   });
 });
