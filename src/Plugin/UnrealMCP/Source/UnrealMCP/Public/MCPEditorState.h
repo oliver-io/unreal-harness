@@ -79,8 +79,14 @@ namespace MCPEditorState
 	 *       optional CSV capture for the GPU pass breakdown (Private/Commands/MCPGpuProfile.h);
 	 *       editor_perf_snapshot `last_frame`. An older binary answers "Unknown command", so the
 	 *       server refuses editor_gpu_sample below this level with feature_disabled.
+	 *  11 — pie_start window_width / window_height: the size of THIS session's PIE window
+	 *       (GAP-131, Private/Commands/MCPPieWindowSize.h) — set on the session's copy of the
+	 *       Play settings; the window fields the engine saves at PIE end are restored after the
+	 *       session; the result reports window_size / window_size_source. An older binary
+	 *       ignores the parameters and opens the Play settings' size, so the server refuses
+	 *       them below this level.
 	 */
-	constexpr int32 PluginProtocol = 10;
+	constexpr int32 PluginProtocol = 11;
 
 	/**
 	 * Bind whatever can be bound right now. Idempotent — call it at subsystem

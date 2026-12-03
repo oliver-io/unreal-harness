@@ -387,13 +387,19 @@ namespace MCPUnattended
 
 	TSharedPtr<SWindow> CreateNonActivatingPieWindowForClients(int32 NumClients, FString& OutNote)
 	{
+		return CreateNonActivatingPieWindowForSession(nullptr, NumClients, OutNote);
+	}
+
+	TSharedPtr<SWindow> CreateNonActivatingPieWindowForSession(const ULevelEditorPlaySettings* SessionSettings, int32 NumClients, FString& OutNote)
+	{
 		OutNote.Reset();
 		if (!FSlateApplication::IsInitialized())
 		{
 			OutNote = TEXT("no Slate application: the engine's default PIE window is used");
 			return nullptr;
 		}
-		const ULevelEditorPlaySettings* PlaySettings = GetDefault<ULevelEditorPlaySettings>();
+		// The session's settings (a pie_start window size lives only there), else the CDO.
+		const ULevelEditorPlaySettings* PlaySettings = SessionSettings ? SessionSettings : GetDefault<ULevelEditorPlaySettings>();
 		if (NumClients > 1)
 		{
 			// Every PIE instance would be put into the one CustomPIEWindow.

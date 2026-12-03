@@ -1,6 +1,7 @@
 #include "MCPEditorState.h"
 #include "Commands/MCPCommonUtils.h"
 #include "MCPUnattended.h"
+#include "Commands/MCPPieWindowSize.h"
 
 #include "Containers/Ticker.h"
 #include "CoreGlobals.h"
@@ -488,6 +489,7 @@ namespace MCPEditorState
 			MapRefreshHandle.Reset();
 		}
 		MCPUnattended::Shutdown();
+		MCPPieWindowSize::Shutdown();
 		RestoreUnattendedScriptFlag();
 		ScannedWindow.Reset();
 		ScannedButtons.Reset();

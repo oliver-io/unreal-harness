@@ -4,6 +4,7 @@
 #include "Json.h"
 
 class SWindow;
+class ULevelEditorPlaySettings;
 
 /**
  * UNATTENDED MODE — an editor verification pass that runs while the owner keeps working:
@@ -72,6 +73,12 @@ namespace MCPUnattended
 
 	/** The same for a session whose client count is not the Play settings' (pie_start num_clients, MCPPieNetMode.h). */
 	TSharedPtr<SWindow> CreateNonActivatingPieWindowForClients(int32 NumClients, FString& OutNote);
+
+	/**
+	 * The same, sized from the SESSION's Play settings (FRequestPlaySessionParams::EditorPlaySettings —
+	 * pie_start window_width / window_height, MCPPieWindowSize.h); null SessionSettings = the CDO.
+	 */
+	TSharedPtr<SWindow> CreateNonActivatingPieWindowForSession(const ULevelEditorPlaySettings* SessionSettings, int32 NumClients, FString& OutNote);
 
 	/**
 	 * Game thread. Which window a pie_start made now will get: "level_viewport",

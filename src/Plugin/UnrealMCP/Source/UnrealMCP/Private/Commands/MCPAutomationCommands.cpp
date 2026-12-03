@@ -2,6 +2,7 @@
 #include "Commands/MCPCommonUtils.h"
 #include "Commands/MCPPieInput.h"
 #include "Commands/MCPPieNetMode.h"
+#include "Commands/MCPPieWindowSize.h"
 #include "Commands/MCPPythonRunner.h"
 #include "MCPEditorState.h"
 #include "MCPLogCollector.h"
@@ -386,6 +387,14 @@ TSharedPtr<FJsonObject> FMCPAutomationCommands::HandleStartPIE(
 		Params->TryGetBoolField(TEXT("in_viewport"), bInViewport);
 	}
 
+	// Optional size of THIS session's PIE window (GAP-131, MCPPieWindowSize.h): window_width /
+	// window_height. Omitted → the Play settings' new-window size, exactly as before.
+	MCPPieWindowSize::FRequest WindowSizeRequest;
+	if (TSharedPtr<FJsonObject> WindowSizeError = MCPPieWindowSize::Parse(Params, bInViewport, WindowSizeRequest))
+	{
+		return WindowSizeError;
+	}
+
 	// Blueprints already in the compile-error state. The engine answers these at
 	// PIE start with a MODAL "Blueprint Compilation Errors" dialog (PlayLevel.cpp,
 	// ShowBlueprintErrorDialog) that parks the game thread until someone clicks —
@@ -454,7 +463,7 @@ TSharedPtr<FJsonObject> FMCPAutomationCommands::HandleStartPIE(
 	// fires at the top of FEngineLoop::Tick — outside any UWorld::Tick — so
 	// the world teardown is safe there.
 	FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda(
-		[MapToLoad, bInViewport, NetModeRequest](float) -> bool
+		[MapToLoad, bInViewport, NetModeRequest, WindowSizeRequest](float) -> bool
 		{
 			if (GEditor && !GEditor->IsPlaySessionInProgress())
 			{
@@ -465,6 +474,9 @@ TSharedPtr<FJsonObject> FMCPAutomationCommands::HandleStartPIE(
 				FRequestPlaySessionParams SessionParams;
 				// Net-mode override: a transient copy of the Play settings (null = the CDO, as before).
 				SessionParams.EditorPlaySettings = MCPPieNetMode::MakeSessionSettings(NetModeRequest);
+				// Window-size override: set on that copy (or a fresh one); the persistent window
+				// fields the engine writes back at PIE end are restored after the session.
+				SessionParams.EditorPlaySettings = MCPPieWindowSize::ApplyToSessionSettings(SessionParams.EditorPlaySettings, WindowSizeRequest);
 				const int32 SessionClients = MCPPieNetMode::Resolve(NetModeRequest).NumClients;
 				if (bInViewport)
 				{
@@ -490,7 +502,7 @@ TSharedPtr<FJsonObject> FMCPAutomationCommands::HandleStartPIE(
 				if (!SessionParams.DestinationSlateViewport.IsSet() && MCPUnattended::IsEnabled())
 				{
 					FString WindowNote;
-					const TSharedPtr<SWindow> PieWindow = MCPUnattended::CreateNonActivatingPieWindowForClients(SessionClients, WindowNote);
+					const TSharedPtr<SWindow> PieWindow = MCPUnattended::CreateNonActivatingPieWindowForSession(SessionParams.EditorPlaySettings.Get(), SessionClients, WindowNote);
 					if (PieWindow.IsValid())
 					{
 						SessionParams.CustomPIEWindow = PieWindow;
@@ -523,6 +535,8 @@ TSharedPtr<FJsonObject> FMCPAutomationCommands::HandleStartPIE(
 	Result->SetStringField(TEXT("pie_window"), MCPUnattended::PlannedPieWindowForClients(bInViewport, NetModeEffective.NumClients));
 	// The net mode the session runs with (GAP-119): net_mode, num_clients, single_process, net_mode_source.
 	MCPPieNetMode::AppendStartResult(Result, NetModeRequest, NetModeEffective);
+	// The PIE window size (GAP-131): window_size {width, height}, window_size_source, window_size_note.
+	MCPPieWindowSize::AppendStartResult(Result, WindowSizeRequest, bInViewport);
 	if (!MapToLoad.IsEmpty())
 	{
 		Result->SetStringField(TEXT("map_note"),
