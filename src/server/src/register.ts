@@ -48,6 +48,7 @@ import { niagaraTools } from "./domains/niagara.ts";
 import { pcgTools } from "./domains/pcg.ts";
 import { physicsTools } from "./domains/physics.ts";
 import { pieTools } from "./domains/pie.ts";
+import { pieTooltipTools } from "./domains/pie_tooltip.ts";
 import { projectTools } from "./domains/project.ts";
 import { reflectionTools } from "./domains/reflection.ts";
 import { sceneTools } from "./domains/scene.ts";
@@ -88,6 +89,7 @@ const ALL_DOMAINS = [
   pcgTools,
   physicsTools,
   pieTools,
+  pieTooltipTools,
   projectTools,
   reflectionTools,
   sceneTools,

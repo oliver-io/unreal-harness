@@ -3157,6 +3157,41 @@
     ],
     "required": []
   },
+  "pie_tooltip_capture": {
+    "kwargs": [
+      "filename",
+      "directory"
+    ],
+    "required": []
+  },
+  "pie_tooltip_hide": {
+    "kwargs": [
+      "dry_run"
+    ],
+    "required": []
+  },
+  "pie_tooltip_read": {
+    "kwargs": [
+      "widget_name",
+      "widget_path",
+      "index",
+      "include_unconstructed",
+      "subtree_depth",
+      "subtree_max_nodes"
+    ],
+    "required": []
+  },
+  "pie_tooltip_show": {
+    "kwargs": [
+      "widget_name",
+      "widget_path",
+      "index",
+      "include_unconstructed",
+      "duration_ms",
+      "dry_run"
+    ],
+    "required": []
+  },
   "project_context": {
     "kwargs": [],
     "required": []

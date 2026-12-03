@@ -261,6 +261,10 @@ ALL_OPERATIONS = frozenset({
     "pie_send_mouse",
     "pie_start",
     "pie_stop",
+    "pie_tooltip_capture",
+    "pie_tooltip_hide",
+    "pie_tooltip_read",
+    "pie_tooltip_show",
     "ping",
     "project_context",
     "reflection_class_properties",
@@ -307,4 +311,4 @@ ALL_OPERATIONS = frozenset({
     "widget_tree_read",
 })
 
-assert len(ALL_OPERATIONS) == 292
+assert len(ALL_OPERATIONS) == 296

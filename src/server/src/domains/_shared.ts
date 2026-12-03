@@ -113,6 +113,11 @@ export const PLUGIN_PROTOCOL = {
    * GATED: an older binary ignores the parameters and silently opens the Play settings' size.
    */
   pieWindowSize: 11,
+  /**
+   * pie_tooltip_read / pie_tooltip_show / pie_tooltip_capture / pie_tooltip_hide — a UMG
+   * widget's tooltip in PIE (GAP-132). GATED: an older binary answers "Unknown command".
+   */
+  pieTooltip: 12,
 } as const;
 
 /**

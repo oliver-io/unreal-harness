@@ -159,7 +159,7 @@ export const DRY_RUN_UNSUPPORTED: ReadonlySet<string> = new Set([
   "pcg_component_generate", "pcg_graph_create", "pcg_node_add", "pcg_node_connect",
   "pcg_node_set_property", "physics_set_body_collision",
   "physics_set_constraint_motion", "physics_set_properties", "pie_inject_input_action",
-  "pie_send_mouse", "statetree_binding_add", "statetree_binding_remove",
+  "pie_send_mouse", "pie_tooltip_hide", "pie_tooltip_show", "statetree_binding_add", "statetree_binding_remove",
   "statetree_compile", "statetree_create", "statetree_node_add",
   "statetree_node_remove", "statetree_node_set_property", "statetree_save",
   "statetree_state_duplicate", "statetree_state_move", "statetree_state_rename",
