@@ -197,6 +197,11 @@ const editorPythonRun = defineTool({
     "game-viewport px — the coordinates pie_send_mouse takes — center_in_viewport, note); use it " +
     "instead of widget.get_cached_geometry() + unreal.SlateLibrary, which read zero rects " +
     "(plugin protocol >= 8). " +
+    "A fourth, mcp_rename(obj, new_name), renames obj inside its current outer and returns it; " +
+    "use it INSTEAD OF obj.rename(new_name): a name that is already taken in the outer — also " +
+    "by a DELETED actor, which stays in memory (undo history) until garbage collection — makes " +
+    "obj.rename() a FATAL engine error that closes the editor, while mcp_rename raises " +
+    "RuntimeError and changes nothing (plugin protocol >= 13). " +
     "Pass EXACTLY ONE of: " +
     "file — a .py file on the editor machine's filesystem (absolute, or relative to the project " +
     "directory); source — inline Python (any number of lines). args become sys.argv[1:]. The " +

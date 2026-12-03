@@ -118,6 +118,13 @@ export const PLUGIN_PROTOCOL = {
    * widget's tooltip in PIE (GAP-132). GATED: an older binary answers "Unknown command".
    */
   pieTooltip: 12,
+  /**
+   * editor_python_run pre-defines mcp_rename(obj, new_name) over
+   * unreal.MCPPythonLibrary.rename_object_checked (GAP-133): a rename that refuses a taken
+   * name — also one a deleted actor still holds — instead of the engine's fatal error. Not
+   * gated: on an older binary the script raises NameError / AttributeError itself.
+   */
+  safeRename: 13,
 } as const;
 
 /**

@@ -116,9 +116,9 @@ describe("mcp_widget_rect (the pre-defined Python helper)", () => {
   test("is bound into every script's globals next to the PIE helpers", () => {
     const lines = wrapperLines();
     expect(lines).toContain("    def mcp_widget_rect(widget):");
-    expect(lines).toContain("    return mcp_pie_world, mcp_pie_spawn_actor, mcp_widget_rect");
+    expect(lines).toContain("    return mcp_pie_world, mcp_pie_spawn_actor, mcp_widget_rect, mcp_rename");
     expect(lines).toContain(
-      "    _mcp_globals['mcp_pie_world'], _mcp_globals['mcp_pie_spawn_actor'], _mcp_globals['mcp_widget_rect'] = _mcp_make_helpers(_mcp_unreal)",
+      "    _mcp_globals['mcp_pie_world'], _mcp_globals['mcp_pie_spawn_actor'], _mcp_globals['mcp_widget_rect'], _mcp_globals['mcp_rename'] = _mcp_make_helpers(_mcp_unreal)",
     );
   });
 
@@ -159,7 +159,7 @@ describe("mcp_widget_rect (the pre-defined Python helper)", () => {
         "class U:",
         "    MCPPythonLibrary = Lib",
         helperSource(),
-        "_, _, rect = _mcp_make_helpers(U)",
+        "_, _, rect, _ = _mcp_make_helpers(U)",
         "out = rect('the-widget')",
         "assert seen == ['the-widget'], seen",
         "print(json.dumps(out, sort_keys=True))",
