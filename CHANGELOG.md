@@ -5,6 +5,12 @@ same change that alters behavior.
 
 ## Unreleased
 
+- **GAP-131 follow-up (2026-12-03)** — `pie_start` / `pie_get_state` descriptions name the three
+  `pie_window` sizes: `client_size` (Slate client area = the request / Play settings),
+  `viewport_size` (rendered pixels; can be a few px taller — engine title-bar sizing),
+  `os_client_size` (the whole window). Test: `test/pie_window_size.test.ts` (+1, source contract).
+  Server restart + the plugin rebuild below.
+
 - **GAP-131 (2026-12-03)** — `pie_start` gains `window_width` + `window_height` (64-8192 px, both
   or neither): the size of this session's first PIE window. Lone side or combined with
   `in_viewport` → `invalid_argument`; below plugin protocol 11 → `feature_disabled`

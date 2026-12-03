@@ -2809,7 +2809,7 @@ done by hand against a different project's editor.
   `baseline_mean: 0`, `absent_runs`; a side with no breakdown → still `missing_in_baseline`), `gpu_fixtures.test.ts`
   (VirtualTexture over all 3 recorded candidate runs, every other pass row 3/3 runs, no other zero-fill).
 
-## GAP-131 — `pie_start` could not choose the PIE window size (no narrow-window UI check) — FIXED 2026-12-03 (plugin rebuild + server restart; uncompiled)
+## GAP-131 — `pie_start` could not choose the PIE window size (no narrow-window UI check) — FIXED 2026-12-03 (live-checked build 41; `client_size` follow-up `2c4deb1` uncompiled)
 - **Symptom:** a verification pass needed a narrow PIE window to check a wrapped toast (MedievalCS pass 23, the
   capture-toast narrow-window shot: "the in-editor PIE viewport size cannot be changed through the MCP surface").
   `pie_start` always opened the Play settings' new-window size; `pie_capture_from_pose width/height` sizes only the
@@ -2831,9 +2831,31 @@ done by hand against a different project's editor.
   `window_size` {width,height}, `window_size_source` (`request` | `editor_settings` | `level_viewport`),
   `window_size_note`. Omitted = the old request, byte for byte. Plugin protocol 11; the server refuses the two
   parameters below it (`feature_disabled`, nothing sent, lease not taken).
-- **Limits:** only the first PIE window is sized (further clients keep the Play settings' client-window size); the OS
-  may shrink a window larger than the work area (assert `pie_window.client_size`); a user's own edit to those five
-  fields during a sized session is overwritten by the restore.
+- **Limits:** only the first PIE window is sized (further clients keep the Play settings' client-window size); Slate
+  clamps a window larger than the work area (`SaneWindowPlacement`; assert `pie_window.client_size`); a user's own
+  edit to those five fields during a sized session is overwritten by the restore. **The rendered viewport can be a
+  few pixels taller than the requested size** — an engine behaviour, the same for the engine's own PIE windows (see
+  the follow-up below); assert `pie_window.viewport_size` for the rendered pixels.
+- **Follow-up (2026-12-03, pass 30 block 1a, build 41):** the first live run reported `client_size` 646×940 for a
+  640×900 request (viewport image 640×902; the same +6/+40 without the parameter: 3440×1392 vs Play settings
+  3434×1352). Facts (UE 5.7 source): `client_size` was Win32 `GetClientRect`, but UE draws its own border and title
+  bar (no OS border, `PlayLevel.cpp:3316/3337`), so the OS client rect is the **whole window** = Slate client area +
+  border (Window style `BorderPadding` 3 px a side, `StarshipCoreStyle.cpp:820`) + the nominal title bar
+  (`SWindowDefs::DefaultTitleBarSize` 34, `SWindow.h:97`) — +6/+40. The Play settings' `NewWindowWidth/Height` and
+  the request are **Slate client-area** sizes: `SNew(SWindow).ClientSize(...)` (`PlayLevel.cpp:3335`) adds border
+  and 34 px title bar (`SWindow::GetWindowSizeFromClientSize`, `SWindow.cpp:193-232`), and `EndPlayMap` stores
+  `GetClientSizeInScreen()` (`PlayLevel.cpp:3433`), which subtracts them again (`SWindow.cpp:869-889`). The request
+  was therefore applied exactly. The 2 extra viewport rows: the title bar widget sits in an `AutoHeight` slot and is
+  laid out at its **measured** height (`SWindow.cpp:553-562`, content-sized in `SWindowTitleBar.cpp:316-357`), while
+  the size conversion assumed the fixed 34 (the engine's own `@todo mainframe: Should be measured from actual title
+  bar content widgets. Don't use a hard-coded size!`, `SWindow.cpp:555`); 940 − 6 − 902 → a 32-px bar in this editor
+  (inferred from the measurement, not computed from the style). Not removed: the engine's own PIE windows behave
+  identically, the measured height depends on style and DPI, and a post-creation resize would only make the harness
+  window differ from the engine's. **Fix (plugin `2c4deb1`, server `03c3bea`, no protocol bump — reporting only):**
+  `pie_window.client_size` = `SWindow::GetClientSizeInScreen` (the Slate client area: the same quantity as the Play
+  settings and the request); new `viewport_size` = `FViewport::GetSizeXY` (rendered pixels); new `os_client_size` =
+  the Win32 client rect (the whole window). A binary without `os_client_size` still reports the OS rect under
+  `client_size`.
 - **Tests:** `src/server/test/pie_window_size.test.ts` (16) — wire forwarding only when given, schema refusals, lone
   side / in_viewport refusals, protocol-10 gate, lease untouched by a refusal, C++ source contract (session copy only,
   restore fields + save, delegates, restore-before-next-start, unattended window sized from the session).
@@ -2841,10 +2863,14 @@ done by hand against a different project's editor.
   1. `mcp_status` → `protocol: 11`. Note Editor Preferences → Play → New Window Size / Position (or
      `pie_start {}` → `window_size`), then `pie_stop`.
   2. `pie_start {window_width: 640, window_height: 900}` → `window_size_source: "request"`; poll `pie_get_state` →
-     `pie_window.client_size` = {x: 640, y: 900} (both unattended and attended). Screenshot through
-     `editor_screenshot` / `pie_capture_from_pose render:"window"` → a 640-wide image with the UMG layer.
+     `pie_window.client_size` = {x: 640, y: 900} (both unattended and attended); `viewport_size` = {x: 640, y: 902}
+     (the engine's title-bar excess — the y may differ by DPI/style, the x must be 640); `os_client_size` =
+     {x: 646, y: 940}. Screenshot through `editor_screenshot` / `pie_capture_from_pose render:"window"` → an image
+     of `viewport_size` (640×902) with the UMG layer. (Before plugin `2c4deb1`: `client_size` = 646×940, no
+     `viewport_size` / `os_client_size`.)
   3. `pie_stop`; then `pie_start {}` → `window_size_source: "editor_settings"`, `window_size` = the value from
-     step 1; `pie_get_state.pie_window.client_size` = that size again (the restore worked); the editor log has
+     step 1; `pie_get_state.pie_window.client_size` = that size again (the restore worked; for the owner's
+     3434×1352 setting: `client_size` 3434×1352, `os_client_size` 3440×1392); the editor log has
      `pie_start window size: Play settings new-window size restored to …`. `pie_stop`.
   4. `pie_start {window_width: 640}` → `invalid_argument` at the server; `{window_width: 640, window_height: 900,
      in_viewport: true}` → `invalid_argument`.

@@ -5,6 +5,16 @@ change that alters behavior.
 
 ## Unreleased
 
+- **`pie_window.client_size` is the Slate client area (GAP-131 follow-up, 2026-12-03).** Pass 30
+  measured 646×940 for a 640×900 request: `MCPUnattended::DescribePieWindow` reported Win32
+  `GetClientRect`, which for UE's self-drawn window is the whole window (3-px border a side + the
+  nominal 34-px title bar). Now `client_size` = `SWindow::GetClientSizeInScreen` (the quantity the
+  Play settings and `pie_start` sizes mean), new `viewport_size` = `FViewport::GetSizeXY`, new
+  `os_client_size` = the old OS rect. The viewport's extra 2 rows (640×902) are engine behaviour
+  (title bar laid out at its measured height, sized for 34; `SWindow.cpp:555`), documented, not
+  changed. Reporting only — **no protocol bump**. `MCPUnattended.h` comment changed → full build.
+  Uncompiled as of this entry.
+
 - **Protocol 11 — `pie_start` window size (GAP-131, 2026-12-03).** New
   `Private/Commands/MCPPieWindowSize.{h,cpp}`: `window_width` / `window_height` parsed in
   `HandleStartPIE` before the session id (both or neither, integers 64-8192, not with
