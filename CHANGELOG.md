@@ -5,6 +5,12 @@ same change that alters behavior.
 
 ## Unreleased
 
+- **GAP-133 (2026-12-03)** — `editor_python_run` description names the new pre-defined helper
+  `mcp_rename(obj, new_name)` and warns that `obj.rename()` onto a taken name (also a deleted actor's) is a fatal
+  engine error. `PLUGIN_PROTOCOL.safeRename` = 13 (not gated: Python-only). Tests: `test/safe-rename.test.ts` (9);
+  `test/widget-geometry.test.ts` adjusted (the helper factory now returns four helpers). Needs the plugin full build
+  (protocol 13) + server restart.
+
 - **GAP-132 (2026-12-03)** — new `pie` tools `pie_tooltip_read` (read-only), `pie_tooltip_show`,
   `pie_tooltip_capture` (read-only), `pie_tooltip_hide` (`src/domains/pie_tooltip.ts`): a UMG widget's tooltip
   in PIE — read it, show it through the engine's spawn path and hold it, capture it (the only screenshot that

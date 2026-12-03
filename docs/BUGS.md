@@ -2930,3 +2930,56 @@ done by hand against a different project's editor.
   7. Unproven (a): bring the editor to the FRONT with the OS cursor resting on a toolbar button that has a tooltip
      → the held tooltip is replaced (`last_ended.reason: "closed_by_engine"`) — expected; with the cursor over empty
      viewport space it must stay up.
+
+## GAP-133 — renaming an object from editor Python onto a taken name (incl. a DELETED actor's) is a fatal error that closes the editor — MITIGATED 2026-12-03 (safe helper `mcp_rename`, protocol 13; uncompiled, not live-checked)
+- **Symptom / reproducer** (consumer project, walls build-43 slot, 2026-12-03; crash report
+  `UECC-Windows-59D9C2414AC70B48E1185199BFD7926E_0000`): through `editor_python_run`, delete an actor, then
+  `other_actor.rename("<the deleted actor's name>")` → `Fatal error: [Obj.cpp] [Line: 349] Renaming an object
+  (SplineCastleWallActor …PersistentLevel.SplineCastleWallActor_34) on top of an existing object (SplineCastleWallActor
+  …PersistentLevel.SplineCastleWallActor_31) is not allowed`; stack `UObject::Rename` ← `AActor::Rename` ←
+  `PyWrapperObject.cpp:744 FMethods::Rename` ← `FPythonScriptPlugin::ExecPythonCommand` ← `MCPPythonRunner::Run`.
+  The editor exits. A transaction reset + `collect_garbage` before the rename did not free the name in that run.
+- **Root cause (UE 5.7 source):** `UObject::Rename` (`Obj.cpp:316-351`) looks the name up with `StaticFindObject`
+  in the target outer — garbage is NOT skipped — and a hit that is not `this` returns false only under `REN_Test`,
+  otherwise `UE_LOG(LogObj, Fatal, …)`. `UWorld::DestroyActor` does not rename the actor aside, so a destroyed actor
+  holds its name until garbage collection, and the editor's undo buffer keeps a deleted actor referenced. Python's
+  `obj.rename(name, outer)` (`PyWrapperObject.cpp:714-747`) calls `Rename(Name, Outer)` with no `REN_Test` probe.
+  The editor's own checked renames probe first (`FBlueprintEditorUtils::RenameGraph`, `ObjectTools::RenameSingleObject`
+  — `Rename(…, REN_Test)`); the editor UI never renames an actor's object name at all (outliner rename = label,
+  `FActorLabelUtilities::RenameExistingActor`).
+- **Harness tools — none affected (checked 2026-12-03):** no plugin command calls `Rename` on an actor.
+  `actor_spawn` `name` uses `ESpawnActorNameMode::Requested` (`MCPSceneCommands.cpp:506-507`, unique suffix on a
+  collision); the legacy wire `spawn_actor` uses `Required_ErrorAndReturnNull` (`MCPEditorCommands.cpp:210-222`);
+  `bp_rename_function` → `RenameGraph` (REN_Test-probed); `asset_rename` / `asset_move` →
+  `UEditorAssetLibrary::RenameAsset` → `ObjectTools::RenameSingleObject` (REN_Test-probed); the anim
+  state-machine / state / conduit tools rename only the bound graph of a node they just created (its outer is that
+  new node — `AnimStateNode.cpp:134`, `AnimGraphNode_StateMachineBase.cpp:147`, `AnimStateConduitNode.cpp:73`);
+  `SetActorLabel` (`ActorEditor.cpp:1291-1316`) sets the label only.
+- **Mitigation (protocol 12 → 13):** `editor_python_run` cannot see inside a script, so it is not guarded; the safe
+  path is offered instead. `UMCPPythonLibrary::RenameObjectChecked(Object, NewName)` (`MCPPythonLibrary.h/.cpp`):
+  validates the object (non-null, not garbage) and the name (non-empty, < `NAME_SIZE`, no
+  `INVALID_OBJECTNAME_CHARACTERS`), looks the name up in the object's outer (`StaticFindObjectFast`, garbage
+  included) and reports the holder (class, path, live or destroyed + the recipe), then the engine's own
+  `Rename(…, REN_Test)` probe, then `Rename(NewName, nullptr, REN_None)` — Python's flags, same outer. Returns `""`
+  or the reason. `editor_python_run` pre-defines `mcp_rename(obj, new_name)` over it (raises `RuntimeError`, returns
+  `obj`). Documented in USAGE §`editor_python_run` and the tool description. Not gated (Python-only; an older binary
+  raises `NameError`).
+- **Safe recipe without the helper:** never `rename()` onto a name a deleted actor had in this editor session; to
+  reuse it, save, reload the level (drops the old object — the consumer project reused the name this way, its
+  `ROADS_AND_WALLS.md` §10.34), then rename/spawn. Before any Python rename, `unreal.find_object(outer, name)` is
+  NOT a reliable check (its result for a garbage object is not verified) — use `mcp_rename`.
+- **Tests:** `src/server/test/safe-rename.test.ts` (9) — header reflection, lookup-then-REN_Test-then-rename order,
+  same outer, validation before lookup, helper bound into globals and run against a fake `unreal` (success returns
+  obj, refusal raises), protocol 13, tool description; `widget-geometry.test.ts` adjusted for the fourth helper.
+- **Not verified:** nothing compiled or run.
+- **Verify live — WITHOUT crashing the editor (after the next FULL build, then nothing else needed):**
+  1. `mcp_status` → `protocol: 13`. In a throwaway level (unsaved; do not save):
+  2. `editor_python_run` source: spawn two `StaticMeshActor`s A and B with `unreal.EditorLevelLibrary.spawn_actor_from_class`,
+     `mcp_rename(A, "McpRenameProbe_1")` → returns A, `A.get_name() == "McpRenameProbe_1"`.
+  3. Live collision: `mcp_rename(B, "McpRenameProbe_1")` → `RuntimeError` "…already taken … it is a live object…";
+     B keeps its name; the editor is still up.
+  4. The crash case: delete A (`unreal.EditorLevelLibrary.destroy_actor(A)`, or `actor_delete`), then in the
+     SAME script `mcp_rename(B, "McpRenameProbe_1")` → `RuntimeError` "…destroyed but is still in memory…" (if GC
+     happened to free A in between, the rename succeeds instead — also no crash; repeat step 4 within one script to
+     keep A alive). NEVER run `B.rename("McpRenameProbe_1")` as a comparison — that is the crash.
+  5. Invalid names: `mcp_rename(B, "a.b")` and `mcp_rename(B, "")` → `RuntimeError`, nothing changed.

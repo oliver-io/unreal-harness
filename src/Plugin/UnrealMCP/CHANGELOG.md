@@ -5,6 +5,14 @@ change that alters behavior.
 
 ## Unreleased
 
+- **Protocol 13 — `mcp_rename()` / `UMCPPythonLibrary::RenameObjectChecked` (GAP-133, 2026-12-03).** A rename
+  inside the object's outer that refuses a taken name — also one a DELETED actor still holds until garbage
+  collection — instead of `UObject::Rename`'s fatal "Renaming an object on top of an existing object" (which closed
+  the editor from `obj.rename()` in editor Python). Validates object + name, reports the holder (live / destroyed),
+  probes with `REN_Test`, then renames with Python's flags. `MCPPythonRunner.cpp` pre-defines `mcp_rename(obj,
+  new_name)` (raises `RuntimeError`). `PluginProtocol` = 13. **UFUNCTION added → full build, not Live Coding.
+  Uncompiled as of this entry.**
+
 - **Protocol 12 — UMG tooltips in PIE (GAP-132, 2026-12-03).** New `Public/Commands/MCPPieTooltip.h`,
   `Private/Commands/MCPPieTooltip{,_Read,_Hold,_Capture}.cpp` + `_Internal.h`; routed in `MCPBridge.cpp`.
   `pie_tooltip_read`: UMG + Slate tooltip (never builds a `ToolTipWidgetDelegate` tooltip), the tooltip a resting
