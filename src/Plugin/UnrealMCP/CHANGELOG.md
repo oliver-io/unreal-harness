@@ -5,6 +5,20 @@ change that alters behavior.
 
 ## Unreleased
 
+- **Protocol 11 — `pie_start` window size (GAP-131, 2026-12-03).** New
+  `Private/Commands/MCPPieWindowSize.{h,cpp}`: `window_width` / `window_height` parsed in
+  `HandleStartPIE` before the session id (both or neither, integers 64-8192, not with
+  `in_viewport` → `invalid_argument`); in the deferred start, set on the session's transient copy
+  of the Play settings (the net-mode copy, or a fresh CDO duplicate) — never on the CDO. Because
+  `EndPlayMap` writes the session's window size/position back into the Play settings CDO and saves
+  it (`PlayLevel.cpp:625-660`), the persisted window fields are snapshotted and restored +
+  `SaveConfig`'d on `CancelPIE` / `ShutdownPIE`, or before the next `pie_start` when neither fired.
+  `MCPUnattended::CreateNonActivatingPieWindowForSession` (new; `...ForClients` delegates to it)
+  sizes the unattended window from the session settings. Result: `window_size`,
+  `window_size_source`, `window_size_note`. `MCPEditorState::Shutdown` unbinds the delegates.
+  `PluginProtocol` = 11. **New .cpp + header changes → full build, not Live Coding. Uncompiled as
+  of this entry.** Engine references (5.7, file:line in the `MCPPieWindowSize.cpp` header).
+
 - **Protocol 10 — `editor_gpu_sample` + `editor_perf_snapshot` `last_frame` (GAP-123,
   2026-12-02).** New `Private/Commands/MCPGpuProfile.{h,cpp}`, `MCPGpuProfile_Sampler.cpp`,
   `MCPGpuProfile_Internal.h`, dispatched from `FMCPDiagnosticsCommands` (and the bridge's

@@ -5,6 +5,15 @@ same change that alters behavior.
 
 ## Unreleased
 
+- **GAP-131 (2026-12-03)** — `pie_start` gains `window_width` + `window_height` (64-8192 px, both
+  or neither): the size of this session's first PIE window. Lone side or combined with
+  `in_viewport` → `invalid_argument`; below plugin protocol 11 → `feature_disabled`
+  (`PLUGIN_PROTOCOL.pieWindowSize`); all three refusals before the lease is taken and with nothing
+  sent. Forwarded only when given (omitted = the old payload). Tests:
+  `test/pie_window_size.test.ts`; `pie_net_mode.test.ts` / `gpu_profile.test.ts` contract lines
+  follow the plugin (session-sized unattended window; protocol ≥ 10). `tests/harness/tool_schemas.json`
+  regenerated. Needs the plugin rebuild (protocol 11) + server restart.
+
 - **GAP-129 / GAP-130 (2026-12-02)** — `video_analyze` / `pie_analyze`: transport failures with
   no HTTP status (reset / closed socket, refused, DNS, timeout / abort) are retried with the same
   4-attempt full-jitter budget as 408/429/5xx (`video/retry.ts` `transportFailure`); the final

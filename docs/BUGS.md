@@ -2808,3 +2808,43 @@ done by hand against a different project's editor.
 - **Tests:** `gpu_profile.test.ts` (a pass absent in one of two runs → mean over both; one side only → `increase` with
   `baseline_mean: 0`, `absent_runs`; a side with no breakdown → still `missing_in_baseline`), `gpu_fixtures.test.ts`
   (VirtualTexture over all 3 recorded candidate runs, every other pass row 3/3 runs, no other zero-fill).
+
+## GAP-131 — `pie_start` could not choose the PIE window size (no narrow-window UI check) — FIXED 2026-12-03 (plugin rebuild + server restart; uncompiled)
+- **Symptom:** a verification pass needed a narrow PIE window to check a wrapped toast (MedievalCS pass 23, the
+  capture-toast narrow-window shot: "the in-editor PIE viewport size cannot be changed through the MCP surface").
+  `pie_start` always opened the Play settings' new-window size; `pie_capture_from_pose width/height` sizes only the
+  offscreen render, which draws no UMG. Changing Editor Preferences by hand (or by script) would have stuck for every
+  later PIE.
+- **Root cause:** `HandleStartPIE` (`MCPAutomationCommands.cpp`) had no size parameter; the primary PIE window takes
+  `NewWindowWidth/Height` from the session's Play settings (`PlayLevel.cpp:3598-3682`
+  `GetWindowSizeAndPositionForInstanceIndex`, UE 5.7; the unattended harness window read the CDO). And the engine
+  itself writes the session's window size/position back into the Play settings CDO and saves it when PIE ends
+  (`PlayLevel.cpp:625-660`), so any per-session size has to be undone afterwards.
+- **Fix:** `pie_start` takes `window_width` + `window_height` (64-8192 px, both or neither; refused with
+  `in_viewport`). New `Private/Commands/MCPPieWindowSize.{h,cpp}`: parse (invalid → `invalid_argument`, nothing
+  started), set the size on the session's transient copy of the Play settings (the net-mode copy, or a fresh
+  duplicate of the CDO — never the CDO), snapshot the persisted window fields (`NewWindowWidth/Height`,
+  `NewWindowPosition`, `LastSize`, `MultipleInstancePositions`) and restore + `SaveConfig` them on
+  `FEditorDelegates::CancelPIE` (fired after EndPlayMap's write-back, `:663`, and for a called-off start) /
+  `ShutdownPIE` (`:700`), or before the next `pie_start` if neither fired. `MCPUnattended::
+  CreateNonActivatingPieWindowForSession` sizes the unattended window from the session settings. Result:
+  `window_size` {width,height}, `window_size_source` (`request` | `editor_settings` | `level_viewport`),
+  `window_size_note`. Omitted = the old request, byte for byte. Plugin protocol 11; the server refuses the two
+  parameters below it (`feature_disabled`, nothing sent, lease not taken).
+- **Limits:** only the first PIE window is sized (further clients keep the Play settings' client-window size); the OS
+  may shrink a window larger than the work area (assert `pie_window.client_size`); a user's own edit to those five
+  fields during a sized session is overwritten by the restore.
+- **Tests:** `src/server/test/pie_window_size.test.ts` (16) — wire forwarding only when given, schema refusals, lone
+  side / in_viewport refusals, protocol-10 gate, lease untouched by a refusal, C++ source contract (session copy only,
+  restore fields + save, delegates, restore-before-next-start, unattended window sized from the session).
+- **Verify live (after the consuming project's next full build syncs the plugin, then a server restart):**
+  1. `mcp_status` → `protocol: 11`. Note Editor Preferences → Play → New Window Size / Position (or
+     `pie_start {}` → `window_size`), then `pie_stop`.
+  2. `pie_start {window_width: 640, window_height: 900}` → `window_size_source: "request"`; poll `pie_get_state` →
+     `pie_window.client_size` = {x: 640, y: 900} (both unattended and attended). Screenshot through
+     `editor_screenshot` / `pie_capture_from_pose render:"window"` → a 640-wide image with the UMG layer.
+  3. `pie_stop`; then `pie_start {}` → `window_size_source: "editor_settings"`, `window_size` = the value from
+     step 1; `pie_get_state.pie_window.client_size` = that size again (the restore worked); the editor log has
+     `pie_start window size: Play settings new-window size restored to …`. `pie_stop`.
+  4. `pie_start {window_width: 640}` → `invalid_argument` at the server; `{window_width: 640, window_height: 900,
+     in_viewport: true}` → `invalid_argument`.
