@@ -9,7 +9,7 @@
  * `_read_log_lines`, `_parse_seq`) inline.
  */
 
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { z } from "zod";
@@ -17,6 +17,7 @@ import type { ToolDef } from "../registry/types.ts";
 import { bridgeTool, defineTool, pluginTooOld, PLUGIN_PROTOCOL } from "./_shared.ts";
 import { envelopeError } from "../bridge/envelope.ts";
 import { ErrorCode } from "../bridge/errors.ts";
+import { acquire as acquireBuildLock, release as releaseBuildLock } from "../build/lock.ts";
 import { log } from "../log.ts";
 
 // One-shot frame/memory/GPU snapshot. Read-only; values are instantaneous.
@@ -431,6 +432,75 @@ const editorLiveCodingCompile = defineTool({
   },
 });
 
+/** Outcome of one {@link runBuild}: exit status + captured output, or why it failed. */
+interface BuildRun {
+  status: number | null;
+  stdout: string;
+  stderr: string;
+  /** Spawn failure, timeout or output overflow; the build result is not usable. */
+  error?: string;
+  timedOut?: boolean;
+}
+
+/**
+ * Run `cmd` through the shell WITHOUT blocking the server's JS thread (the server
+ * keeps answering MCP calls, /status and /build/* while UBT runs). Keeps the limits
+ * the former spawnSync call had: the child is killed past `timeoutMs`, or when
+ * either stream exceeds `maxBuffer` bytes.
+ */
+function runBuild(cmd: string, timeoutMs: number, maxBuffer: number): Promise<BuildRun> {
+  return new Promise((resolve) => {
+    const out: Buffer[] = [];
+    const err: Buffer[] = [];
+    let outBytes = 0;
+    let errBytes = 0;
+    let failure: string | undefined;
+    let timedOut = false;
+    let settled = false;
+    const finish = (r: BuildRun) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(r);
+    };
+
+    const child = spawn(cmd, { shell: true, windowsHide: true });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      failure = `Build exceeded ${timeoutMs} ms`;
+      child.kill("SIGTERM");
+    }, timeoutMs);
+
+    const overflow = (stream: string) => {
+      if (failure) return;
+      failure = `Build ${stream} exceeded ${maxBuffer} bytes`;
+      child.kill("SIGTERM");
+    };
+    child.stdout?.on("data", (c: Buffer) => {
+      outBytes += c.length;
+      if (outBytes > maxBuffer) return overflow("stdout");
+      out.push(c);
+    });
+    child.stderr?.on("data", (c: Buffer) => {
+      errBytes += c.length;
+      if (errBytes > maxBuffer) return overflow("stderr");
+      err.push(c);
+    });
+    child.on("error", (e) =>
+      finish({ status: null, stdout: "", stderr: "", error: e.message }),
+    );
+    child.on("close", (code) =>
+      finish({
+        status: code,
+        stdout: Buffer.concat(out).toString("utf8"),
+        stderr: Buffer.concat(err).toString("utf8"),
+        error: failure,
+        timedOut,
+      }),
+    );
+  });
+}
+
 // Standalone UBT build of the host project's Game target. Runs on the host,
 // not the bridge.
 const editorBuildGameTarget = defineTool({
@@ -439,7 +509,10 @@ const editorBuildGameTarget = defineTool({
   description:
     "Run a full UBT build of the host project's Game target (NOT Editor). Standalone " +
     "offline build — does not need the editor running. Project resolution: project_root " +
-    "arg, else UNREAL_PROJECT_ROOT. Engine via UNREAL_ENGINE_ROOT.",
+    "arg, else UNREAL_PROJECT_ROOT. Engine via UNREAL_ENGINE_ROOT. Takes the shared build " +
+    "lock for the build's duration (the same lock the build scripts use; build_status shows " +
+    "it) and refuses with engine_busy + build_in_progress:true while another build holds it. " +
+    "Passes -NoUBA unless use_uba is true, like scripts/build-editor.ps1.",
   input: z.object({
     project_root: z
       .string()
@@ -449,8 +522,15 @@ const editorBuildGameTarget = defineTool({
       .string()
       .default("")
       .describe("Optional UBT target name override (defaults to the .uproject stem)."),
+    use_uba: z
+      .boolean()
+      .default(false)
+      .describe(
+        "Opt in to Unreal Build Accelerator. Default false appends -NoUBA, the same default " +
+          "as scripts/build-editor.ps1 (-UseUBA there).",
+      ),
   }),
-  handler: (args) => {
+  handler: async (args) => {
     let candidate = args.project_root.trim();
     // Reject Unix-only paths (e.g. "/workspace" from a container) when the
     // build host is Windows — the build runs on the host and needs a host
@@ -523,24 +603,55 @@ const editorBuildGameTarget = defineTool({
           "(the directory containing Engine/). The host launcher script normally exports it.",
       };
     }
-    const cmd = `"${ubtBat}" ${targetName} Win64 Development "${uprojectWin}" -waitmutex`;
+    // -NoUBA unless opted in: the same default and opt-in as scripts/build-editor.ps1
+    // (its -UseUBA switch).
+    const cmd =
+      `"${ubtBat}" ${targetName} Win64 Development "${uprojectWin}" -waitmutex` +
+      (args.use_uba ? "" : " -NoUBA");
+
+    // The shared build lock (src/build/lock.ts), held by this server process for the
+    // build's duration — the same lock the build scripts take over /build/acquire, so
+    // a script build and a tool build take turns and build_status attributes this one.
+    // `fresh: false` means the holder is this server already (another
+    // editor_build_game_target call is running): refused too, never run side by side.
+    const lockTarget = `${targetName} Win64 Development`;
+    const lock = acquireBuildLock({
+      pid: process.pid,
+      target: lockTarget,
+      label: `editor_build_game_target:${targetName}`,
+    });
+    if (lock.outcome !== "acquired" || !lock.fresh) {
+      const h = lock.build;
+      return {
+        success: false,
+        build_in_progress: true,
+        holder: h,
+        error:
+          `Another C++ build is in progress: ${h.label} (pid ${h.pid}` +
+          `${h.target ? `, target ${h.target}` : ""}), started ` +
+          `${Math.round(h.held_ms / 1000)}s ago. Nothing was started.`,
+        error_code: ErrorCode.ENGINE_BUSY,
+        error_hint:
+          "Poll build_status until build.in_progress is false, then retry. Builds take turns " +
+          "on one machine (the build lock); the holder's details are in `holder`.",
+      };
+    }
 
     log.info(`build_game_target: building ${targetName} against ${uprojectWin}`);
 
-    const result = spawnSync(cmd, {
-      shell: true,
-      encoding: "utf8",
-      timeout: 600_000,
-      maxBuffer: 64 * 1024 * 1024,
-    });
+    let result: BuildRun;
+    try {
+      result = await runBuild(cmd, 600_000, 64 * 1024 * 1024);
+    } finally {
+      releaseBuildLock({ buildId: lock.build.build_id });
+    }
 
     if (result.error) {
-      const anyErr = result.error as NodeJS.ErrnoException;
-      if (anyErr.code === "ETIMEDOUT" || result.signal === "SIGTERM") {
+      if (result.timedOut) {
         return { success: false, message: "Build timed out after 10 minutes" };
       }
-      log.error(`build_game_target error: ${anyErr.message}`);
-      return { success: false, message: anyErr.message };
+      log.error(`build_game_target error: ${result.error}`);
+      return { success: false, message: result.error };
     }
 
     // Trim output to last 200 lines to avoid flooding context.

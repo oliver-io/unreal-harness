@@ -125,6 +125,12 @@ export const PLUGIN_PROTOCOL = {
    * gated: on an older binary the script raises NameError / AttributeError itself.
    */
   safeRename: 13,
+  /**
+   * ai_get_awareness component_class — the pawn component to read, matched with IsA.
+   * GATED: an older binary ignores the parameter and silently reads whichever component's
+   * class name contains "CombatAwareness" (or reports has_awareness:false).
+   */
+  awarenessComponentClass: 14,
 } as const;
 
 /**

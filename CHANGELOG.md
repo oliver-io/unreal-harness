@@ -5,6 +5,32 @@ same change that alters behavior.
 
 ## Unreleased
 
+- **GAP-067 (2026-12-04)** — `editor_build_game_target` takes the shared build lock in-process (`build/lock.ts`
+  `acquire` / `release`, the server's PID as holder, label `editor_build_game_target:<target>`) around the UBT run;
+  while another build holds it — or another call of the tool does — it refuses with `engine_busy`,
+  `build_in_progress: true` and `holder`, starting nothing. New `use_uba` (default false): `-NoUBA` is appended
+  unless it is true (the default of `scripts/build-editor.ps1`). `spawnSync` → async `spawn` (`runBuild`) with the
+  same 10-minute timeout, 64 MiB output cap and result shape — the server answers MCP calls, `/status` and
+  `/build/*` during a build. Tests: `test/editor_build_game_target.test.ts` (+6). `tool_schemas.json` regenerated.
+  Server restart only (no plugin change).
+
+- **`ai_get_awareness component_class` (2026-12-04)** — optional component class (short name, `/Script/` path or
+  Blueprint class) the plugin matches with `IsA`; omitted, the payload stays `{ actor_name }` and the plugin keeps
+  the `CombatAwareness` name match. Refused below plugin protocol 14 (`PLUGIN_PROTOCOL.awarenessComponentClass`,
+  `feature_disabled`, nothing sent). The tool is now a `defineTool` (same wire command, read-only, idempotent
+  re-send). Tests: `test/ai_get_awareness.test.ts` (7). `tool_schemas.json` regenerated. Needs the plugin full build
+  (protocol 14) + server restart.
+
+- **Docs (2026-12-04)** — `docs/BUGS.md`: GAP-065 marked fixed by GAP-084; GAP-067 fixed; GAP-131 / 132 / 133
+  headers carry their live results (builds 42–44, a consumer's passes 31–33); the `class_inspect` /
+  `reflection_class_properties` Blueprint-class issue closed by GAP-111; `bp_set_event_replication` "compiled; live
+  test pending"; "uncompiled" dropped from the GAP-069 … GAP-115 and GAP-123 headers (sweep note at the top);
+  the `ai_get_awareness` issue fixed (protocol 14). `docs/USAGE.md`: §1.11 level 14, §2.17 build lock /
+  `use_uba`, §2.19 `ai_get_awareness`, §3.6; ten registered tools that no doc named (`anim_blend_space_read`,
+  `anim_list_blend_spaces`, `anim_list_blueprints`, `anim_list_layer_interfaces`, `anim_list_montages`,
+  `anim_list_notifies`, `anim_montage_read`, `anim_state_machine_state_remove`, `bp_add_function_output`,
+  `bp_remove_function_output`) added to §2.7 / §2.1.
+
 - **GAP-133 (2026-12-03)** — `editor_python_run` description names the new pre-defined helper
   `mcp_rename(obj, new_name)` and warns that `obj.rename()` onto a taken name (also a deleted actor's) is a fatal
   engine error. `PLUGIN_PROTOCOL.safeRename` = 13 (not gated: Python-only). Tests: `test/safe-rename.test.ts` (9);

@@ -95,7 +95,8 @@
   },
   "ai_get_awareness": {
     "kwargs": [
-      "actor_name"
+      "actor_name",
+      "component_class"
     ],
     "required": [
       "actor_name"
@@ -1481,6 +1482,7 @@
     "kwargs": [
       "project_root",
       "target",
+      "use_uba",
       "dry_run"
     ],
     "required": []
