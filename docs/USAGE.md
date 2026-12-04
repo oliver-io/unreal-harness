@@ -186,7 +186,7 @@ How it works, for maintainers: `FSlateApplication::AddModalWindow` broadcasts `G
 
 ### 1.11. Server and plugin are deployed separately — plugin protocol level
 
-The MCP server restarts in a second; the plugin changes only when the consuming project rebuilds it. A new server therefore routinely talks to an older plugin binary, and a parameter the old binary has never heard of would simply be ignored by it. So the plugin reports a feature level — `mcp_status.result.protocol` (absent = 1) — and **a parameter that changes what happens is refused with `feature_disabled` when the loaded plugin is too old**, before anything is sent: `actor_spawn world:"pie"`, `pie_send_keystrokes game_only`, `pie_start fail_on_blueprint_errors`, `editor_python_run session`, `bp_inspect graph_guid` / `node_guid`, `asset_save dry_run` / `include_maps:false`, `editor_modal_dismiss` (all level 2); `statetree_transition_add index` (level 3); `pie_capture_from_pose` as a whole (level 4 — every earlier binary read the pose as the world origin and reported success, §2.18); the `navigation_*` tools (level 5 — an older binary does not know the commands, §2.24); `editor_set_unattended` and `pie_capture_from_pose render:"offscreen"|"window"` / `width` / `height` / `require_ui` (level 6 — unattended mode, §1.15); `pie_start net_mode` / `num_clients` / `single_process` (level 9 — an older binary plays the Play settings' net mode, §2.18); `editor_gpu_sample` as a whole (level 10 — an older binary does not know the command, §2.17); `pie_start window_width` / `window_height` (level 11 — an older binary opens the Play settings' window size, §2.18); the `pie_tooltip_*` tools as a whole (level 12 — an older binary does not know the commands, §2.18 **Tooltips**). `editor_perf_snapshot` `last_frame` (level 10) only adds reporting and is not checked. Level 5 is also the **wire framing** level (§1.14): below it the server refuses any command that could crash the old plugin's read loop. `bp_set_component_property dry_run` needs level 5 too but is not checked by the server — an older binary refuses it itself (`dry_run_unsupported`). Level 7 is the same kind: `mesh_set_collision` without `shape` (a trace-flag-only change) and its `dry_run`, and `pie_send_mouse event_type:"wheel"` — an older binary refuses each itself (`Missing required param: shape` / `dry_run_unsupported` / `Invalid event_type`), nothing applied. `pie_stop restore_editor_map` degrades instead of refusing: PIE is still stopped, and the restore is skipped with the reason when the plugin is below level 3 (§2.18). Parameters that only add reporting need no check. Authors: bump `MCPEditorState::PluginProtocol` and add a `PLUGIN_PROTOCOL` entry (`src/server/src/domains/_shared.ts`) when a command gains such a parameter, and guard the tool with `pluginTooOld`.
+The MCP server restarts in a second; the plugin changes only when the consuming project rebuilds it. A new server therefore routinely talks to an older plugin binary, and a parameter the old binary has never heard of would simply be ignored by it. So the plugin reports a feature level — `mcp_status.result.protocol` (absent = 1) — and **a parameter that changes what happens is refused with `feature_disabled` when the loaded plugin is too old**, before anything is sent: `actor_spawn world:"pie"`, `pie_send_keystrokes game_only`, `pie_start fail_on_blueprint_errors`, `editor_python_run session`, `bp_inspect graph_guid` / `node_guid`, `asset_save dry_run` / `include_maps:false`, `editor_modal_dismiss` (all level 2); `statetree_transition_add index` (level 3); `pie_capture_from_pose` as a whole (level 4 — every earlier binary read the pose as the world origin and reported success, §2.18); the `navigation_*` tools (level 5 — an older binary does not know the commands, §2.24); `editor_set_unattended` and `pie_capture_from_pose render:"offscreen"|"window"` / `width` / `height` / `require_ui` (level 6 — unattended mode, §1.15); `pie_start net_mode` / `num_clients` / `single_process` (level 9 — an older binary plays the Play settings' net mode, §2.18); `editor_gpu_sample` as a whole (level 10 — an older binary does not know the command, §2.17); `pie_start window_width` / `window_height` (level 11 — an older binary opens the Play settings' window size, §2.18); the `pie_tooltip_*` tools as a whole (level 12 — an older binary does not know the commands, §2.18 **Tooltips**); `ai_get_awareness component_class` (level 14 — an older binary ignores it and reads the `CombatAwareness` name match, §2.19). `editor_perf_snapshot` `last_frame` (level 10) only adds reporting and is not checked. Level 5 is also the **wire framing** level (§1.14): below it the server refuses any command that could crash the old plugin's read loop. `bp_set_component_property dry_run` needs level 5 too but is not checked by the server — an older binary refuses it itself (`dry_run_unsupported`). Level 7 is the same kind: `mesh_set_collision` without `shape` (a trace-flag-only change) and its `dry_run`, and `pie_send_mouse event_type:"wheel"` — an older binary refuses each itself (`Missing required param: shape` / `dry_run_unsupported` / `Invalid event_type`), nothing applied. `pie_stop restore_editor_map` degrades instead of refusing: PIE is still stopped, and the restore is skipped with the reason when the plugin is below level 3 (§2.18). Parameters that only add reporting need no check. Authors: bump `MCPEditorState::PluginProtocol` and add a `PLUGIN_PROTOCOL` entry (`src/server/src/domains/_shared.ts`) when a command gains such a parameter, and guard the tool with `pluginTooOld`.
 
 ### 1.12. Driving the harness from a shell (Git Bash, scripts, curl)
 
@@ -380,6 +380,8 @@ bp_create_blueprint(parent_class=…)
 **Not settable** through this setter: delegates (single and multicast), interface references (`TScriptInterface`), `FFieldPath`. The error is `Unsupported property type: <Class>`.
 
 The other reflective writers are separate code paths with their own conventions: `actor_set_property` and `asset_dataasset_set_property` take the same JSON shapes (plus array `append`/`insert`/`remove` actions on data assets); `anim_sequence_set_property`, `eqs_set_property` and `statetree_node_set_property` take UE **export-text** values (`"(X=1,Y=2,Z=3)"`, enum element names, asset paths) — an FName there is just the bare string.
+
+**Function signatures:** `bp_add_function_input` / `bp_add_function_output(function_name, param_name, param_type, is_array?)` add a parameter (`param_type`: bool, int, float, string, vector, …); `bp_remove_function_input` / `bp_remove_function_output(function_name, param_name)` remove one — an output is removed from every FunctionResult node, so all return points keep one signature. In memory only (§1.3).
 
 **Pin operations:**
 
@@ -576,6 +578,16 @@ material_reparent_instance(new_parent)
 anim_list_skeletons → anim_skeletal_mesh_inspect → anim_skeleton_list_sockets
 ```
 
+**Asset listing & reads (read-only):**
+
+- `anim_list_blueprints(skeleton_path?)` — Animation Blueprint assets with parent class and target skeleton.
+- `anim_list_layer_interfaces` — AnimLayerInterface assets (the LinkedAnimLayer workflow).
+- `anim_list_montages(skeleton_path?)` — AnimMontage assets with skeleton, slot and duration.
+- `anim_list_blend_spaces(skeleton_path?, package_path?)` — BlendSpace assets (1D, 2D, AimOffset): `blend_spaces[]` (name, path, type).
+- `anim_list_notifies(anim_path)` — the notifies on an AnimSequence or AnimMontage: `notifies[]` (index, trigger_time, duration, class, track_index, is_state).
+- `anim_montage_read(montage_path)` — a montage's full structure: sections (with links), slot tracks, notifies, blend settings.
+- `anim_blend_space_read(blend_space_path)` — a BlendSpace's full structure: axes, samples (positions + animations), settings.
+
 **Socket management:**
 
 - `anim_skeleton_add_socket(skeleton, bone, socket_name, transform)`
@@ -622,6 +634,7 @@ anim_blend_space_create(skeleton, type) → anim_blend_space_add_sample(sample, 
 anim_blueprint_create(skeleton) → anim_blueprint_set_skeleton
   → anim_state_machine_create(anim_bp, graph_name)
   → anim_state_machine_state_add → anim_state_machine_set_entry
+     (anim_state_machine_state_remove — removes a state and all its transitions)
   → anim_state_machine_transition_add → anim_state_machine_modify_transition
   → anim_node_bind_property(anim_node, property, variable)
 ```
@@ -882,7 +895,7 @@ Primitive asset creators. All auto-save; all enforce path uniqueness; all use cl
 | `editor_content_browser_refresh(path?, force_rescan?)` | `IAssetRegistry::ScanPathsSynchronous`. Default path `/Game`; `force_rescan=true` by default. Logical content paths only (rejects raw filesystem paths). |
 | `editor_build_reflection_captures(save?)` | Bake every reflection-capture cubemap into the current level's MapBuildData (headless Build → Build Reflection Captures). Fixes the editor-vs-PIE divergence where a reflective scene looks correct in the viewport (transient live re-capture) but washed-out grey in PIE / cooked builds (which read the serialized build data). `save` defaults true. PIE-blocked; no dry_run. |
 | `editor_live_coding_compile` | Ctrl+Alt+F11 equivalent — hot-patches compiled code into the running editor without restart. Use whenever the change is confined to function bodies in existing `.cpp` files. |
-| `editor_build_game_target(project_root?, target?)` | Full UBT rebuild of the host project's game target. Project resolution: `project_root` param → `UNREAL_PROJECT_ROOT` env → structured error; the `.uproject` is discovered by glob inside the root and the UBT target name defaults to its filename stem (`target` overrides). The engine is located via `UNREAL_ENGINE_ROOT` (must contain `Engine/Build/BatchFiles/Build.bat`). Unset env vars produce a structured error naming the variable. |
+| `editor_build_game_target(project_root?, target?, use_uba?)` | Full UBT rebuild of the host project's game target. Project resolution: `project_root` param → `UNREAL_PROJECT_ROOT` env → structured error; the `.uproject` is discovered by glob inside the root and the UBT target name defaults to its filename stem (`target` overrides). The engine is located via `UNREAL_ENGINE_ROOT` (must contain `Engine/Build/BatchFiles/Build.bat`). Unset env vars produce a structured error naming the variable. Takes the shared **build lock** for the build's duration (holder: the server's PID, label `editor_build_game_target:<target>`); while another build holds it — a script's, or another call of this tool — it refuses with `engine_busy`, `build_in_progress: true` and `holder`, starting nothing. Passes `-NoUBA` unless `use_uba: true` (the default of `build-editor.ps1`). Runs `Build.bat` asynchronously — the server keeps answering during the build (10-minute timeout). |
 
 **Running Python.** `editor_python_run` executes Python in the editor's interpreter — pass exactly one of `file` (a `.py` on the editor machine: absolute, or relative to the project directory; not a `/Game` content path) or `source` (inline code, any number of lines). `args` become `sys.argv[1:]`; the script runs as `__main__` with `__file__` set.
 
@@ -980,9 +993,10 @@ on the MCP server serializes builds:
   build, NOT a crashed session") instead of a bare connection failure.
 - In-memory: a server restart clears the lock. Builds run **exclusively**; everything
   else (file edits, reads) proceeds side-by-side.
-- **Only the build scripts take the lock.** `editor_build_game_target` launches
-  `Build.bat` without acquiring it, so it neither waits for nor is visible to a
-  script-driven build ([`BUGS.md` GAP-067](BUGS.md)).
+- **`editor_build_game_target` takes the same lock** in-process (the server's own PID as
+  holder) and releases it when UBT exits, so a tool build and a script build take turns
+  and `build_status` names either one. It refuses (`engine_busy`, `build_in_progress:
+  true`, `holder`) instead of waiting while the lock is held ([`BUGS.md` GAP-067](BUGS.md)).
 
 ### 2.18. PIE — Play In Editor (`pie_*`)
 
@@ -1421,7 +1435,7 @@ Operate on a **running** PIE agent.
 | Tool | Returns |
 |---|---|
 | `ai_get_state(actor_name)` | AIController + Blackboard + StateTree current values |
-| `ai_get_awareness(actor_name)` | What the agent currently sees / hears (perception query results) |
+| `ai_get_awareness(actor_name, component_class?)` | The pawn's awareness component — its edit-visible properties as `awareness_properties[]` {name, type, value}; `has_awareness: false` when none matches. Which component: `component_class` (class short name, `/Script/` path or Blueprint class; matched with `IsA`; plugin protocol 14 — `feature_disabled` below it; an unresolved class → `class_not_loaded`, a non-component class → `unsupported_class`), else the first component whose class name contains `CombatAwareness` |
 | `ai_get_perception(actor_name)` | Raw perception component dump |
 
 ### 2.20. PCG — Procedural Content Generation (`pcg_*`)
@@ -1610,7 +1624,7 @@ UE's Unity build aggregates `.cpp` files into one translation unit. Anonymous-na
 
 Headers can't be hot-patched — Live Coding skips them entirely. The full rebuild also requires the editor to be stopped (Live Coding mutex collision otherwise).
 
-`editor_build_game_target` (§2.17) also runs `Build.bat`, but it is not a substitute for the cycle: its default target is the `.uproject` stem — the **Game** target, not `<Project>Editor` — and unlike `build-editor.ps1` it neither takes the build lock nor passes `-NoUBA` ([`BUGS.md` GAP-067](BUGS.md)).
+`editor_build_game_target` (§2.17) also runs `Build.bat`, but it is not a substitute for the cycle: its default target is the `.uproject` stem — the **Game** target, not `<Project>Editor` — and it does not run the plugin-binary sync. Like `build-editor.ps1` it takes the build lock and passes `-NoUBA` unless opted in (`use_uba`) ([`BUGS.md` GAP-067](BUGS.md)).
 
 **The full rebuild cycle.** Restarting the editor kills every agent's live session — get
 permission for the current task first (the full-rebuild gate in `CLAUDE.md`):

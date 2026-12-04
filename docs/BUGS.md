@@ -12,6 +12,12 @@ open-source snapshot and was not carried over; most GAP ids now live only as
 an original entry's full meaning could not be re-established, the entry says so
 rather than inventing detail.
 
+Header sweep 2026-12-04: "uncompiled" was dropped from the GAP-069 … GAP-115 and GAP-123
+headers. Every plugin change up to branch HEAD `9b760e6` (protocol 13) is compiled: a
+consuming project's build 44 synced an UnrealMCP DLL built after that commit and its editor
+reported `mcp_status` protocol 13. Compiled is not live-checked — each entry's own
+"Live" / "Verify live" lines still say what has been observed.
+
 ---
 
 ## GAP-007 — `editor_screenshot` (editor viewport) can silently produce no file; now bounded by `timeout`
@@ -190,8 +196,10 @@ which xfails on exactly this signature). The handler exists and is wired inside
 battery goes green with zero test changes once it lands. Consider a server↔bridge
 dispatch-parity guard so a registered-but-unrouted tool can't ship silently again.
 **Update 2026-11-27:** the dispatch line was added to `FMCPBridge::ExecuteCommand`
-(next to `bp_set_class_replication`). Uncompiled and unverified until the next plugin
-build — re-run the xfailed test then and close this entry if it goes green.
+(next to `bp_set_class_replication`). **Status 2026-12-04: compiled; live test pending.**
+The dispatch line is at `MCPBridge.cpp:902` (added in `d7a4b02`, 2026-11-29) and is in
+every plugin build since; the xfailed test has not been re-run against a live editor —
+close this entry when it goes green.
 
 ### `pie_capture_from_pose` result echoes no pose — rig application has no non-pixel oracle
 
@@ -241,7 +249,7 @@ for `.cpp`-body edits; reflection-affecting changes (headers, `UPROPERTY`/
 (`docs/USAGE.md` §3.6). On crash, check the editor process and `MCP_Unified.log`
 (`LIVECODING`).
 
-### `ai_get_awareness` is hardwired to component names containing "CombatAwareness"
+### `ai_get_awareness` is hardwired to component names containing "CombatAwareness" — FIXED 2026-12-04 (optional `component_class`, protocol 14; uncompiled, not live-checked)
 
 The handler only recognizes an awareness component whose class name
 `Contains(TEXT("CombatAwareness"))`
@@ -253,8 +261,30 @@ this tool. Surfaced by the skill-test loop 2026-07-02
 (`docs/loops/skills/TASKS.md` TASK-3). Candidate fixes (not applied): accept a
 `component_class` parameter, or match any component implementing a marker
 interface/tag instead of a name substring.
+**Fix (2026-12-04, plugin protocol 13 → 14):** optional `component_class` — a class short
+name, `/Script/` path or Blueprint class, resolved by `FMCPCommonUtils::ResolveClass` and
+matched with `IsA` (a class that does not resolve → `class_not_loaded`; one that is not an
+`UActorComponent` → `unsupported_class`); the answer echoes the resolved `component_class`
+path. Omitted, the handler keeps the original substring match, so existing callers see no
+change (`MCPAIRuntimeCommands.cpp` `HandleGetAIAwareness`). The server refuses
+`component_class` with `feature_disabled` below protocol 14
+(`PLUGIN_PROTOCOL.awarenessComponentClass`, `src/server/src/domains/ai.ts`) — an older
+binary would ignore it and silently apply the substring match. Tests:
+`src/server/test/ai_get_awareness.test.ts` (7: wire, gate, schema, C++ source contract).
+**Verify live (after the consuming project's next full build syncs the plugin, then a server
+restart):** `mcp_status` → `protocol: 14`; in PIE, `ai_get_awareness {actor_name: <an AI pawn>,
+component_class: "<its awareness component class>"}` → `has_awareness: true`, `component_class`
+= that class's path, `awareness_properties[]` filled; `component_class: "Actor"` →
+`unsupported_class`; `component_class: "NoSuchClassXyz"` → `class_not_loaded`; the call
+without `component_class` answers as before.
 
-### `class_inspect` / `reflection_class_properties` cannot resolve Blueprint-generated classes
+### `class_inspect` / `reflection_class_properties` cannot resolve Blueprint-generated classes — FIXED by GAP-111
+
+**Status: FIXED by GAP-111** (compiled; see the sweep note at the top). Both resolvers
+now fall back to the shared `FMCPCommonUtils::ResolveClass` (Blueprint class / asset
+paths, `BP_Foo_C`, `BP_Foo`) when the `ExactClass` lookups miss
+(`MCPBlueprintCommands.cpp:6070`, `MCPReflectionCommands.cpp:93`). The original report
+follows; its line numbers predate the fix.
 
 Both resolvers walk `FindFirstObject<UClass>(…, EFindFirstObjectOptions::ExactClass)`
 (`src/Plugin/UnrealMCP/Source/UnrealMCP/Private/Commands/MCPBlueprintCommands.cpp:5551-5563`,
@@ -587,13 +617,17 @@ self-restart or hard-cap at a threshold. Given it reached 58 GB of commit with a
 touched after allocation (screenshot/stream payload buffers sized then abandoned)
 rather than a classic retained-object leak.
 
-## GAP-065 — PIE-lease FIFO deadlocks behind dead queued sessions
+## GAP-065 — PIE-lease FIFO deadlocks behind dead queued sessions — FIXED by GAP-084
 **Observed 2026-07-20 (mobile-game, 8-agent window):** the PIE lease queue had 5
 QUEUED sessions whose worker processes were dead; only the lease HOLDER has a TTL,
 waiters have no staleness eviction, so the queue deadlocked — no live agent could
 ever be promoted. Workaround: restart run-server.ps1 (lease state is in-memory).
 **Fix wanted:** staleness eviction for queue WAITERS (heartbeat or queue-position
 TTL), mirroring the holder's 10-min lease expiry.
+**Status: FIXED by GAP-084.** `reapExpired` drops a waiter that stopped re-calling
+`pie_start` (`config.pieWaiterIdleMs`) or whose MCP session is gone, before any claim
+(`src/server/src/pie/lease.ts:266-283`, log line "PIE queue slot dropped … stopped
+polling" / "session gone"); unit-covered in `src/server/test/pie_lease_heartbeat.test.ts`.
 
 ## GAP-066 — read/connect node-id KEY mismatch (read emits `name`, mutators consume `node_id`) — FIXED 2026-07-21
 **Observed 2026-07-21 (mobile-game, Gunner barrel-spin ABP wiring):** adding a
@@ -637,7 +671,7 @@ tool, and the orphan `LocalToComponentSpace_1` deleted via `bp_delete_node` — 
 using read-emitted ids. Was: "tool limitation." Now: fixed, read/connect node-id
 contract reconciled.
 
-## GAP-067 — `editor_build_game_target` bypasses the build lock and omits `-NoUBA`
+## GAP-067 — `editor_build_game_target` bypasses the build lock and omits `-NoUBA` — FIXED 2026-12-04 (server only; server restart)
 **Observed 2026-11-27 (code read, not a runtime repro):** the tool launches UBT on its
 own, with neither of the two safeguards `scripts/build-editor.ps1` applies.
 
@@ -674,8 +708,29 @@ cycle in `docs/USAGE.md` §3.6.
 check `GET /build/status` first and make sure no other session is building.
 **Fix wanted:** acquire and release the build lock in-process around the spawn (the
 server's own PID as holder), pass `-NoUBA` with the same opt-in as the script, and run UBT
-asynchronously so the server stays responsive. **Status: open** — behaviour deliberately
-unchanged in the pass that recorded this.
+asynchronously so the server stays responsive. ~~**Status: open**~~
+
+**Fix (2026-12-04, server only — no plugin change, no protocol change):**
+`src/server/src/domains/editor.ts` `editorBuildGameTarget`:
+- takes the shared build lock in-process (`acquire` from `src/build/lock.ts`, the server's
+  own PID as holder, label `editor_build_game_target:<target>`, target
+  `<target> Win64 Development`) after the validation gates and before the spawn, and releases
+  it in a `finally`. While another build holds the lock — or another
+  `editor_build_game_target` call of this server already does (`acquire` answers
+  `fresh: false` for the same PID) — it refuses with `error_code: "engine_busy"`,
+  `build_in_progress: true` and the `holder` view, starting nothing. Scripts now see the
+  tool's build through `/build/acquire` and `build_status`.
+- appends `-NoUBA` unless the new `use_uba: true` (default false — the script's `-UseUBA`).
+- runs `Build.bat` with an async `spawn` (`runBuild`): same 10-minute timeout and
+  64 MiB output cap (child killed past either), same result shape; the server keeps
+  answering MCP calls, `/status` and `/build/*` during the build.
+Tests: `src/server/test/editor_build_game_target.test.ts` (+6: lock held → refusal with
+Build.bat never run; `-waitmutex -NoUBA` in the command and the lock held by the server PID
+during the build, released after; `use_uba` omits `-NoUBA`; a second call during the first is
+refused; a failing Build.bat reports its exit code and releases the lock; `GET /status`
+answers while a 3-s build runs). The Windows-only cases run a stub `Build.bat` (echo + sleep),
+never UBT. On a timeout the shell child is killed as before; a UBT process it started is not
+(unchanged from the `spawnSync` version).
 
 ## GAP-068 — `dry_run: true` was silently dropped and the call APPLIED, for every tool whose schema lacked the field — FIXED 2026-11-27 (TS live on server restart; C++ on next plugin build)
 **Reported as:** `bp_add_component` has no `dry_run` field, is in neither blocklist, yet
@@ -710,7 +765,7 @@ is mechanical): `bp_delete_variable`, `bp_delete_function`, `bp_rename_function`
 `anim_montage_add_section`, `statetree_state_rename` / `_move`. `bp_set_component_property`
 is NOT mechanical — its value conversion is validated inside the setter that also writes.
 
-## GAP-069 — `bp_add_component` engine preconditions (crash / corruption paths) — FIXED 2026-11-27 (uncompiled until the next plugin build)
+## GAP-069 — `bp_add_component` engine preconditions (crash / corruption paths) — FIXED 2026-11-27
 The handler called `USimpleConstructionScript::CreateNode` behind a single guard (null
 SCS). Read against UE 5.7 source, these inputs reached an engine `check()` or null
 dereference; each is now a structured refusal in
@@ -761,7 +816,7 @@ inherited-parent attachment (`AttachSubobject` `:2196-2212`: root node + `USCS_N
   returns `asset_compile_failed` with `component_applied: true` and the compiler errors.
 - Error text named non-existent params (`'type'`, `'name'`).
 
-## GAP-070 — bridge abandons a connection whose payload has not arrived yet (transient `engine_busy` on reads) — FIXED 2026-11-27 (C++ uncompiled until the next plugin build; server-side retry live on server restart)
+## GAP-070 — bridge abandons a connection whose payload has not arrived yet (transient `engine_busy` on reads) — FIXED 2026-11-27 (server-side retry live on server restart)
 **Symptom:** under sustained read load (~600 calls), ~0.5% of calls failed with
 `engine_busy … connection closed before a complete response … NOT retried`, while the
 editor stayed ready and the server log flapped `engine bridge unreachable`. Re-issued, the
@@ -805,7 +860,7 @@ classified `down`.
 **Still true:** the bridge is single-threaded and serial. A long command delays every other
 caller, including `mcp_status`.
 
-## GAP-071 — unbounded reads: `asset_datatable_read`, `asset_list` — FIXED 2026-11-27 (uncompiled until the next plugin build)
+## GAP-071 — unbounded reads: `asset_datatable_read`, `asset_list` — FIXED 2026-11-27
 `asset_datatable_read` took only `table_path` and returned every row × every column
 (14.5 MB for a 2,424 × 111 table). `asset_list` returned every registry entry under a path
 (4.7 MB / 26k rows for a content root), including entries nested inside another asset's
@@ -839,7 +894,7 @@ with what to check once it has. Server (TypeScript) parts take effect at the nex
 restart. Restart the server only after the plugin is rebuilt: several tool schemas now
 advertise parameters the old plugin binary ignores (see GAP-076).
 
-## GAP-072 — shared property setter could not write `FName` (or `double`, or any container) — FIXED 2026-11-28 (uncompiled)
+## GAP-072 — shared property setter could not write `FName` (or `double`, or any container) — FIXED 2026-11-28
 - **Symptom:** `bp_add_component.component_properties` / `bp_set_component_property` →
   `Unsupported property type: NameProperty` for a socket name, a tag, any FName.
 - **Root cause:** `FMCPCommonUtils::SetObjectProperty` (`MCPCommonUtils.cpp`) is an
@@ -862,7 +917,7 @@ advertise parameters the old plugin binary ignores (see GAP-076).
   FName branch).
 - **Verify live:** `tests/integration/test_blueprint.py::test_component_property_fname_and_name_array`.
 
-## GAP-073 — `bp_set_component_property` could not address an inherited component — FIXED 2026-11-28 (uncompiled)
+## GAP-073 — `bp_set_component_property` could not address an inherited component — FIXED 2026-11-28
 - **Symptom:** `Component not found: <Name>` for a component declared in a parent
   Blueprint (or in the native parent class).
 - **Root cause:** `HandleSetComponentProperty` (`MCPBlueprintCommands.cpp`) searched only
@@ -892,7 +947,7 @@ advertise parameters the old plugin binary ignores (see GAP-076).
   the spawned actor with `actor_inspect` — and confirm a sibling Blueprint of the same
   parent still has the default.
 
-## GAP-074 — `editor_console_exec` `py "<file>.py"` was a silent no-op — FIXED 2026-11-28 (uncompiled)
+## GAP-074 — `editor_console_exec` `py "<file>.py"` was a silent no-op — FIXED 2026-11-28
 - **Symptom:** `py "C:/…/tool.py"` returned success with empty output and did nothing.
 - **Root cause:** `HandleExecuteConsoleCommand` (`MCPAutomationCommands.cpp`) wrote
   everything after `py` into a temp script and exec'd that. A quoted path therefore
@@ -907,7 +962,7 @@ advertise parameters the old plugin binary ignores (see GAP-076).
   source.
 - **Verify live:** `tests/integration/test_reads.py::test_python_run_file_source_and_exception`.
 
-## GAP-075 — `pie_send_keystrokes` bypassed Slate, so input preprocessors never saw the key — FIXED 2026-11-28 (uncompiled)
+## GAP-075 — `pie_send_keystrokes` bypassed Slate, so input preprocessors never saw the key — FIXED 2026-11-28
 - **Symptom:** a key sent during PIE reached gameplay bindings but not a Slate
   `IInputProcessor` (e.g. a global Escape handler) nor a focused widget.
 - **Root cause:** `HandleSendKeyInput` called `APlayerController::InputKey` whenever PIE
@@ -939,7 +994,7 @@ advertise parameters the old plugin binary ignores (see GAP-076).
   `focus_viewport` omitted); it is unchanged and unexercised. Until someone runs it,
   treat "the key cannot land in an editor panel" as designed, not demonstrated.
 
-## GAP-076 — `pie_send_mouse`: undeclared coordinate space, no modifiers — FIXED 2026-11-28 (uncompiled)
+## GAP-076 — `pie_send_mouse`: undeclared coordinate space, no modifiers — FIXED 2026-11-28
 - **Symptom:** clicks landed ≈47 px below the intended point; no way to send ctrl/shift/alt.
 - **Root cause:** `HandleSendMouseInput` passed `x`/`y` straight to `FPointerEvent` as
   absolute **desktop** pixels and always used empty modifier state. A caller working from a
@@ -1094,7 +1149,7 @@ advertise parameters the old plugin binary ignores (see GAP-076).
   afterwards; `asset_save {asset_paths:[it]}` saves only it. (3) `catalog_call
   {name:"asset_save", params:{asset_path:"x"}}` → `invalid_params`.
 
-## GAP-081 — `actor_spawn` during PIE spawned into the editor world with no warning — FIXED 2026-11-28 (uncompiled)
+## GAP-081 — `actor_spawn` during PIE spawned into the editor world with no warning — FIXED 2026-11-28
 - **Symptom:** an actor spawned while PIE ran never appeared in the game.
 - **Root cause:** `HandleActorSpawn` always used `GEditor->GetEditorWorldContext().World()`
   (`MCPSceneCommands.cpp`, `GetSceneEditorWorld`) and said nothing about PIE.
@@ -1110,7 +1165,7 @@ advertise parameters the old plugin binary ignores (see GAP-076).
   Without PIE, `world:"pie"` → `not_in_pie`. With a 2-player listen-server PIE:
   `net_mode:"listen_server"`.
 
-## GAP-082 — a Slate-injected `Escape` ends the PIE session — DOCUMENTED + `game_only` added 2026-11-28 (uncompiled)
+## GAP-082 — a Slate-injected `Escape` ends the PIE session — DOCUMENTED + `game_only` added 2026-11-28
 - **Symptom:** `pie_send_keystrokes` with `Escape` stopped PIE; the next call found no session.
 - **Root cause (engine behaviour, verified in 5.7 source):** `StopPlaySession` is a UI
   command with default chord `Escape` (`Editor/UnrealEd/Private/Kismet2/DebuggerCommands.cpp`,
@@ -1136,7 +1191,7 @@ advertise parameters the old plugin binary ignores (see GAP-076).
   `game_only` → `suppressed:false`, a `warning`, and PIE ends. Then press the real
   Escape key in PIE by hand: it must still stop PIE (the command was restored).
 
-## GAP-083 — `editor_python_run` scripts had no `unreal` in scope — FIXED 2026-11-28 (uncompiled)
+## GAP-083 — `editor_python_run` scripts had no `unreal` in scope — FIXED 2026-11-28
 - **Symptom:** `source: "unreal.log('x')"` raised `NameError: name 'unreal' is not defined`.
 - **Root cause:** the wrapper executed the script with a bare namespace —
   `exec(compile(src), {'__name__': '__main__', '__file__': …})` (`MCPPythonRunner.cpp`,
@@ -1172,7 +1227,7 @@ advertise parameters the old plugin binary ignores (see GAP-076).
   `pie_lease_release {}` → `pie_not_holder` with A's details; `{force:true}` → released,
   `previous_holder` = A, PIE stopped.
 
-## GAP-085 — the map `pie_start` loads stays loaded in the editor — FIXED (made visible + restorable) 2026-11-28 (uncompiled)
+## GAP-085 — the map `pie_start` loads stays loaded in the editor — FIXED (made visible + restorable) 2026-11-28
 - **Symptom:** after `pie_start {map_path}`, later runs without `map_path` silently
   played that map.
 - **Root cause:** `HandleStartPIE` calls `FEditorFileUtils::LoadMap` before requesting
@@ -1189,7 +1244,7 @@ advertise parameters the old plugin binary ignores (see GAP-076).
   `editor_map_before:M1`, `map_loaded:true`. `pie_stop {restore_editor_map:true}` →
   `editor_map_restore.restored:true`; `pie_get_state.editor_map` = M1 again.
 
-## GAP-086 — collapsed sub-graphs and macro graphs could not be listed or opened — FIXED 2026-11-28 (uncompiled)
+## GAP-086 — collapsed sub-graphs and macro graphs could not be listed or opened — FIXED 2026-11-28
 - **Symptom:** `bp_inspect {graph_name:"Split Tree "}` → `Graph not found`; the collapsed
   graph was absent from `bp_list_graphs`.
 - **Root cause:** `FMCPCommonUtils::FindGraphByName` searched `UbergraphPages`,
@@ -1212,7 +1267,7 @@ advertise parameters the old plugin binary ignores (see GAP-076).
   `graph_guid`, and by the collapsed node's `node_guid`; on a Blueprint with a macro,
   `category:"macro"` and `bp_inspect {graph_name:<macro>}` returns its nodes.
 
-## GAP-087 — `asset_fixup_redirectors`: doubled delete count; in-package redirectors silently survived — FIXED 2026-11-28 (uncompiled)
+## GAP-087 — `asset_fixup_redirectors`: doubled delete count; in-package redirectors silently survived — FIXED 2026-11-28
 - **Symptom:** `redirectors_deleted` was 2 per redirector; a redirector object inside a
   real asset's package (`SK_Foo.SK_Foo1`) was reported handled but was still there.
 - **Root cause:** the count was `ObjectTools::DeleteObjects`' return value, which counts
@@ -1237,7 +1292,7 @@ advertise parameters the old plugin binary ignores (see GAP-076).
   `in_package_redirectors` with `would_resave:true`; the real run reports `removed:true`,
   and after an editor restart `asset_list {include_subobjects:true}` no longer shows it.
 
-## GAP-088 — an engine modal dialog made the editor look "down" — FIXED 2026-11-28 (C++ uncompiled; server side on restart)
+## GAP-088 — an engine modal dialog made the editor look "down" — FIXED 2026-11-28 (server side on restart)
 - **Symptom:** `pie_start` with errored Blueprints loaded: the engine's modal "Blueprint
   Compilation Errors" dialog opened, the next tool call timed out, and `/status` reported
   `phase:"down"` while the editor was alive.
@@ -1279,7 +1334,7 @@ advertise parameters the old plugin binary ignores (see GAP-076).
   `down`; `editor_modal_dismiss {button:"Cancel"}` → `dismissed:true`, and the editor
   answers normally again.
 
-## GAP-089 — `bp_get_variable_details` reported an empty default after `bp_set_default_value` — FIXED 2026-11-28 (uncompiled)
+## GAP-089 — `bp_get_variable_details` reported an empty default after `bp_set_default_value` — FIXED 2026-11-28
 - **Symptom:** set a default with `bp_set_default_value`, read it back with
   `bp_get_variable_details` → `default_value: ""`.
 - **Root cause:** the reader returned `FBPVariableDescription::DefaultValue` — the
@@ -1526,7 +1581,7 @@ done by hand against a different project's editor.
   transition ordering"); live: `tests/integration/test_statetree.py::test_transition_order`
   (not yet run).
 
-## GAP-097 — `pie_capture_from_pose` captured from the world origin and reported success — FIXED 2026-11-29 (plugin rebuild + server restart; uncompiled)
+## GAP-097 — `pie_capture_from_pose` captured from the world origin and reported success — FIXED 2026-11-29 (plugin rebuild + server restart)
 - **Symptom (live, plugin protocol 3):** request `location (-1600,-1300,900)`, pitch -89,
   `restore:false` → `status:captured, pose_enforced:true`; `pie_query players` →
   `view_target: CameraActor_0, camera_pov: (0,0,0)/(0,0,0)`, the camera actor itself at
@@ -1649,7 +1704,7 @@ done by hand against a different project's editor.
   premise of that check ("a minimized window draws no frame") is wrong, the engine keeps
   recording the view as drawn → **GAP-100**.
 
-## GAP-098 — a stalled `editor_python_run` took the whole bridge down with it — FIXED 2026-11-29 (plugin rebuild + server restart; uncompiled)
+## GAP-098 — a stalled `editor_python_run` took the whole bridge down with it — FIXED 2026-11-29 (plugin rebuild + server restart)
 - **Symptom (live):** during PIE, a script that called `unreal.load_asset` on a mesh not
   yet in memory did not answer within 120 s (two `LogUtils: Error: The Editor is
   currently in a play mode.` lines in the log; the editor kept ticking), and every call
@@ -1742,7 +1797,7 @@ done by hand against a different project's editor.
 - **Live status (third pass, protocol 4):** checks 1–5 pass (figures in the
   live-verification table above). Check 6 was not run.
 
-## GAP-099 — the bridge read loop parsed partial buffers; a read ending on a JSON backslash KILLED THE EDITOR — FIXED 2026-11-29 (plugin rebuild + server restart; uncompiled)
+## GAP-099 — the bridge read loop parsed partial buffers; a read ending on a JSON backslash KILLED THE EDITOR — FIXED 2026-11-29 (plugin rebuild + server restart)
 - **Symptom (live, plugin protocol 4 — a consuming project's editor died mid-session):**
   `Assertion failed: ReaderPos + Num <= ReaderSize [BufferReader.h:52]` on
   `UnrealMCPServerThread`, stack `TJsonReader::ParseStringToken (JsonReader.h:647)` ←
@@ -1845,7 +1900,7 @@ done by hand against a different project's editor.
   reply (as before). (6) A reply of several megabytes (`asset_list` on a large folder)
   arrives intact.
 
-## GAP-100 — `pie_capture_from_pose` with the PIE window minimized reported success and wrote a 1 x 1 PNG — FIXED 2026-11-29 (plugin rebuild; uncompiled)
+## GAP-100 — `pie_capture_from_pose` with the PIE window minimized reported success and wrote a 1 x 1 PNG — FIXED 2026-11-29 (plugin rebuild)
 - **Superseded in part by GAP-105:** `render:"auto"` (the default) now renders a minimized
   window OFFSCREEN; the refusal below still holds for `render:"window"`.
 - **Symptom (live, protocol 4):** PIE window minimized (`IsIconic` true) → the call
@@ -1895,7 +1950,7 @@ done by hand against a different project's editor.
   "drew no usable frame", no file, the view handed back (`restore:true`). (4) GAP-097's
   checks 1–5 and 7 still pass.
 
-## GAP-101 — `bp_set_component_property` had no dry run; an inherited override could not be previewed — FIXED 2026-11-29 (plugin rebuild + server restart; uncompiled)
+## GAP-101 — `bp_set_component_property` had no dry run; an inherited override could not be previewed — FIXED 2026-11-29 (plugin rebuild + server restart)
 - **Symptom:** `dry_run:true` → `dry_run_unsupported`. On an inherited component the
   real call creates an override template on the child Blueprint (GAP-073) — exactly the
   kind of write one wants to see before making, and the only way to find out what it
@@ -1942,7 +1997,7 @@ done by hand against a different project's editor.
   (a data asset, by path) previews as old path → new path. (5) A wrong property name →
   `invalid_argument`, still no override.
 
-## GAP-102 — navigation could not be queried during PIE: static `unreal.NavigationSystemV1.*` calls raise an engine ensure — DOCUMENTED + `navigation_*` tools added 2026-11-29 (plugin rebuild + server restart; uncompiled)
+## GAP-102 — navigation could not be queried during PIE: static `unreal.NavigationSystemV1.*` calls raise an engine ensure — DOCUMENTED + `navigation_*` tools added 2026-11-29 (plugin rebuild + server restart)
 - **Symptom (three consumer passes):** a script that called
   `unreal.NavigationSystemV1.project_point_to_navigation(...)` (or a path query) while
   PIE was running logged `Ensure condition failed` at `NavigationSystem.h:297` and a
@@ -1992,7 +2047,7 @@ done by hand against a different project's editor.
   NavMeshBoundsVolume → `navigation_inspect` success with `has_navmesh:false`; the query
   tools → `feature_disabled`.
 
-## GAP-103 — `bp_set_component_property dry_run` KILLED THE EDITOR on an existing override template — FIXED 2026-11-29 (plugin rebuild; uncompiled)
+## GAP-103 — `bp_set_component_property dry_run` KILLED THE EDITOR on an existing override template — FIXED 2026-11-29 (plugin rebuild)
 - **Repro (live, 2026-11-29 22:07:51 UTC, plugin protocol 5 built from `c9b5c55`):**
   `bp_set_component_property {"blueprint_path":"/Game/MedievalCS/TreeCutting/BP_MCS_ChoppableTree_MaterialBased","component_name":"AC_Respawn_Actor_Base","property":"Does Respawn","value":false,"dry_run":true}`.
   The component is inherited from a grand-parent Blueprint
@@ -2061,7 +2116,7 @@ done by hand against a different project's editor.
   (`BodyInstance.bNotifyRigidBodyCollision`) → before/after, no crash. (4) Run the live
   pytest above and `test_component_property_dry_run_previews_and_changes_nothing`.
 
-## GAP-104 — a rejected `bp_set_component_property` left the Blueprint package dirty — FIXED 2026-11-29 (plugin rebuild; uncompiled)
+## GAP-104 — a rejected `bp_set_component_property` left the Blueprint package dirty — FIXED 2026-11-29 (plugin rebuild)
 - **Symptom (verification pass 9):** a REAL call whose property does not exist answered
   `invalid_argument` "Failed to set …" — and the Blueprint's package was dirty afterwards
   although nothing had changed (it showed in `asset_save {all_dirty:true, dry_run:true}`).
@@ -2082,7 +2137,7 @@ done by hand against a different project's editor.
   `bp_set_component_property` with a property that does not exist → `invalid_argument`;
   `asset_save {all_dirty:true, dry_run:true}` does not list the Blueprint.
 
-## GAP-105 — a capture could not be taken with the PIE window minimized or on another desktop — FIXED 2026-11-29 (plugin rebuild + server restart; uncompiled)
+## GAP-105 — a capture could not be taken with the PIE window minimized or on another desktop — FIXED 2026-11-29 (plugin rebuild + server restart)
 - **Owner ruling 2026-11-29:** "Yes, make it unattended" — verification passes must run with
   the editor minimized or on another virtual desktop.
 - **Before:** GAP-100 made `pie_capture_from_pose` honest about a minimized window by
@@ -2133,7 +2188,7 @@ done by hand against a different project's editor.
   minimized → `engine_busy` as GAP-100. (6) Restore the window: it renders the world again
   (`bDisableWorldRendering` restored).
 
-## GAP-106 — an unattended PIE session ran at 3 fps: the background throttle, and its minimized-window case — FIXED 2026-11-29 (plugin rebuild; uncompiled)
+## GAP-106 — an unattended PIE session ran at 3 fps: the background throttle, and its minimized-window case — FIXED 2026-11-29 (plugin rebuild)
 - **Symptom (a consuming project, 2026-06-12):** with the editor in the background, PIE ran
   at `dt = 0.333 s` and every per-frame system distorted (an AI aim error that was only the
   frame time). The project fixed it in its own `DefaultEditorSettings.ini`
@@ -2157,7 +2212,7 @@ done by hand against a different project's editor.
   engine's own behaviour without the harness. (3) `editor_set_unattended {enabled:true}` →
   next `mcp_status` `throttled:false`, `override_reason:"unattended_mode"`.
 
-## GAP-107 — the PIE window took the foreground; no unattended option existed — FIXED 2026-11-29 (plugin rebuild + server restart; uncompiled)
+## GAP-107 — the PIE window took the foreground; no unattended option existed — FIXED 2026-11-29 (plugin rebuild + server restart)
 - **Audit** (every place that can bring the editor or PIE forward): the engine's PIE window
   is added with activation and `BringToFront` (PlayLevel.cpp:3349-3404);
   `RegisterGameViewport` focuses the native window only while the application is active
@@ -2206,7 +2261,7 @@ done by hand against a different project's editor.
 - **Verify live:** `UE_MCP_ATTACH_ANY=1 bash tests/run.sh --ue-attach --ue-mode=gui
   integration/test_unattended.py integration/test_guardrails.py integration/test_navigation.py`.
 
-## GAP-109 — `mesh_list_sockets` / `mesh_get_bounds` answered `asset_not_found` while PIE ran — FIXED 2026-11-29 (plugin rebuild + server restart; uncompiled)
+## GAP-109 — `mesh_list_sockets` / `mesh_get_bounds` answered `asset_not_found` while PIE ran — FIXED 2026-11-29 (plugin rebuild + server restart)
 - **Symptom (verification pass 10, build 16):** `mesh_list_sockets` and `mesh_get_bounds` on
   `/Game/Hyper/ResourcePack/Tools/Hatchet/SM_Hatchet_Iron` (package path and `.SM_Hatchet_Iron`
   object path) returned `asset_not_found` — "Could not load a UStaticMesh at: …" / "No
@@ -2234,7 +2289,7 @@ done by hand against a different project's editor.
   `Left_Hand`; `mesh_get_bounds` on the same path (and the `.SM_Hatchet_Iron` form) returns
   bounds; `mesh_get_collision` → `pie_active`; `pie_stop` → all three answer as before.
 
-## GAP-110 — `bp_set_component_property dry_run` reported the PARENT's template as `template_path` when an override would be created — FIXED 2026-11-29 (plugin rebuild; uncompiled)
+## GAP-110 — `bp_set_component_property dry_run` reported the PARENT's template as `template_path` when an override would be created — FIXED 2026-11-29 (plugin rebuild)
 - **Symptom (verification pass 10, build 16):** dry run on `BaseMesh` of
   `/Game/MedievalCS/TreeCutting/BP_MCS_ChoppableTree_MaterialBased` (`origin:
   "inherited_blueprint"`, `would_create_override: true`, `write_target: "override_template"`)
@@ -2258,7 +2313,7 @@ done by hand against a different project's editor.
   `source_template_path` the parent's; a real write on a scratch child reports the same
   `template_path` with `created_override: true`.
 
-## GAP-111 — `reflection_class_properties` answered `class_not_loaded` for a loaded Blueprint class; `bp_get_variable_details` could not point at a parent Blueprint's variable — FIXED 2026-11-29 (plugin rebuild + server restart; uncompiled)
+## GAP-111 — `reflection_class_properties` answered `class_not_loaded` for a loaded Blueprint class; `bp_get_variable_details` could not point at a parent Blueprint's variable — FIXED 2026-11-29 (plugin rebuild + server restart)
 - **Symptom (verification pass 11, protocol 6):** `reflection_class_properties` with `class_name`
   `BP_MCS_ChoppableTree_MaterialBased_C` or
   `/Game/MedievalCS/TreeCutting/BP_MCS_ChoppableTree_MaterialBased.BP_MCS_ChoppableTree_MaterialBased_C`
@@ -2294,7 +2349,7 @@ done by hand against a different project's editor.
   `bp_get_variable_details` on the child for that name → `variable_not_found` whose hint names
   the parent Blueprint.
 
-## GAP-112 — `actor_set_transform` moved a placed actor but left the map package clean — FIXED 2026-11-29 (plugin rebuild; uncompiled)
+## GAP-112 — `actor_set_transform` moved a placed actor but left the map package clean — FIXED 2026-11-29 (plugin rebuild)
 - **Symptom (verification pass 11):** `actor_set_transform` on `WorldBank` in TestHub moved it,
   but `asset_save {all_dirty:true, dry_run:true}` reported `dirty_count 0`; only `level_save`
   persisted it. `actor_set_property` on the same map did dirty it.
@@ -2313,7 +2368,7 @@ done by hand against a different project's editor.
 - **Verify live after the rebuild:** on a freshly saved map, `actor_set_transform` on a placed
   actor → `asset_save {all_dirty:true, dry_run:true}` lists the map package.
 
-## GAP-113 — `mesh_set_collision` could not change only the collision trace flag, and refused `dry_run` — FIXED 2026-11-29 (plugin rebuild + server restart; uncompiled)
+## GAP-113 — `mesh_set_collision` could not change only the collision trace flag, and refused `dry_run` — FIXED 2026-11-29 (plugin rebuild + server restart)
 - **Symptom (verification pass 12):** `SM_Weapons_Axes1` has one authored box and
   `CTF_UseComplexAsSimple`; the fix needed `CTF_UseDefault` while KEEPING the box. The tool could
   not express that, so the verifier fell back to editor Python
@@ -2352,7 +2407,7 @@ done by hand against a different project's editor.
   → `changes` holds only `collision_trace_flag`; on a scratch duplicate, the commit →
   `mesh_get_collision` shows `default` and the same `box_count`.
 
-## GAP-114 — `pie_send_mouse` had no mouse-wheel event — FIXED 2026-11-29 (plugin rebuild + server restart; uncompiled)
+## GAP-114 — `pie_send_mouse` had no mouse-wheel event — FIXED 2026-11-29 (plugin rebuild + server restart)
 - **Symptom (verification pass 12):** a UMG ScrollBox (the inventory list) could not be scrolled
   by synthetic input; the verifier called `ScrollBox.scroll_to_end` from Python instead.
 - **Root cause:** the handler accepted only `move` / `pressed` / `released` / `click`
@@ -2381,7 +2436,7 @@ done by hand against a different project's editor.
   {x,y over the item list, event_type:"wheel", wheel_delta:-3}` → `handled: true`, and the list's
   scroll offset (Python `get_scroll_offset()` or a screenshot) moved.
 
-## GAP-115 — scripts could not locate on-screen UMG widgets: Python geometry reads were all zero — FIXED 2026-11-30 (plugin rebuild + server restart; uncompiled)
+## GAP-115 — scripts could not locate on-screen UMG widgets: Python geometry reads were all zero — FIXED 2026-11-30 (plugin rebuild + server restart)
 - **Symptom (verification passes 5, 10 and 13 of a consumer project):** `widget.get_cached_geometry()`
   (also `get_paint_space_geometry` / `get_tick_space_geometry`) read through
   `unreal.SlateLibrary.local_to_absolute` / `get_absolute_size` from `editor_python_run` gave
@@ -2616,7 +2671,7 @@ done by hand against a different project's editor.
 - **Tests:** `src/server/test/advertised-schema.test.ts` now also pins `capabilities.tools.listChanged`
   in every surface mode (the nudge itself was already covered).
 
-## GAP-123 — no measured GPU cost: no per-frame GPU / pass timings, no A/B with a noise estimate — ADDED 2026-12-02 (plugin rebuild + server restart; uncompiled)
+## GAP-123 — no measured GPU cost: no per-frame GPU / pass timings, no A/B with a noise estimate — ADDED 2026-12-02 (plugin rebuild + server restart)
 - **Symptom:** "does this material cost more to render than a plain one?" had no harness answer.
   `editor_perf_snapshot` returned one running average (`GAverageMS`) and an RHI name — no GPU time, no
   pass breakdown, no distribution, nothing to tell a real difference from frame-to-frame noise.
@@ -2809,7 +2864,7 @@ done by hand against a different project's editor.
   `baseline_mean: 0`, `absent_runs`; a side with no breakdown → still `missing_in_baseline`), `gpu_fixtures.test.ts`
   (VirtualTexture over all 3 recorded candidate runs, every other pass row 3/3 runs, no other zero-fill).
 
-## GAP-131 — `pie_start` could not choose the PIE window size (no narrow-window UI check) — FIXED 2026-12-03 (live-checked build 41; `client_size` follow-up `2c4deb1` uncompiled)
+## GAP-131 — `pie_start` could not choose the PIE window size (no narrow-window UI check) — FIXED 2026-12-03 (live-checked build 41; `client_size` follow-up `2c4deb1` live-checked build 42, pass 31)
 - **Symptom:** a verification pass needed a narrow PIE window to check a wrapped toast (MedievalCS pass 23, the
   capture-toast narrow-window shot: "the in-editor PIE viewport size cannot be changed through the MCP surface").
   `pie_start` always opened the Play settings' new-window size; `pie_capture_from_pose width/height` sizes only the
@@ -2875,7 +2930,7 @@ done by hand against a different project's editor.
   4. `pie_start {window_width: 640}` → `invalid_argument` at the server; `{window_width: 640, window_height: 900,
      in_viewport: true}` → `invalid_argument`.
 
-## GAP-132 — UMG tooltips could not be verified in PIE (no hover raises one; no capture shows one) — FIXED 2026-12-03 (plugin `9c9b9a1`, server `97add64`; uncompiled, not live-checked)
+## GAP-132 — UMG tooltips could not be verified in PIE (no hover raises one; no capture shows one) — FIXED 2026-12-03 (plugin `9c9b9a1`, server `97add64`; live-checked build 43, pass 32 steps 1–6; first-show pin fix `9b760e6` live-checked build 44, pass 33; assumption (a) background half not exercised)
 - **Symptom:** a verification pass (MedievalCS pass 30, block 4) had to check a button's tooltip. `pie_send_mouse
   move` over the button raised no tooltip, so nothing could be screenshotted; the text was read with a project
   Python script (`get_editor_property('tool_tip_text')`), which sees only the UMG property — not what Slate shows,
@@ -2943,11 +2998,14 @@ done by hand against a different project's editor.
   (`CalculatePopupWindowPosition(anchor, size, …, EPopupLayoutMode::ToolTip)` → `MoveWindowTo`), so the answer and the
   window agree from the first frame; answer shape unchanged. Test: `pie_tooltip.test.ts` (+1, source contract).
   Re-check: the first show after a launch → `window_screen` ≈ `anchor_screen` (x, y), not the screen centre.
+  **Live (consumer project pass 33, build 44, 2026-12-03): CONFIRMED** — the first show after a launch answered
+  `window_screen` (508, 259) at the anchor (508.47, 259.91); the capture 0.35 s later found the tooltip at the same
+  place (dx 0, dy 0); steps 1–6 PASS again.
 - **Still NOT exercised live — assumption (a):** every pass-32 show had `engine_conditions.app_active: true`, so a
   held tooltip with the editor in the BACKGROUND (step 3's "editor in the background" condition, step 7) has not been
   observed. Step 3 must be run with another app in front and the answer showing `app_active: false`.
 
-## GAP-133 — renaming an object from editor Python onto a taken name (incl. a DELETED actor's) is a fatal error that closes the editor — MITIGATED 2026-12-03 (safe helper `mcp_rename`, protocol 13; uncompiled, not live-checked)
+## GAP-133 — renaming an object from editor Python onto a taken name (incl. a DELETED actor's) is a fatal error that closes the editor — MITIGATED 2026-12-03 (safe helper `mcp_rename`, protocol 13; live-checked build 44, pass 33)
 - **Symptom / reproducer** (consumer project, walls build-43 slot, 2026-12-03; crash report
   `UECC-Windows-59D9C2414AC70B48E1185199BFD7926E_0000`): through `editor_python_run`, delete an actor, then
   `other_actor.rename("<the deleted actor's name>")` → `Fatal error: [Obj.cpp] [Line: 349] Renaming an object
@@ -2987,7 +3045,8 @@ done by hand against a different project's editor.
 - **Tests:** `src/server/test/safe-rename.test.ts` (9) — header reflection, lookup-then-REN_Test-then-rename order,
   same outer, validation before lookup, helper bound into globals and run against a fake `unreal` (success returns
   obj, refusal raises), protocol 13, tool description; `widget-geometry.test.ts` adjusted for the fourth helper.
-- **Not verified:** nothing compiled or run.
+- **Live (consumer project pass 33, build 44, 2026-12-03):** `mcp_status` protocol 13; steps 1–5 below all PASS and
+  the editor stayed up.
 - **Verify live — WITHOUT crashing the editor (after the next FULL build, then nothing else needed):**
   1. `mcp_status` → `protocol: 13`. In a throwaway level (unsaved; do not save):
   2. `editor_python_run` source: spawn two `StaticMeshActor`s A and B with `unreal.EditorLevelLibrary.spawn_actor_from_class`,
