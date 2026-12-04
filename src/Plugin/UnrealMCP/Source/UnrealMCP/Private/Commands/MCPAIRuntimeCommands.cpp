@@ -178,11 +178,38 @@ TSharedPtr<FJsonObject> FMCPAIRuntimeCommands::HandleGetAIAwareness(const TShare
 	AActor* Actor = FindActorByName(World, ActorName, Error);
 	if (!Actor) return Error;
 
+	// Optional `component_class` (protocol 14): a component class name, /Script/ path or
+	// Blueprint class, matched with IsA. Absent: the original "CombatAwareness" substring match.
+	UClass* ComponentClass = nullptr;
+	FString ComponentClassName;
+	if (Params->TryGetStringField(TEXT("component_class"), ComponentClassName) && !ComponentClassName.IsEmpty())
+	{
+		ComponentClass = FMCPCommonUtils::ResolveClass(ComponentClassName);
+		if (!ComponentClass)
+		{
+			return FMCPCommonUtils::CreateErrorResponse(
+				FString::Printf(TEXT("component_class '%s' did not resolve to a class"), *ComponentClassName),
+				EMCPErrorCode::ClassNotLoaded,
+				TEXT("Pass a component class short name (\"MyAwarenessComponent\" or \"UMyAwarenessComponent\"), a native path (\"/Script/MyGame.MyAwarenessComponent\") or a Blueprint component class path. Use `class_query` to discover class names."));
+		}
+		if (!ComponentClass->IsChildOf(UActorComponent::StaticClass()))
+		{
+			return FMCPCommonUtils::CreateErrorResponse(
+				FString::Printf(TEXT("component_class '%s' resolved to '%s', which is not an ActorComponent class"), *ComponentClassName, *ComponentClass->GetPathName()),
+				EMCPErrorCode::UnsupportedClass,
+				TEXT("`component_class` names the pawn component to read, so it must be a UActorComponent subclass."));
+		}
+	}
+
 	TSharedPtr<FJsonObject> Result = MakeShared<FJsonObject>();
 	Result->SetBoolField(TEXT("success"), true);
 	Result->SetStringField(TEXT("actor"), Actor->GetActorLabel());
+	if (ComponentClass)
+	{
+		Result->SetStringField(TEXT("component_class"), ComponentClass->GetPathName());
+	}
 
-	// Look for CombatAwarenessComponent on the actor or its pawn
+	// Look for the awareness component on the actor or its pawn
 	APawn* Pawn = Cast<APawn>(Actor);
 	if (!Pawn)
 	{
@@ -195,11 +222,15 @@ TSharedPtr<FJsonObject> FMCPAIRuntimeCommands::HandleGetAIAwareness(const TShare
 
 	if (Pawn)
 	{
-		// Use FindComponentByClass with the name since we don't want a hard dependency on the game module
+		// Match by the given class (IsA), else by class-name substring — no hard dependency on a game module
 		UActorComponent* AwarenessComp = nullptr;
 		for (UActorComponent* Comp : Pawn->GetComponents())
 		{
-			if (Comp && Comp->GetClass()->GetName().Contains(TEXT("CombatAwareness")))
+			if (!Comp) continue;
+			const bool bMatches = ComponentClass
+				? Comp->IsA(ComponentClass)
+				: Comp->GetClass()->GetName().Contains(TEXT("CombatAwareness"));
+			if (bMatches)
 			{
 				AwarenessComp = Comp;
 				break;

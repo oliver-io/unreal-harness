@@ -96,8 +96,13 @@ namespace MCPEditorState
 	 *       that refuses a taken name — also one a deleted actor still holds — instead of the
 	 *       engine's fatal "Renaming an object on top of an existing object". Python-only; on an
 	 *       older binary the script raises NameError itself, so the server does not gate it.
+	 *  14 — ai_get_awareness `component_class`: the pawn component to read, resolved by
+	 *       FMCPCommonUtils::ResolveClass and matched with IsA (absent: the original
+	 *       "CombatAwareness" class-name substring match). An older binary ignores the
+	 *       parameter and silently applies the substring match, so the server refuses it
+	 *       below this level with feature_disabled.
 	 */
-	constexpr int32 PluginProtocol = 13;
+	constexpr int32 PluginProtocol = 14;
 
 	/**
 	 * Bind whatever can be bound right now. Idempotent — call it at subsystem

@@ -5,6 +5,14 @@ change that alters behavior.
 
 ## Unreleased
 
+- **Protocol 14 — `ai_get_awareness` `component_class` (2026-12-04).** `MCPAIRuntimeCommands.cpp`
+  `HandleGetAIAwareness` reads an optional `component_class`, resolves it with `FMCPCommonUtils::ResolveClass`
+  (short name, `/Script/` path, Blueprint class) and matches the pawn's components with `IsA`; an unresolved class →
+  `class_not_loaded`, a non-`UActorComponent` class → `unsupported_class`; the answer echoes the resolved
+  `component_class` path. Without the parameter the original "CombatAwareness" class-name substring match is unchanged.
+  `MCPEditorState::PluginProtocol` = 14 (header comment + constant). **Header change → full build, not Live Coding.
+  Uncompiled as of this entry.**
+
 - **`pie_tooltip_show` reports the pinned window position on the first show too (GAP-132 follow-up, 2026-12-03).**
   On the tooltip window's first show per launch `SWindow::ShowWindow` re-centres it on screen for a frame, and the
   answer reported that; `MCPPieTooltip_Hold.cpp` now applies the engine's own interactive-tooltip pin
