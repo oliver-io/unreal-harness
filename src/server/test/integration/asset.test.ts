@@ -233,9 +233,23 @@ editorSuite("asset", (ctx) => {
         result.redirectors_found ?? (result.data as { redirectors_found?: unknown } | undefined)?.redirectors_found;
       expect(Number(found)).toBeGreaterThanOrEqual(1);
       // The manufactured redirector at the OLD parent path is in the diff.
-      const deleted = (result.diff as { deleted: { path: string }[] }).deleted;
-      const deletedPkgs = deleted.map((d) => d.path.split(".")[0]);
+      const diff = result.diff as { deleted: { path: string }[]; would_resave: string[] };
+      const deletedPkgs = diff.deleted.map((d) => d.path.split(".")[0]);
       expect(deletedPkgs).toContain(parent);
+
+      // GAP-134: the dry run lists every package the real run saves (would_resave), from
+      // the same plan the real run uses — so the real run's packages_saved/_failed are
+      // exactly that list.
+      expect(Array.isArray(diff.would_resave)).toBe(true);
+      const appliedEnv = await ctx.mcp.expect("asset_fixup_redirectors", { directory_path: NS });
+      // AssetManager success payloads sit under `data` (see the note at the top).
+      const applied = ((appliedEnv.data as Record<string, unknown> | undefined) ?? appliedEnv) as {
+        packages_saved?: string[];
+        packages_failed?: string[];
+      };
+      expect(Array.isArray(applied.packages_saved)).toBe(true);
+      const touched = [...(applied.packages_saved ?? []), ...(applied.packages_failed ?? [])].sort();
+      expect(touched).toEqual([...diff.would_resave].sort());
     } finally {
       await ctx.mcp.command("editor_console_exec", {
         command:

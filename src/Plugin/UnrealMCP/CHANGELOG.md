@@ -5,6 +5,21 @@ change that alters behavior.
 
 ## Unreleased
 
+- **`asset_fixup_redirectors`: verified in-package removal + full dry-run save list (GAP-134, 2026-12-04).**
+  The handler moved out of `AssetManager.cpp` into `AssetManager_Redirectors.cpp` (real run) +
+  `AssetManager_RedirectorPlan.cpp` (registry-only plan, dry run, in-package removal) + private
+  `AssetManager_Redirectors_Internal.h`. (1) In-package redirectors: `FLinkerLoad::InvalidateExport` before
+  `ObjectTools::DeleteRedirector`, so the save's async-load flush can no longer recreate the redirector from the
+  package's loader; `removed:true` only after the save succeeded AND the package in memory has no public
+  redirector of that name AND a forced `ScanFilesSynchronous` of the file no longer lists it — else
+  `removed:false` + `reason`; new per-entry `verification {saved, in_memory_after_save, on_disk_after_save}`.
+  (2) The dry run and the real run read one plan: dry run adds `diff.would_resave[]` (every package the real run
+  saves), per-entry `referencers[]` / `would_delete` / `reason?`, `diff.compiled_in_referencers[]`,
+  `would_resave_count`; the real run adds `packages_saved[]`, `packages_failed[]`, `referencers_failed_to_load[]`,
+  `compiled_in_referencer_packages[]`. **Behaviour changed:** a referencer that exists on disk but fails to load
+  now keeps its redirector (was: deleted anyway, orphaning the reference). No new parameter, no field renamed — no
+  protocol bump. **New .cpp/.h files → full build, not Live Coding. Uncompiled as of this entry.**
+
 - **Protocol 14 — `ai_get_awareness` `component_class` (2026-12-04).** `MCPAIRuntimeCommands.cpp`
   `HandleGetAIAwareness` reads an optional `component_class`, resolves it with `FMCPCommonUtils::ResolveClass`
   (short name, `/Script/` path, Blueprint class) and matches the pawn's components with `IsA`; an unresolved class →

@@ -55,6 +55,9 @@ public:
 	 * assets are removed and all references point directly to the new location.
 	 *
 	 * Params: directory_path (FString)
+	 *
+	 * Implemented in AssetManager_Redirectors.cpp, with AssetManager_RedirectorPlan.cpp
+	 * (Private/Commands/AssetManager_Redirectors_Internal.h describes the split).
 	 */
 	static TSharedPtr<FJsonObject> FixupRedirectors(const TSharedPtr<FJsonObject>& Params);
 

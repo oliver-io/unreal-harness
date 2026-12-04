@@ -499,12 +499,18 @@ const assetFixupRedirectors = bridgeTool({
     "tool resaves every package that references a redirector). Returns redirectors_found, " +
     "redirectors_deleted (redirector objects actually removed — one per redirector), " +
     "redirector_packages_deleted, redirectors_kept (a referencer failed to save or is C++ code), " +
-    "packages_rewritten, and in_package_redirectors[]: redirectors that live INSIDE a real asset's " +
+    "packages_rewritten, packages_saved[] / packages_failed[] (every package this run saved or " +
+    "failed to save), and in_package_redirectors[]: redirectors that live INSIDE a real asset's " +
     "package (e.g. /Game/Foo/SK_Foo.SK_Foo1 next to the mesh SK_Foo), each {path, owning_package, " +
-    "destination, removed, reason?}. Those cannot be removed by deleting a file: with " +
+    "destination, removed, reason?, verification?}. Those cannot be removed by deleting a file: with " +
     "fix_in_package (default true) the redirector object is detached and the owning package " +
-    "resaved without it. dry_run returns result.diff {deleted: [{path}], in_package_redirectors: " +
-    "[{path, owning_package, would_resave}]} and changes nothing.",
+    "resaved without it; removed is true ONLY when, after the save, the redirector is gone from the " +
+    "package in memory AND a forced rescan of the file no longer lists it (verification {saved, " +
+    "in_memory_after_save, on_disk_after_save}); otherwise removed:false with the reason. dry_run " +
+    "returns result.diff {deleted: [{path, referencers, would_delete}], in_package_redirectors: " +
+    "[{path, owning_package, referencers, would_resave, reason?}], would_resave: [every package the " +
+    "real run would save — rewritten referencers + resaved owning packages], compiled_in_referencers} " +
+    "and changes nothing.",
   input: z.object({
     directory_path: z
       .string()

@@ -5,6 +5,13 @@ same change that alters behavior.
 
 ## Unreleased
 
+- **GAP-134 (2026-12-04)** — `asset_fixup_redirectors` description: `removed` is verified (memory + rescanned file,
+  `verification`), real-run `packages_saved[]` / `packages_failed[]`, dry-run `diff.would_resave[]` (every package
+  the real run saves). `test/integration/asset.test.ts` `test_fixup_redirectors` also runs the real fixup and asserts
+  its `packages_saved + packages_failed` equal the dry run's `would_resave` (live editor only). Docs: USAGE
+  `asset_fixup_redirectors` row, BUGS GAP-134 (+ GAP-087 note). Server restart for the description; the behaviour
+  needs the plugin full build.
+
 - **GAP-067 (2026-12-04)** — `editor_build_game_target` takes the shared build lock in-process (`build/lock.ts`
   `acquire` / `release`, the server's PID as holder, label `editor_build_game_target:<target>`) around the UBT run;
   while another build holds it — or another call of the tool does — it refuses with `engine_busy`,

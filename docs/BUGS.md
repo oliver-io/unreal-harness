@@ -1291,6 +1291,9 @@ advertise parameters the old plugin binary ignores (see GAP-076).
   `redirector_packages_deleted:1`. For an in-package redirector: dry-run lists it under
   `in_package_redirectors` with `would_resave:true`; the real run reports `removed:true`,
   and after an editor restart `asset_list {include_subobjects:true}` no longer shows it.
+- **2026-12-04 — the in-package half did NOT hold live:** `removed:true` was reported from the save's return code
+  while the file still held the redirector (the loader recreated it during the save). Root cause, fix and
+  verified reporting: **GAP-134**.
 
 ## GAP-088 — an engine modal dialog made the editor look "down" — FIXED 2026-11-28 (server side on restart)
 - **Symptom:** `pie_start` with errored Blueprints loaded: the engine's modal "Blueprint
@@ -3058,3 +3061,73 @@ done by hand against a different project's editor.
      happened to free A in between, the rename succeeds instead — also no crash; repeat step 4 within one script to
      keep A alive). NEVER run `B.rename("McpRenameProbe_1")` as a comparison — that is the crash.
   5. Invalid names: `mcp_rename(B, "a.b")` and `mcp_rename(B, "")` → `RuntimeError`, nothing changed.
+
+## GAP-134 — `asset_fixup_redirectors`: in-package redirector reported `removed:true` but was saved again; `dry_run` did not list the referencer resaves — FIXED 2026-12-04 (uncompiled; plugin full build — new .cpp files)
+- **Symptom (consumer project, 2026-12-04, `SK_FPGun`):** on `/Game/FPWeapon/Mesh` with the in-package redirector
+  `/Game/FPWeapon/Mesh/SK_FPGun.SK_FPGun1`, the real run answered `in_package_redirectors_removed:1, removed:true,
+  packages_rewritten:4`, but `SK_FPGun.uasset` was byte-identical afterwards (same md5, 3 `ObjectRedirector`
+  strings) and `asset_list {include_subobjects:true}` still listed the redirector; twice. Separately, the dry run
+  listed only the redirector (`would_resave:true` on it) — not the 4 referencer packages the real run resaved
+  (`SK_FPGun_Physics`, `SK_FPGun_PhysicsAsset`, `SK_FPGun_Skeleton`, `/Game/MedievalCS/AI/BP_EnemySoldier`; the
+  second run changed `BP_EnemySoldier.uasset`'s bytes).
+- **Root cause 1 (false success):** the in-package path called `ObjectTools::DeleteRedirector`
+  (`ObjectTools.cpp:4013-4028`), dirtied the owning package and saved it, and set `removed` from the save's return
+  code only. `DeleteRedirector` renames the object into the transient package; `UObject::Rename` detaches it from
+  the package's loader (`Obj.cpp:277-310` → `UObject::SetLinker` → `FObjectExport::ResetObject`,
+  `UObjectLinker.cpp:129-137`), which leaves that export EMPTY but still loadable. Any later load through that
+  loader recreates empty exports from the file (`FLinkerLoad::CreateExport`, `LinkerLoad.cpp:5229`; the async
+  loader's uncooked path calls it at `AsyncLoading2.cpp:7412`). The save itself starts with
+  `ConditionalFlushAsyncLoadingForSave` (`SavePackage2.cpp:3995` → `Linker.cpp:820-838`), which — whenever any
+  async load is in flight — issues a `LoadPackageAsync` for that very package and flushes it. The consumer's log
+  shows exactly that line (`Conditionally flushing loading for linker(s) (/Game/FPWeapon/Mesh/SK_FPGun)`)
+  immediately before `Saving Package: /Game/FPWeapon/Mesh/SK_FPGun … ([2] browsable assets)`; the thumbnail pass
+  counts `IsAsset()` objects (`UnrealEdSrv.cpp:316-435`, `ObjectTools::IsObjectBrowsable`), and the detached
+  redirector (no `RF_Public`, transient outer) is not one — so a recreated public redirector was in the package and
+  was written again. (Which load recreated it is inferred from that log line and the engine code; the fix below
+  closes every loader-based route regardless.)
+- **Root cause 2 (dry run):** the dry run only classified the redirectors; the referencer set
+  (`AssetRegistry.GetReferencers` per redirector package) was computed only inside the real run, so the diff could
+  not list it. Note the referencers are those of the redirector's PACKAGE — for an in-package redirector, every
+  asset referencing the real asset beside it.
+- **Fix (`AssetManager_Redirectors.cpp`, `AssetManager_RedirectorPlan.cpp`, `AssetManager_Redirectors_Internal.h` —
+  the handler moved out of `AssetManager.cpp`, which was over the 600-line limit):**
+  - One registry-only plan, `MCPRedirectorFixup::BuildPlan` (redirectors, in-package classification, referencers
+    per package, content vs `/Script` referencers), read by BOTH the dry run and the real run. The dry run returns
+    `diff.would_resave[]` = every content referencer + every owning package it will resave, per-redirector
+    `referencers[]`, `would_delete` / `would_resave` + `reason?`, and `compiled_in_referencers[]`. The real run
+    returns `packages_saved[]` / `packages_failed[]` (their union equals `would_resave` when nothing changed in
+    between), `referencers_failed_to_load[]`, `compiled_in_referencer_packages[]`. Existing fields unchanged.
+  - `RemoveInPackageRedirector`: `FLinkerLoad::InvalidateExport` (`LinkerLoad.cpp:774-816`; sets
+    `bExportLoadFailed`, which `SetLinker` keeps — `UObjectLinker.cpp:135-137` — and `CreateExport` honours —
+    `LinkerLoad.cpp:5451`) BEFORE `DeleteRedirector`, so nothing can recreate the object; then save; then verify:
+    (a) `FindObjectFast<UObjectRedirector>(owning package, name)` has no public object, (b) `ScanFilesSynchronous`
+    (force) on the package file + `GetAssetsByPackageName(…, bIncludeOnlyOnDiskAssets=true)` no longer lists it.
+    `removed:true` only when the save succeeded and both checks pass; else `removed:false` + `reason`; the entry
+    carries `verification {saved, in_memory_after_save, on_disk_after_save}`.
+- **Behaviour changed (narrow):** a content referencer that exists on disk but fails to load is no longer silently
+  skipped — it is listed in `referencers_failed_to_load[]` and its redirector is KEPT (deleting it would orphan
+  that package's un-rewritten reference — the invariant step 7 already stated for save failures). Before: the
+  redirector was deleted anyway.
+- **No protocol bump:** no new parameter; only result fields were added (USAGE §1.11: reporting-only additions
+  need no check). An older binary simply lacks `would_resave[]` / `packages_saved[]` / `verification`.
+- **Tests:** none can run without an editor. `test/integration/asset.test.ts` `test_fixup_redirectors` now also
+  runs the real fixup and asserts `packages_saved + packages_failed == diff.would_resave` (live editor only).
+  `bun test` (unit) 492 pass / 0 fail; `dry-run-gate.test.ts` still finds `ParseDryRun` in the moved handler.
+- **Verify live (after the next FULL build; editor in the consumer project; PIE off):**
+  1. `mcp_status` → protocol 14 (unchanged). `asset_list {directory_path:"/Game/FPWeapon/Mesh",
+     class_filter:"ObjectRedirector", include_subobjects:true}` → `SK_FPGun.SK_FPGun1`.
+  2. `asset_fixup_redirectors {directory_path:"/Game/FPWeapon/Mesh", dry_run:true}` → `diff.in_package_redirectors`
+     = 1 entry (`SK_FPGun.SK_FPGun1`, `owning_package /Game/FPWeapon/Mesh/SK_FPGun`, `would_resave:true`,
+     `referencers` = the 4 packages), `diff.deleted:[]`, `diff.would_resave` = those 4 referencers + `/Game/FPWeapon/
+     Mesh/SK_FPGun` (5 names), `would_resave_count:5`, `compiled_in_referencers:[]`.
+  3. Real run (same folder) → `packages_saved` = the same 5 names, `packages_failed:[]`; the entry has
+     `verification {saved:true, in_memory_after_save:false, on_disk_after_save:"absent"}`, `removed:true`,
+     `in_package_redirectors_removed:1`. If instead `removed:false`, the `reason` + `verification` say which check
+     failed — record it; that is the honest-failure path, not a regression.
+  4. Files: `Content/FPWeapon/Mesh/SK_FPGun.uasset` md5 differs from `64f99254…8c1e`, `grep -c ObjectRedirector`
+     drops (expected 0 — if a nonzero count remains, check whether it is only the asset-registry/import NAME and
+     not an export: step 5 decides), `git status` shows it modified; the 3 siblings + `BP_EnemySoldier` were resaved
+     (may be byte-identical or not).
+  5. `asset_list … class_filter:"ObjectRedirector", include_subobjects:true` → 0; after an editor restart → still 0.
+     The mesh still loads (`anim_skeletal_mesh_inspect` on `SK_FPGun`) and `BP_EnemySoldier` compiles (`bp_compile`
+     `save:false`).
