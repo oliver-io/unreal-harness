@@ -8,7 +8,7 @@
 
 import { z } from "zod";
 import type { ToolDef } from "../registry/types.ts";
-import { bridgeTool } from "./_shared.ts";
+import { PLUGIN_PROTOCOL, bridgeTool, defineTool, pluginTooOld } from "./_shared.ts";
 import { dryRun } from "./_schemas.ts";
 
 // ── Discovery / read tools ──────────────────────────────────────────────────
@@ -901,6 +901,47 @@ const animSkeletalMeshSetSectionDisabled = bridgeTool({
   annotations: { blockedDuringPie: true },
 });
 
+// ── Skeletal mesh → skeleton assignment (GAP-135) ───────────────────────────
+
+const animSkeletalMeshSetSkeleton = defineTool({
+  name: "anim_skeletal_mesh_set_skeleton",
+  domain: "anim",
+  command: "anim_skeletal_mesh_set_skeleton",
+  description:
+    "Assign an EXISTING Skeleton asset to a SkeletalMesh (USkeletalMesh::SetSkeleton) — the fix for a " +
+    "mesh whose Skeleton is None ('SkeletalMesh … has no skeleton'). A compatibility gate always runs " +
+    "first and both checks must pass: every bone of the mesh's reference skeleton exists in the " +
+    "Skeleton with the same parent bone name (strict), and USkeleton::IsCompatibleMesh agrees (engine). " +
+    "On a failed gate nothing changes (changed:false, gate.checks[].first_mismatches lists up to 10). " +
+    "The Skeleton asset is NEVER modified — no bones are merged into it. dry_run:true reports would_set, " +
+    "previous_skeleton (or null), the gate and bone counts, and changes nothing. A real run returns " +
+    "changed, previous_skeleton, skeleton_after (read back from the mesh), skeleton_package_dirty " +
+    "(+ skeleton_package_dirty_before), mesh_package_dirty and saved. save:true saves ONLY the mesh's " +
+    "package (default false: in memory only — persist with asset_save). Blocked during PIE. Needs " +
+    "plugin protocol 15.",
+  input: z.object({
+    mesh_path: z.string().min(1).describe("SkeletalMesh content path, e.g. /Game/Characters/SKM_Shirt."),
+    skeleton_path: z.string().min(1).describe("Skeleton content path to assign, e.g. /Game/Characters/SK_Body_Skeleton."),
+    dry_run: dryRun.describe("When true, run the gate and report would_set without changing anything."),
+    save: z.boolean().default(false).describe("Save the mesh's package after a successful change (only that package)."),
+  }),
+  annotations: { idempotentHint: true, blockedDuringPie: true },
+  handler: async (args, ctx) => {
+    const tooOld = await pluginTooOld(
+      ctx.conn,
+      PLUGIN_PROTOCOL.skeletalMeshSetSkeleton,
+      "anim_skeletal_mesh_set_skeleton",
+    );
+    if (tooOld) return tooOld;
+    return ctx.conn.sendCommand("anim_skeletal_mesh_set_skeleton", {
+      mesh_path: args.mesh_path,
+      skeleton_path: args.skeleton_path,
+      dry_run: args.dry_run,
+      save: args.save,
+    });
+  },
+});
+
 export const animTools: ToolDef[] = [
   animListSkeletons,
   animListSequences,
@@ -942,4 +983,5 @@ export const animTools: ToolDef[] = [
   animBlueprintCreate,
   animBlueprintSetSkeleton,
   animSkeletalMeshSetSectionDisabled,
+  animSkeletalMeshSetSkeleton,
 ];

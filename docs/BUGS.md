@@ -3131,3 +3131,40 @@ done by hand against a different project's editor.
   5. `asset_list … class_filter:"ObjectRedirector", include_subobjects:true` → 0; after an editor restart → still 0.
      The mesh still loads (`anim_skeletal_mesh_inspect` on `SK_FPGun`) and `BP_EnemySoldier` compiles (`bp_compile`
      `save:false`).
+
+## GAP-135 — no tool could assign a Skeleton to a SkeletalMesh (`skeleton` is read-only to Python) — FIXED 2026-12-04 (uncompiled; plugin full build — new .cpp file, protocol 15)
+- **Symptom (consumer project, 2026-12-04):** two outfit meshes (`…/Peasant/Shirt/SKM_man_tal_nrw_Medieval_Peasant_Shirt`,
+  `…/Peasant/Pants/SKM_man_tal_nrw_Medieval_Peasant_Pants`) have `Skeleton = None`, which logs `LogAnimation: Warning:
+  SkeletalMesh … has no skeleton. This needs to fixed before an animation can be set` (`SkeletalMeshComponent.cpp:4460`)
+  each time a component takes them. Their reference skeletons are bone-for-bone identical to a sibling mesh's Skeleton.
+  `editor_python_run`: `set_editor_property('skeleton', …)` → "Property 'Skeleton' … is read-only and cannot be set"
+  (the UPROPERTY is `VisibleAnywhere`, `SkeletalMesh.h:728-730`), and `modify()` left the package dirty for nothing. No
+  harness command set it; the editor's "Assign Skeleton" action is a modal UI flow that also MERGES bones into the
+  Skeleton (`SkeletalMeshUtilities.cpp:416-489`, `MergeBonesToBoneTree` at :453).
+- **Fix — new tool `anim_skeletal_mesh_set_skeleton {mesh_path, skeleton_path, dry_run=false, save=false}`**
+  (`MCPSkeletalMeshCommands_SetSkeleton.cpp`, dispatched from `MCPSkeletalMeshCommands.cpp` / `MCPBridge.cpp`; TS
+  `domains/anim.ts`):
+  - Loads both assets (`asset_not_found` / `unsupported_class` / `invalid_argument`); refuses a cooked-for-editor mesh
+    package (`asset_locked`) as the engine action does (`SkeletalMeshUtilities.cpp:418`).
+  - **Gate, never skipped, both must pass:** `strict_bone_and_parent_name_match` (every raw mesh bone found by
+    `FReferenceSkeleton::FindRawBoneIndex` in the Skeleton, same parent bone name; a bone-less mesh fails) and
+    `USkeleton::IsCompatibleMesh(Mesh, true)` (`Skeleton.h:771`, `Skeleton.cpp:640-713` — looser: it accepts a missing
+    bone when an ancestor matches, so it runs in addition, not instead). Failure → `changed:false`, up to 10
+    `first_mismatches`. The Skeleton is never modified (no merge, no `Modify`).
+  - Apply (gate passed, different skeleton, not dry run): `Modify` → `PreEditChange(Skeleton property)` →
+    `SetSkeleton` (`SkeletalMesh.h:759`) → `PostEditChangeProperty` (runs `Build()`, `SkeletalMesh.cpp:1421-1426`) →
+    `MarkPackageDirty` → `FAssetCompilingManager::FinishCompilationForObjects` → read back `GetSkeleton()` (a mismatch
+    is `internal`, nothing saved) → `save:true`: `UEditorAssetLibrary::SaveLoadedAsset(Mesh, false)` (mesh package only).
+  - Result: `changed`, `already_set`, `previous_skeleton`, `skeleton_after`, `gate`, `skeleton_package_dirty` (+
+    `_before`), `mesh_package_dirty`, `saved` (+ `save_error`); dry run: `would_set`. PIE-blocked (both gate lists).
+- **Protocol 15:** a new command — an older binary answers "Unknown command" — so the server refuses the tool below
+  level 15 with `feature_disabled` (`PLUGIN_PROTOCOL.skeletalMeshSetSkeleton`), the same as the earlier new-tool levels
+  (5, 10, 12).
+- **Tests:** `test/skeletal_mesh_set_skeleton.test.ts` (6: registry, wire defaults, protocol gate, C++ source contract);
+  `bun test` (unit) 498 pass / 0 fail. Editor-only: `test_skeleton.py` / `integration/skeleton.test.ts`
+  `test_set_skeleton_same_skeleton_is_gated_noop` + `…_wrong_class_is_refused` (engine `SkeletalCube`, non-mutating).
+  `tool_schemas.json` and `tests/harness/operations.py` regenerated.
+- **Verify live (after the next FULL build; PIE off):** `mcp_status` → protocol 15. Per mesh: `dry_run:true` →
+  `gate.passed:true`, `previous_skeleton:null`, `would_set:true`, bone counts equal; then `save:true` → `changed:true`,
+  `skeleton_after` = the Skeleton, `skeleton_package_dirty:false`, `mesh_package_dirty:false`, `saved:true`; after a PIE
+  that equips the outfit, `editor_read_logs` has no new "has no skeleton" line for the mesh.

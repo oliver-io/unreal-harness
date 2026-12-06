@@ -118,3 +118,42 @@ def test_remove_skeleton_socket_is_gone(mcp, socket_bone):
     assert "remaining_sockets" in result, result
     assert SOCKET not in _socket_names(mcp), "socket still listed after remove"
     assert_ready(mcp)
+
+
+# ── anim_skeletal_mesh_set_skeleton (GAP-135) ────────────────────────────────
+# Non-mutating by construction: SkeletalCube already uses SkeletalCube_Skeleton,
+# so the gate passes and both the dry run and the real run are no-ops
+# (already_set:true, changed:false); save is never requested.
+
+@covers("anim_skeletal_mesh_set_skeleton")
+def test_set_skeleton_same_skeleton_is_gated_noop(mcp):
+    args = {"mesh_path": MESH, "skeleton_path": SKELETON}
+    dry = mcp.expect("anim_skeletal_mesh_set_skeleton", {**args, "dry_run": True})
+    assert dry.get("dry_run") is True, dry
+    gate = dry.get("gate") or {}
+    assert gate.get("passed") is True, gate
+    assert [c.get("name") for c in gate.get("checks", [])] == [
+        "strict_bone_and_parent_name_match",
+        "USkeleton::IsCompatibleMesh(bDoParentChainCheck=true)",
+    ], gate
+    assert gate.get("mesh_bone_count", 0) > 0, gate
+    assert dry.get("already_set") is True, dry
+    assert dry.get("would_set") is False, dry
+    assert str(dry.get("previous_skeleton", "")).startswith(SKELETON), dry
+
+    real = mcp.expect("anim_skeletal_mesh_set_skeleton", args)
+    assert real.get("changed") is False, real
+    assert real.get("saved") is False, real
+    assert str(real.get("skeleton_after", "")).startswith(SKELETON), real
+
+
+@covers("anim_skeletal_mesh_set_skeleton")
+def test_set_skeleton_wrong_class_is_refused(mcp):
+    from harness.mcp_client import MCPToolError
+    try:
+        env = mcp.command("anim_skeletal_mesh_set_skeleton",
+                          {"mesh_path": MESH, "skeleton_path": MESH, "dry_run": True})
+    except MCPToolError as e:
+        env = e.payload
+    assert env.get("status") == "error", env
+    assert env.get("error_code") == "unsupported_class", env

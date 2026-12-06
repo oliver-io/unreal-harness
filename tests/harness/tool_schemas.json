@@ -425,6 +425,18 @@
       "section_index"
     ]
   },
+  "anim_skeletal_mesh_set_skeleton": {
+    "kwargs": [
+      "mesh_path",
+      "skeleton_path",
+      "dry_run",
+      "save"
+    ],
+    "required": [
+      "mesh_path",
+      "skeleton_path"
+    ]
+  },
   "anim_skeleton_add_socket": {
     "kwargs": [
       "skeleton_path",

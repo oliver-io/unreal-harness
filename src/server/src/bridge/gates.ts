@@ -39,7 +39,7 @@ export const PIE_BLOCKED: ReadonlySet<string> = new Set([
   "anim_normalize_z_offset", "anim_notify_add", "anim_notify_remove",
   "anim_physics_inspect", "anim_sequence_set_property",
   "anim_skeletal_mesh_inspect", "anim_skeletal_mesh_set_section_disabled",
-  "anim_skeleton_add_socket", "anim_skeleton_modify_socket",
+  "anim_skeletal_mesh_set_skeleton", "anim_skeleton_add_socket", "anim_skeleton_modify_socket",
   "anim_skeleton_remove_socket", "anim_smooth_sequence",
   "anim_state_machine_create", "anim_state_machine_modify_transition",
   "anim_state_machine_set_entry", "anim_state_machine_state_add",

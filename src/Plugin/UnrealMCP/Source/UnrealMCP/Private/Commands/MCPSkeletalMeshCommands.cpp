@@ -45,6 +45,10 @@ TSharedPtr<FJsonObject> FMCPSkeletalMeshCommands::HandleCommand(const FString& C
 	{
 		return HandleSetSkeletalMeshPhysicsAsset(Params);
 	}
+	if (CommandType == TEXT("anim_skeletal_mesh_set_skeleton"))
+	{
+		return HandleSetSkeletalMeshSkeleton(Params); // MCPSkeletalMeshCommands_SetSkeleton.cpp
+	}
 	if (CommandType == TEXT("merge_bones_into_skeleton"))
 	{
 		return HandleMergeBonesIntoSkeleton(Params);
@@ -60,7 +64,7 @@ TSharedPtr<FJsonObject> FMCPSkeletalMeshCommands::HandleCommand(const FString& C
 	return FMCPCommonUtils::CreateErrorResponse(
 		FString::Printf(TEXT("Unknown skeletal-mesh command: %s"), *CommandType),
 		EMCPErrorCode::InvalidArgument,
-		TEXT("`command` must be one of: inspect_skeletal_mesh, set_skeletal_mesh_section_disabled, inspect_physics_asset, set_physics_body_collision, set_physics_constraint_motion, set_skeletal_mesh_physics_asset, merge_bones_into_skeleton, merge_bones_into_skeletal_mesh, skeletal_mesh_build_bend_chain."));
+		TEXT("`command` must be one of: inspect_skeletal_mesh, set_skeletal_mesh_section_disabled, inspect_physics_asset, set_physics_body_collision, set_physics_constraint_motion, set_skeletal_mesh_physics_asset, anim_skeletal_mesh_set_skeleton, merge_bones_into_skeleton, merge_bones_into_skeletal_mesh, skeletal_mesh_build_bend_chain."));
 }
 
 // ─── helpers ─────────────────────────────────────────────────────────────────

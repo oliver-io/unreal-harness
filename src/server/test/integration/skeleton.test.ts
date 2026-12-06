@@ -134,4 +134,37 @@ editorSuite("skeleton", (ctx) => {
     expect((await socketNames(ctx.mcp)).has(SOCKET)).toBeFalsy();
     await assertReady(ctx.mcp);
   });
+
+  // ── anim_skeletal_mesh_set_skeleton (GAP-135) ─────────────────────────────
+  // Non-mutating by construction: SkeletalCube already uses SkeletalCube_Skeleton,
+  // so both runs are gated no-ops (already_set, changed:false); save is never asked.
+  test("test_set_skeleton_same_skeleton_is_gated_noop", async () => {
+    const args = { mesh_path: MESH, skeleton_path: SKELETON };
+    const dry = await ctx.mcp.expect("anim_skeletal_mesh_set_skeleton", { ...args, dry_run: true });
+    const gate = dry.gate as Record<string, unknown>;
+    expect(gate.passed).toBe(true);
+    expect((gate.checks as Record<string, unknown>[]).map((c) => c.name)).toEqual([
+      "strict_bone_and_parent_name_match",
+      "USkeleton::IsCompatibleMesh(bDoParentChainCheck=true)",
+    ]);
+    expect(Number(gate.mesh_bone_count)).toBeGreaterThan(0);
+    expect(dry.already_set).toBe(true);
+    expect(dry.would_set).toBe(false);
+    expect(String(dry.previous_skeleton)).toStartWith(SKELETON);
+
+    const real = await ctx.mcp.expect("anim_skeletal_mesh_set_skeleton", args);
+    expect(real.changed).toBe(false);
+    expect(real.saved).toBe(false);
+    expect(String(real.skeleton_after)).toStartWith(SKELETON);
+  });
+
+  test("test_set_skeleton_wrong_class_is_refused", async () => {
+    const env = await ctx.mcp.command("anim_skeletal_mesh_set_skeleton", {
+      mesh_path: MESH,
+      skeleton_path: MESH,
+      dry_run: true,
+    });
+    expect(env.status).toBe("error");
+    expect((env as any).error_code).toBe("unsupported_class");
+  });
 });

@@ -101,8 +101,13 @@ namespace MCPEditorState
 	 *       "CombatAwareness" class-name substring match). An older binary ignores the
 	 *       parameter and silently applies the substring match, so the server refuses it
 	 *       below this level with feature_disabled.
+	 *  15 — anim_skeletal_mesh_set_skeleton: assign an existing Skeleton to a SkeletalMesh
+	 *       behind a bone-compatibility gate (GAP-135,
+	 *       Private/Commands/MCPSkeletalMeshCommands_SetSkeleton.cpp). An older binary answers
+	 *       "Unknown skeletal-mesh command" / "Unknown command", so the server refuses the tool
+	 *       below this level with feature_disabled.
 	 */
-	constexpr int32 PluginProtocol = 14;
+	constexpr int32 PluginProtocol = 15;
 
 	/**
 	 * Bind whatever can be bound right now. Idempotent — call it at subsystem

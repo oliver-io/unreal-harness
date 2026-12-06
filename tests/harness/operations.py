@@ -52,6 +52,7 @@ ALL_OPERATIONS = frozenset({
     "anim_sequence_set_property",
     "anim_skeletal_mesh_inspect",
     "anim_skeletal_mesh_set_section_disabled",
+    "anim_skeletal_mesh_set_skeleton",
     "anim_skeleton_add_socket",
     "anim_skeleton_list_sockets",
     "anim_skeleton_modify_socket",
@@ -311,4 +312,4 @@ ALL_OPERATIONS = frozenset({
     "widget_tree_read",
 })
 
-assert len(ALL_OPERATIONS) == 296
+assert len(ALL_OPERATIONS) == 297

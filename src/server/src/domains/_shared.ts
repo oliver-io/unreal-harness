@@ -131,6 +131,11 @@ export const PLUGIN_PROTOCOL = {
    * class name contains "CombatAwareness" (or reports has_awareness:false).
    */
   awarenessComponentClass: 14,
+  /**
+   * anim_skeletal_mesh_set_skeleton — assign an existing Skeleton to a SkeletalMesh behind a
+   * bone-compatibility gate (GAP-135). GATED: an older binary answers "Unknown command".
+   */
+  skeletalMeshSetSkeleton: 15,
 } as const;
 
 /**

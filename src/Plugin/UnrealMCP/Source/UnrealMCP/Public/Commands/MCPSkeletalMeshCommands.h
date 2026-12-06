@@ -62,6 +62,15 @@ private:
 	 *            "save": true }. */
 	TSharedPtr<FJsonObject> HandleSetSkeletalMeshPhysicsAsset(const TSharedPtr<FJsonObject>& Params);
 
+	/** Assign an EXISTING USkeleton to a USkeletalMesh (USkeletalMesh::SetSkeleton) after a
+	 *  compatibility gate that is never skipped: every mesh bone must exist in the Skeleton
+	 *  with the same parent name, AND USkeleton::IsCompatibleMesh must agree. The Skeleton
+	 *  asset is never modified (no bone merge). Implemented in
+	 *  MCPSkeletalMeshCommands_SetSkeleton.cpp.
+	 *  Params: { "mesh_path": "/Game/.../SKM", "skeleton_path": "/Game/.../SK",
+	 *            "dry_run": false, "save": false }. */
+	TSharedPtr<FJsonObject> HandleSetSkeletalMeshSkeleton(const TSharedPtr<FJsonObject>& Params);
+
 	/** Copy named bones from a source USkeleton into a target USkeleton, preserving
 	 *  parent relationships and bind-pose transforms. The first bone in the list
 	 *  is parented to `target_parent_bone` (default: target root). Subsequent bones

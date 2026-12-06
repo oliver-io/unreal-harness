@@ -1194,6 +1194,7 @@ FString UMCPBridge::ExecuteCommand(const FString& InCommandType, const TSharedPt
                      CommandType == TEXT("physics_set_body_collision") ||
                      CommandType == TEXT("physics_set_constraint_motion") ||
                      CommandType == TEXT("mesh_set_physics_asset") ||
+                     CommandType == TEXT("anim_skeletal_mesh_set_skeleton") ||
                      CommandType == TEXT("merge_bones_into_skeleton") ||
                      CommandType == TEXT("merge_bones_into_skeletal_mesh") ||
                      CommandType == TEXT("mesh_build_bend_chain"))

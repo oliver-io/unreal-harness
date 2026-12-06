@@ -5,6 +5,14 @@ same change that alters behavior.
 
 ## Unreleased
 
+- **GAP-135 (2026-12-04)** — new tool `anim_skeletal_mesh_set_skeleton {mesh_path, skeleton_path, dry_run, save}`:
+  assigns an existing Skeleton to a SkeletalMesh behind a never-skipped bone-compatibility gate (strict bone + parent
+  name match AND `USkeleton::IsCompatibleMesh`); the Skeleton is never modified; `save:true` saves the mesh's package
+  only. A `defineTool` refused below plugin protocol 15 (`PLUGIN_PROTOCOL.skeletalMeshSetSkeleton`,
+  `feature_disabled`, nothing sent); PIE-blocked (`gates.ts` `PIE_BLOCKED`). Tests: `test/skeletal_mesh_set_skeleton.test.ts`
+  (6). `tool_schemas.json` + `operations.py` regenerated. Docs: USAGE §1.3 / §1.4 / §1.11 / §2.7, BUGS GAP-135. Needs
+  the plugin full build (protocol 15) + server restart.
+
 - **GAP-134 (2026-12-04)** — `asset_fixup_redirectors` description: `removed` is verified (memory + rescanned file,
   `verification`), real-run `packages_saved[]` / `packages_failed[]`, dry-run `diff.would_resave[]` (every package
   the real run saves). `test/integration/asset.test.ts` `test_fixup_redirectors` also runs the real fixup and asserts
