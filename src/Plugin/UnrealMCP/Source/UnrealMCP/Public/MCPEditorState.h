@@ -106,8 +106,14 @@ namespace MCPEditorState
 	 *       Private/Commands/MCPSkeletalMeshCommands_SetSkeleton.cpp). An older binary answers
 	 *       "Unknown skeletal-mesh command" / "Unknown command", so the server refuses the tool
 	 *       below this level with feature_disabled.
+	 *  16 — landscape_create_from_heightmap and landscape_delete: author a landscape from a
+	 *       uint16 height grid (ALandscapeProxy::Import) and delete one without arming the
+	 *       bare-landscape ULandscapeSubsystem::Tick crash
+	 *       (Private/Commands/MCPLandscapeCommands_Create.cpp / _Delete.cpp). An older binary
+	 *       answers "Unknown command", so the server refuses both tools below this level with
+	 *       feature_disabled.
 	 */
-	constexpr int32 PluginProtocol = 15;
+	constexpr int32 PluginProtocol = 16;
 
 	/**
 	 * Bind whatever can be bound right now. Idempotent — call it at subsystem

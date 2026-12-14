@@ -19,7 +19,9 @@ to already exist). That still yields real, observable contracts:
 DEFERRED (see docs/loops/tests/TASKS.md): the value-bearing heightmap /
 assigned-paint-layer positive paths (known raw heights, height_stats, layer
 assignments) need a component-bearing landscape, which no arrange primitive
-can build today.
+can build today. (2026-12-13: landscape_create_from_heightmap now can — the
+value-bearing heightmap path is the fixture-gated round trip at the end of
+this module, GAP-136.)
 
 HAZARD — why the spawn-based tests are launch-mode only (fixture editor).
 Deleting a bare spawned ``ALandscape`` arms a DELAYED editor crash (UE 5.7
@@ -155,3 +157,96 @@ def test_landscape_read_heightmap_unknown_name_is_actor_not_found(mcp):
     resp = mcp.call("landscape_read_heightmap", {"actor_name": MISSING})
     assert resp.get("status") == "error", resp
     assert resp.get("error_code") == "actor_not_found", resp
+
+
+# ── Authoring: landscape_create_from_heightmap + landscape_delete (GAP-136) ──
+# Parity twin of src/server/test/integration/landscape_authoring.test.ts.
+# The create goes through ALandscapeProxy::Import, which sets a valid guid, so
+# its delete does not arm the bare-spawn crash above. The round trip still runs
+# in launch (fixture-editor) mode only: it adds and removes real level actors.
+# A headless (-nullrhi) editor refuses every create first with feature_disabled
+# (the edit-layer merge never runs without a renderer); the negatives accept
+# that refusal as that editor's answer.
+
+AUTHOR_LABEL = "MCPTest_LandscapeAuthoring"
+N = 8  # 8 vertices = 7 quads = quads_per_section 7, one section, one component
+AUTHOR_LOC = {"x": 200000.0, "y": 200000.0, "z": -20000.0}
+HEIGHTS = [32768 + (i % N) * 128 + (i // N) * 16 for i in range(N * N)]
+VISIBILITY = [255 if i in (9, 10) else 0 for i in range(N * N)]
+AUTHOR_BASE = {"label": AUTHOR_LABEL, "width": N, "height": N,
+               "heights": HEIGHTS, "location": AUTHOR_LOC}
+
+
+def _headless(resp):
+    return (resp.get("status") == "error"
+            and resp.get("error_code") == "feature_disabled"
+            and "nullrhi" in str(resp.get("error", "")))
+
+
+@covers("landscape_delete")
+def test_landscape_delete_unknown_name_is_actor_not_found(mcp):
+    for dry_run in (True, False):
+        resp = mcp.call("landscape_delete", {"actor_name": MISSING, "dry_run": dry_run})
+        assert resp.get("status") == "error", resp
+        assert resp.get("error_code") == "actor_not_found", resp
+
+
+@covers("landscape_create_from_heightmap")
+def test_landscape_create_dry_run_reports_the_plan(mcp):
+    resp = mcp.call("landscape_create_from_heightmap",
+                    {**AUTHOR_BASE, "visibility": VISIBILITY, "dry_run": True})
+    if _headless(resp):
+        return
+    assert resp.get("status") == "success", resp
+    plan = resp["result"]["diff"]["actors_added"][0]
+    assert plan["label"] == AUTHOR_LABEL
+    assert (plan["quads_per_section"], plan["sections_per_component"]) == (7, 1)
+    assert (plan["components_x"], plan["components_y"]) == (1, 1)
+    assert plan["hole_vertices"] == 2
+    assert (plan["raw_min"], plan["raw_max"]) == (min(HEIGHTS), max(HEIGHTS))
+    listing = mcp.expect("landscape_inspect")
+    assert AUTHOR_LABEL not in [e["name"] for e in listing.get("landscapes", [])]
+
+
+@covers("landscape_create_from_heightmap")
+def test_landscape_create_refuses_a_grid_that_fits_no_layout(mcp):
+    resp = mcp.call("landscape_create_from_heightmap",
+                    {**AUTHOR_BASE, "width": 10, "height": 10,
+                     "heights": [32768] * 100, "dry_run": True})
+    if _headless(resp):
+        return
+    assert resp.get("status") == "error", resp
+    assert resp.get("error_code") == "invalid_argument", resp
+    assert "15x15" in str(resp.get("error_hint", "")), resp
+
+
+@covers("landscape_create_from_heightmap", "landscape_delete")
+def test_landscape_create_read_back_delete_round_trip(mcp, request):
+    if request.config.getoption("--ue-attach"):
+        pytest.skip("adds and removes real level actors — fixture-editor (launch) mode only")
+    leftover = mcp.call("landscape_delete", {"actor_name": AUTHOR_LABEL})
+    assert leftover.get("status") == "success" or leftover.get("error_code") == "actor_not_found", leftover
+
+    created = mcp.expect("landscape_create_from_heightmap", {**AUTHOR_BASE, "visibility": VISIBILITY})
+    try:
+        assert created["created"] is True, created
+        assert created["actor"] == AUTHOR_LABEL
+        assert created["landscape_components"] == 1
+        assert created["readback"]["matches"] is True, created["readback"]
+
+        read = mcp.expect("landscape_read_heightmap",
+                          {"actor_name": AUTHOR_LABEL, "include_samples": True})
+        assert read["samples"] == HEIGHTS
+
+        dry = mcp.call("landscape_delete", {"actor_name": AUTHOR_LABEL, "dry_run": True})
+        assert dry.get("status") == "success", dry
+        roles = [(a["role"], a["label"]) for a in dry["result"]["diff"]["actors_removed"]]
+        assert ("landscape", AUTHOR_LABEL) in roles, roles
+    finally:
+        deleted = mcp.call("landscape_delete", {"actor_name": AUTHOR_LABEL})
+    assert deleted.get("status") == "success", deleted
+    assert deleted["result"]["still_registered_with_subsystem"] == []
+    assert deleted["result"]["remaining_proxies_with_guid"] == 0
+    assert deleted["result"]["landscape_info_remaining"] is False
+    after = mcp.call("landscape_inspect", {"actor_name": AUTHOR_LABEL})
+    assert after.get("error_code") == "actor_not_found", after

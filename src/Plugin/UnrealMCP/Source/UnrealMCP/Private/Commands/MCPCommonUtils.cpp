@@ -456,6 +456,9 @@ bool FMCPCommonUtils::IsBlockedDuringPie(const FString& CommandType)
         TEXT("anim_skeletal_mesh_set_section_disabled"), TEXT("physics_set_body_collision"),
         TEXT("physics_set_constraint_motion"), TEXT("mesh_set_physics_asset"),
         TEXT("anim_skeletal_mesh_set_skeleton"),
+
+        // ── Landscape authoring (editor-world landscapes only) ────────────
+        TEXT("landscape_create_from_heightmap"), TEXT("landscape_delete"),
         TEXT("merge_bones_into_skeleton"), TEXT("merge_bones_into_skeletal_mesh"),
         TEXT("mesh_build_bend_chain"),
 

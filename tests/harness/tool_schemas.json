@@ -2035,6 +2035,41 @@
       "desired_direction"
     ]
   },
+  "landscape_create_from_heightmap": {
+    "kwargs": [
+      "label",
+      "width",
+      "height",
+      "heightmap_path",
+      "heights",
+      "visibility_path",
+      "visibility",
+      "quads_per_section",
+      "sections_per_component",
+      "location",
+      "rotation",
+      "scale",
+      "material",
+      "paint_layers",
+      "grid_size_components",
+      "dry_run"
+    ],
+    "required": [
+      "label",
+      "width",
+      "height"
+    ]
+  },
+  "landscape_delete": {
+    "kwargs": [
+      "actor_name",
+      "allow_partitioned_world",
+      "dry_run"
+    ],
+    "required": [
+      "actor_name"
+    ]
+  },
   "landscape_inspect": {
     "kwargs": [
       "actor_name"

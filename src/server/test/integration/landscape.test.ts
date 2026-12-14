@@ -9,6 +9,8 @@
  * API can create landscape COMPONENTS (landscape_import_heightmap_from_
  * render_target requires them to already exist). Value-bearing heightmap /
  * assigned-layer positive paths are DEFERRED (docs/loops/tests/TASKS.md).
+ * (2026-12-13: landscape_create_from_heightmap now builds components — the
+ * value-bearing heightmap round trip lives in landscape_authoring.test.ts, GAP-136.)
  *
  * HAZARD gate — mirrors the pytest module's launch-mode-only skip. Deleting a
  * bare spawned ALandscape arms a DELAYED editor crash (UE 5.7 engine bug,
