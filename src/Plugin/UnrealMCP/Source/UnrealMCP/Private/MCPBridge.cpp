@@ -1037,10 +1037,12 @@ FString UMCPBridge::ExecuteCommand(const FString& InCommandType, const TSharedPt
             {
                 ResultJson = SceneCommands->HandleCommand(CommandType, Params);
             }
-            // Landscape Commands — read-only inspection (GAPS #13)
+            // Landscape Commands — inspection (GAPS #13) + create-from-heightmap / delete
             else if (CommandType == TEXT("landscape_inspect") ||
                      CommandType == TEXT("landscape_list_layers") ||
-                     CommandType == TEXT("landscape_read_heightmap"))
+                     CommandType == TEXT("landscape_read_heightmap") ||
+                     CommandType == TEXT("landscape_create_from_heightmap") ||
+                     CommandType == TEXT("landscape_delete"))
             {
                 ResultJson = LandscapeCommands->HandleCommand(CommandType, Params);
             }

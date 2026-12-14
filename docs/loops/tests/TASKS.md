@@ -241,6 +241,10 @@ modules fail against the fixture path, which is how they were latently broken un
   `tests/fixtures/TestProject/Content`, or (b) a small C++ arrange primitive
   (`landscape_create_for_test`-style Import wrapper) after the next legitimate full rebuild —
   then assert known raw heights / `height_stats` / an assigned paint layer.
+  **2026-12-13 UPDATE (GAP-136):** (b) exists — `landscape_create_from_heightmap` (Import wrapper) and
+  `landscape_delete`. `tests/integration/test_landscape.py` / `landscape_authoring.test.ts` now carry a
+  fixture-gated create → `landscape_read_heightmap include_samples` (known raw heights) → delete round trip; first
+  green fixture-mode execution pending. An assigned paint layer still needs a `LandscapeLayerInfoObject` fixture asset.
 
 - **Level lifecycle — tests WRITTEN, live execution deferred to the next fixture-editor
   (launch-mode) run** (2026-07-02). `level_new`/`level_load`/`level_save`/`level_save_as` now

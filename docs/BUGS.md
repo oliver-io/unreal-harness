@@ -347,6 +347,11 @@ the forensics in `docs/loops/tests/TASKS.md` `foliage_inspect` annotation).
   `actor_not_found` negative tests still run everywhere. **Rule for all agents: do
   not spawn-and-delete `/Script/Landscape.Landscape` (or any `ALandscapeProxy`
   subclass) in a shared editor session, ever — including "harmless" probes.**
+- **2026-12-13 (GAP-136):** landscapes are now created with `landscape_create_from_heightmap`
+  (`ALandscapeProxy::Import`, which sets a valid guid — `LandscapeEdit.cpp:3204` — so the
+  unregister guard passes) and removed with `landscape_delete`, which REFUSES an invalid-guid
+  landscape and verifies afterwards that every destroyed proxy left the subsystem. The rule
+  above still stands for `actor_spawn` of a landscape class.
 
 ### Editor OOM-killed after long Pixel Streaming sessions — per-frame NVENC memory leak (silent termination, no crash dialog)
 
@@ -3168,3 +3173,42 @@ done by hand against a different project's editor.
   `gate.passed:true`, `previous_skeleton:null`, `would_set:true`, bone counts equal; then `save:true` → `changed:true`,
   `skeleton_after` = the Skeleton, `skeleton_package_dirty:false`, `mesh_package_dirty:false`, `saved:true`; after a PIE
   that equips the outfit, `editor_read_logs` has no new "has no skeleton" line for the mesh.
+
+## GAP-136 — no tool could create a landscape (only a component-less bare spawn, whose delete crashes the editor later) — FIXED 2026-12-13 (uncompiled; plugin full build — new .cpp files, protocol 16)
+- **Symptom (consumer project, 2026-12-13):** a pipeline that generates terrain as a height grid could only draw it as
+  static-mesh tiles. No harness tool created a landscape with components; the UE 5.7 Python API has no creation call
+  (`LandscapeProxy.landscape_import_heightmap_from_render_target` needs components to exist) and no `LandscapeSubsystem`;
+  `actor_spawn` of `/Script/Landscape.Landscape` makes a component-less landscape with an invalid guid, and deleting it
+  arms the delayed `ULandscapeSubsystem::Tick` crash (entry "Bare `ALandscape` spawn+delete" above).
+- **Fix — two new tools** (`MCPLandscapeCommands_Create.cpp` + `_CreateInputs.cpp` + private header
+  `MCPLandscapeCreateInputs.h`, `MCPLandscapeCommands_Delete.cpp`; dispatched from `MCPLandscapeCommands.cpp` /
+  `MCPBridge.cpp`; TS `domains/landscape.ts`):
+  - `landscape_create_from_heightmap` follows the editor's New Landscape → Import button
+    (`LandscapeEditorDetailCustomization_NewLandscape.cpp:1125-1279`): `SpawnActor<ALandscape>` into the current level →
+    `LandscapeMaterial` → scale → `StaticLightingLOD` (the button's formula, :1214-1220) → `ALandscapeProxy::Import(
+    FGuid::NewGuid(), 0, 0, W-1, H-1, sections, quads, {FGuid(): heights}, file, {FGuid(): layers}, Additive, {})`
+    (`LandscapeProxy.h:1398`, `LandscapeEdit.cpp:3183`) → label → `UpdateLayerInfoMap` → `ULandscapeSubsystem::
+    ChangeGridSize` in a World Partition world (:1276). Then `ALandscape::ForceLayersFullUpdate`
+    (`LandscapeEditLayers.cpp:7674-7687`) and a read-back through `FLandscapeEditDataInterface::GetHeightData`
+    compared sample by sample (`readback`). Holes: a visibility grid imported as `ALandscapeProxy::VisibilityLayer`
+    (`LandscapeEditorObject.cpp:719-721` is the editor's own mapping). Validation (PIE, renderer, visible level, unique
+    label, layout, transform, material, grid sizes, layer infos) runs entirely before the spawn. Refused without a
+    renderer: `ALandscape::CanUpdateLayersContent` needs `FApp::CanEverRender()` (`LandscapeEditLayers.cpp:7104-7111`).
+  - `landscape_delete` refuses an invalid-guid landscape (the crash case; nothing destroyed), a streaming proxy, a
+    landscape in a non-edited Level Instance, and a World Partition world without `allow_partitioned_world`; destroys
+    spline actors, proxies and the landscape with `EditorDestroyActor`; then verifies `bIsRegisteredWithSubsystem` is
+    false on every destroyed proxy (`LandscapeProxy.h:890`), no proxy with the guid remains and `ULandscapeInfo::Find`
+    is null — an error otherwise.
+- **Protocol 16:** new commands — an older binary answers "Unknown command" — so the server refuses both tools below
+  level 16 with `feature_disabled` (`PLUGIN_PROTOCOL.landscapeAuthoring`). PIE-blocked on both gate lists.
+- **Tests:** `test/landscape_authoring.test.ts` (11: registry, wire, local exactly-one checks, protocol gate, C++ source
+  contract); `bun test` (unit) 509 pass / 0 fail. Editor-only: `test_landscape.py` / `integration/landscape_authoring.test.ts`
+  (unknown-name and dry-run / layout negatives everywhere; the create → read back → delete round trip only against a
+  fixture editor). `tool_schemas.json` and `tests/harness/operations.py` (299) regenerated. Syntax-only compile
+  (`cl /Zs` against the engine headers with the consumer project's UBT include set) of the four landscape .cpp files
+  and `MCPCommonUtils.cpp`: clean; not linked, not run.
+- **Verify live (after the next FULL build; GUI editor, PIE off, a scratch level):** `mcp_status` → protocol 16. Create an
+  8x8 inline grid → `readback.matches:true`, `landscape_components:1`; `landscape_read_heightmap include_samples` equals
+  the grid; `landscape_delete` → `still_registered_with_subsystem:[]`; leave the editor running past two GCs (or
+  `obj gc` twice) with no `ULandscapeSubsystem::Tick` crash. With a visibility grid and a material carrying a Landscape
+  Visibility Mask, the hole cells render open and a trace through them hits nothing.

@@ -171,6 +171,8 @@ ALL_OPERATIONS = frozenset({
     "kinematics_probe",
     "kinematics_read_transform",
     "kinematics_solve",
+    "landscape_create_from_heightmap",
+    "landscape_delete",
     "landscape_inspect",
     "landscape_list_layers",
     "landscape_read_heightmap",
@@ -312,4 +314,4 @@ ALL_OPERATIONS = frozenset({
     "widget_tree_read",
 })
 
-assert len(ALL_OPERATIONS) == 297
+assert len(ALL_OPERATIONS) == 299

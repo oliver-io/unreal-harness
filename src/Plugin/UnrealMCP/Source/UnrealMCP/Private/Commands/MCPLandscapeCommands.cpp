@@ -1,5 +1,12 @@
-// Read-only landscape inspection (GAPS #13). No mutation — sculpt/paint/import
-// belong to the editor's Landscape mode. See MCPLandscapeCommands.h.
+// Landscape commands — see MCPLandscapeCommands.h.
+//
+// Implementation split across 4 .cpp files:
+//   MCPLandscapeCommands.cpp        — dispatch + the read-only inspection trio
+//                                     (landscape_inspect / _list_layers / _read_heightmap, GAPS #13)
+//   MCPLandscapeCommands_Create.cpp — landscape_create_from_heightmap (ALandscapeProxy::Import)
+//   MCPLandscapeCommands_CreateInputs.cpp — its input readers + layout resolver
+//                                     (declared in Private/Commands/MCPLandscapeCreateInputs.h)
+//   MCPLandscapeCommands_Delete.cpp — landscape_delete (guid-checked, whole-landscape delete)
 
 #include "Commands/MCPLandscapeCommands.h"
 #include "Commands/MCPCommonUtils.h"
@@ -71,11 +78,13 @@ TSharedPtr<FJsonObject> FMCPLandscapeCommands::HandleCommand(const FString& Comm
 	if (CommandType == TEXT("landscape_inspect"))        return HandleInspect(Params);
 	if (CommandType == TEXT("landscape_list_layers"))    return HandleListLayers(Params);
 	if (CommandType == TEXT("landscape_read_heightmap")) return HandleReadHeightmap(Params);
+	if (CommandType == TEXT("landscape_create_from_heightmap")) return HandleCreateFromHeightmap(Params);
+	if (CommandType == TEXT("landscape_delete"))         return HandleDelete(Params);
 
 	return FMCPCommonUtils::CreateErrorResponse(
 		FString::Printf(TEXT("Unknown landscape command: %s"), *CommandType),
 		EMCPErrorCode::InvalidArgument,
-		TEXT("`command` must be one of: landscape_inspect, landscape_list_layers, landscape_read_heightmap."));
+		TEXT("`command` must be one of: landscape_inspect, landscape_list_layers, landscape_read_heightmap, landscape_create_from_heightmap, landscape_delete."));
 }
 
 // ─── landscape_inspect ──────────────────────────────────────────────────────

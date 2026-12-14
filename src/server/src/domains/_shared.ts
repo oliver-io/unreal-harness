@@ -136,6 +136,12 @@ export const PLUGIN_PROTOCOL = {
    * bone-compatibility gate (GAP-135). GATED: an older binary answers "Unknown command".
    */
   skeletalMeshSetSkeleton: 15,
+  /**
+   * landscape_create_from_heightmap / landscape_delete — author a landscape from a uint16 height
+   * grid (ALandscapeProxy::Import) and delete one without arming the bare-landscape
+   * ULandscapeSubsystem::Tick crash. GATED: an older binary answers "Unknown command".
+   */
+  landscapeAuthoring: 16,
 } as const;
 
 /**

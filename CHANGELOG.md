@@ -5,6 +5,17 @@ same change that alters behavior.
 
 ## Unreleased
 
+- **GAP-136 (2026-12-13)** — new tools `landscape_create_from_heightmap {label, width, height, heightmap_path | heights,
+  visibility_path? | visibility?, quads_per_section?, sections_per_component?, location?, rotation?, scale?, material?,
+  paint_layers?, grid_size_components?, dry_run}` (a new landscape through `ALandscapeProxy::Import`, the editor's own
+  import path; layers merged and heights read back) and `landscape_delete {actor_name, allow_partitioned_world, dry_run}`
+  (refuses an invalid-guid landscape; verifies the subsystem registration after the destroy). Both `defineTool`s refused
+  below plugin protocol 16 (`PLUGIN_PROTOCOL.landscapeAuthoring`, `feature_disabled`, nothing sent); PIE-blocked
+  (`gates.ts` `PIE_BLOCKED`); create checks "exactly one of path / inline" locally. Tests:
+  `test/landscape_authoring.test.ts` (11), `test/integration/landscape_authoring.test.ts`. `tool_schemas.json` +
+  `operations.py` regenerated. Docs: USAGE §1.3 / §1.4 / §1.11 / §2.22, BUGS GAP-136. Needs the plugin full build
+  (protocol 16) + server restart.
+
 - **GAP-135 (2026-12-04)** — new tool `anim_skeletal_mesh_set_skeleton {mesh_path, skeleton_path, dry_run, save}`:
   assigns an existing Skeleton to a SkeletalMesh behind a never-skipped bone-compatibility gate (strict bone + parent
   name match AND `USkeleton::IsCompatibleMesh`); the Skeleton is never modified; `save:true` saves the mesh's package
