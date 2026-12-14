@@ -11,9 +11,12 @@
  *   Authoring : pcg_graph_create, pcg_node_add, pcg_node_connect, pcg_node_set_property
  *   Drive     : pcg_component_add, pcg_component_generate
  *
- * Note: the authoring/drive mutators are not in the C++ PIE/dry-run blocklists
- * (MCPCommonUtils), so they carry no blockedDuringPie/dryRunUnsupported hints —
- * kept truthful to actual enforcement. See docs/proposals/pcg-mcp.md.
+ * Gates: the six authoring/drive mutators are in the dry-run blocklist
+ * (`IsBlockedFromDryRun` in MCPCommonUtils.cpp, mirrored by DRY_RUN_UNSUPPORTED
+ * in bridge/gates.ts), so `dry_run: true` is refused with dry_run_unsupported.
+ * They are NOT in the PIE blocklist (`IsBlockedDuringPie` / PIE_BLOCKED) and run
+ * while PIE is active, so they carry no blockedDuringPie hint — kept truthful to
+ * actual enforcement.
  */
 
 import { z } from "zod";

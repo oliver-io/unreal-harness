@@ -46,15 +46,16 @@ Route to the MCP bugfix loop (`docs/loops/mcp/TASKS.md`) or a human decision:
   keys; `operations.py` regenerated (281 ops). DOC-040 documented the new reality.
 - **`config.ts:58,60` "233 domain tools"** — stale count strings inside code comments/log
   labels; reconcile when fixing DOC-031's counting policy.
-- **Stale code comments referencing the deleted Python server** — `errors.ts:9`,
-  `envelope.ts:13` ("Port of `src/MCP/helpers/error_codes.py`"), `tests/conftest.py:115,147`
-  ("the Python MCP server"), `ik_retarget.ts:5` etc. Misleads readers into thinking a Python
-  parity source still exists.
-- **PCG mutators missing from PIE/dry-run blocklists** (C++ + `gates.ts`) — currently run
-  unguarded during PIE; blocklist addition is a both-sides code change per USAGE §3. DOC-018
-  documents the hazard meanwhile.
+- ~~Stale code comments referencing the deleted Python server~~ — RESOLVED 2026-12-14 for
+  `src/server/src` (32 header comments + 3 parity notes, comments only). Still open: inline
+  "(matches Python)" param-shape notes in `domains/*.ts`, and `tests/conftest.py:115,147`.
+- **PCG mutators missing from the PIE blocklist** (C++ `IsBlockedDuringPie` + `gates.ts`
+  `PIE_BLOCKED`) — the dry-run half is done (all six are in `IsBlockedFromDryRun` /
+  `DRY_RUN_UNSUPPORTED`); they still run during PIE. The both-sides change (C++ list, TS
+  mirror, `blockedDuringPie` annotations, USAGE §2.20) is written as a held patch, to land
+  with the next plugin build because `gate-error-parity.test.ts` needs both halves together.
 - **PIE lease codes outside the closed error taxonomy** (`pie_busy`/`pie_lease_lost`/
   `pie_not_holder`, `pie.ts:40-42`) — either adopt into `EMCPErrorCode`+`errors.ts` or bless
   as a documented exception (DOC-017 documents the status quo).
-- **Promote `uassetDiskPath`** from `asset.test.ts:32` into `test/harness/ops.ts` (pairs
-  with DOC-081).
+- ~~Promote `uassetDiskPath`~~ — RESOLVED 2026-12-14: one helper in `test/harness/ops.ts`,
+  imported by `asset.test.ts` and `animation.test.ts`.
