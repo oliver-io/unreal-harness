@@ -1,9 +1,8 @@
 /**
  * Domain: ai — runtime inspection of AI actors (require PIE).
  *
- * Port of the `ai_*` runtime-inspection tools in `src/MCP/server.py`. Each is a
- * thin 1:1 forward through the `ai_eqs_runtime` helper to a wire command of the
- * same name, passing `{ actor_name }` unchanged — ai_get_awareness also forwards an
+ * Each `ai_*` tool is a thin 1:1 forward to a wire command of the same name,
+ * passing `{ actor_name }` unchanged — ai_get_awareness also forwards an
  * optional `component_class`, refused below plugin protocol 14.
  */
 

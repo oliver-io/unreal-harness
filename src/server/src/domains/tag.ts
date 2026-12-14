@@ -1,7 +1,7 @@
 /**
  * Domain: tag — gameplay tag registry (DefaultGameplayTags.ini) CRUD.
  *
- * Port of the `tag_*` tools in `src/MCP/server.py`. Add/remove/move persist to
+ * Add/remove/move persist to
  * the project's INI (auto-saved); list is a read. The three mutators support
  * `dry_run` and are refused during PIE.
  */

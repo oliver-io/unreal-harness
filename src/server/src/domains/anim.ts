@@ -2,8 +2,7 @@
  * Domain: anim — skeletons, sequences, blend spaces, montages, anim blueprints,
  * state machines, notifies, sockets, and skeletal-mesh / physics-asset inspection.
  *
- * Port of the `anim_*` tools in `src/MCP/server.py`. Wire command == tool name
- * for every entry (verified against each `send_command(...)` call).
+ * Wire command == tool name for every entry.
  */
 
 import { z } from "zod";

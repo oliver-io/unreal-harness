@@ -6,7 +6,7 @@
  * `MCPErrorCodeToString` switch. Wire form is flat snake_case, carried on the
  * envelope as `error_code` (see {@link ./envelope.ts}).
  *
- * Port of `src/MCP/helpers/error_codes.py` — kept in exact parity with it.
+ * Parity with the C++ string map is enforced by `test/gate-error-parity.test.ts`.
  */
 
 export const ErrorCode = {

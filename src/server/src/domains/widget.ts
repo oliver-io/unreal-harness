@@ -1,7 +1,7 @@
 /**
  * Domain: widget — UMG Widget Blueprint (UWidgetBlueprint) authoring + inspection.
  *
- * Port of the `widget_*` tools in `src/MCP/server.py`. One read tool
+ * One read tool
  * (widget_tree_read) plus four asset mutators. The mutators recompile +
  * auto-save and are blocked during PIE and from dry_run (per
  * MCPCommonUtils.cpp IsBlockedDuringPie / IsBlockedFromDryRun).

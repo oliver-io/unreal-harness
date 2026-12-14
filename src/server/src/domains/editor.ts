@@ -2,11 +2,9 @@
  * Domain: editor — editor-process operations: screenshots, console exec,
  * asset-registry refresh, perf snapshot, live-coding/UBT compiles, unified log.
  *
- * Port of the `editor_*` tools in `src/MCP/server.py`. Most forward to the
- * bridge; `editor_build_game_target` and `editor_read_logs` run entirely on the
- * host (subprocess / filesystem) and never touch the bridge — they reproduce
- * the Python helpers (`_resolve_project_root`, `_unified_log_path`,
- * `_read_log_lines`, `_parse_seq`) inline.
+ * Most `editor_*` tools forward to the bridge; `editor_build_game_target` and
+ * `editor_read_logs` run entirely on the host (subprocess / filesystem) and
+ * never touch the bridge.
  */
 
 import { spawn } from "node:child_process";

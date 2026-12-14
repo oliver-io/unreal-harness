@@ -1,7 +1,7 @@
 /**
  * Domain: enum — UserDefinedEnum asset creation + UEnum reflection inspection.
  *
- * Port of the `enum_*` tools in `src/MCP/server.py`. Wire commands equal the tool
+ * Wire commands equal the tool
  * names. enum_inspect is a PIE-safe read; enum_create is an asset-factory mutator
  * (refused during PIE, no dry_run support).
  */

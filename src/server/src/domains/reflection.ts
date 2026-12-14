@@ -1,7 +1,7 @@
 /**
  * Domain: reflection — native UCLASS reflection reads.
  *
- * Port of `reflection_class_properties` in `src/MCP/server.py`. Wire command
+ * `reflection_class_properties`: wire command
  * equals the tool name. Read-only.
  */
 

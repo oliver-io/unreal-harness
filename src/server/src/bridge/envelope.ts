@@ -9,8 +9,6 @@
  *
  * Callers branch on the OUTER envelope's `status` — never the inner result's
  * `success` key, which individual handlers set inconsistently.
- *
- * Port of `src/MCP/helpers/common.py`.
  */
 
 import { asErrorCode, type ErrorCode } from "./errors.ts";

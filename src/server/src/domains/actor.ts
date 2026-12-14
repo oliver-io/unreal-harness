@@ -1,9 +1,7 @@
 /**
  * Domain: actor — level actor lifecycle, transforms, inspection, and queries.
  *
- * Port of the `actor_*` tools (plus the lint-exempt `find_actors_by_name`) in
- * `src/MCP/server.py`. `actor_get_in_level` + `actor_spawn` are the P0 seed
- * (kept verbatim as the reference shape); the rest land in P1.
+ * The `actor_*` tools, plus the lint-exempt `find_actors_by_name`.
  */
 
 import { z } from "zod";

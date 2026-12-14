@@ -1,7 +1,6 @@
 /**
  * Domain: pcg — Procedural Content Generation (UPCGGraph / nodes / components).
  *
- * Port of the `pcg_*` family in `src/MCP/server.py` (see docs/proposals/pcg-mcp.md).
  * Wire command == tool name. Thin forwards to the C++ FMCPPCGCommands handler,
  * which drives the runtime UPCGGraph API directly (the editor UEdGraph mirror
  * rebuilds itself from NotifyGraphChanged).

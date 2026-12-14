@@ -1,7 +1,7 @@
 /**
  * Domain: ik_rig — IK Rig definition reads.
  *
- * Port of `ik_rig_list_chains` in `src/MCP/server.py`. Wire command equals the
+ * `ik_rig_list_chains`: wire command equals the
  * tool name; 1:1 params. Read-only.
  */
 

@@ -2,10 +2,9 @@
  * Domain: statetree — StateTree asset authoring (states, nodes, transitions,
  * property bindings) plus discovery/compile/verify.
  *
- * Port of the `statetree_*` canonical tools in `src/MCP/server.py`. The state/
+ * The state/
  * node/transition/binding mutators forward to legacy wire commands (`st_*`);
- * the lifecycle/read tools forward to `statetree_*` wire commands. Wire param
- * names and omit-when-unset behavior mirror `helpers/ai_state_tree.py` exactly.
+ * the lifecycle/read tools forward to `statetree_*` wire commands.
  */
 
 import { z } from "zod";

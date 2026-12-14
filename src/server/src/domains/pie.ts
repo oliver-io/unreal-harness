@@ -1,7 +1,7 @@
 /**
  * Domain: pie — Play-In-Editor lifecycle, live-world queries, synthetic input.
  *
- * Port of the `pie_*` tools in `src/MCP/server.py`. These drive PIE (start/stop),
+ * These tools drive PIE (start/stop),
  * read the live PIE world (which the editor-world actor tools never see), and
  * inject synthetic keyboard/mouse input. None are blocked during PIE — they are
  * the automation surface for a running session — and none support dry_run.

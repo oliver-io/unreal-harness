@@ -1,7 +1,7 @@
 /**
  * Domain: niagara — Niagara System/emitter/module authoring and inspection.
  *
- * Port of the `niagara_*` tools in `src/MCP/server.py`. Read tools inspect an
+ * Read tools inspect an
  * existing system; the create/structural tools build one from scratch. Wire
  * command names equal the tool names (verified against the C++ dispatch).
  */

@@ -86,7 +86,7 @@ export const config = {
   /**
    * Result-compaction threshold in bytes. When > 0, a tool result whose JSON
    * exceeds this is replaced with a digest + handle (read back via result_read).
-   * Default 0 (OFF) → direct results stay byte-identical to the Python server.
+   * Default 0 (OFF) → direct results are returned whole, unchanged.
    */
   maxResultBytes: num(process.env.UNREAL_MCP_MAX_RESULT_BYTES, 0),
 

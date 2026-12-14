@@ -1,7 +1,7 @@
 /**
  * Domain: input — Enhanced Input asset factory.
  *
- * Port of `input_create` in `src/MCP/server.py`. Wire command equals the tool
+ * `input_create`: wire command equals the tool
  * name. Asset mutator: refused during PIE and does not support dry_run.
  */
 

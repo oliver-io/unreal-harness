@@ -1,10 +1,7 @@
 /**
  * Domain: asset — content-browser asset CRUD, queries, and pipeline imports.
  *
- * Port of the `asset_*` tools in `src/MCP/server.py`. Lifecycle mutators
- * (rename/move/duplicate/delete/save/fixup/open) route through
- * `helpers/asset_manager.py`; the wire command equals the tool name in every
- * case. Read tools (list/references/datatable_read/dataasset_read) are PIE-safe;
+ * The wire command equals the tool name in every case. Read tools (list/references/datatable_read/dataasset_read) are PIE-safe;
  * the mutators are refused while a PIE session is active.
  */
 

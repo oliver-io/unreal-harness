@@ -1,5 +1,5 @@
 /**
- * Process lifecycle guards — Bun port of `src/MCP/helpers/lifecycle.py`.
+ * Process lifecycle guards.
  *
  * Under streamable-HTTP the server is a long-lived standalone process; the
  * client and the editor bridge come and go independently and neither should

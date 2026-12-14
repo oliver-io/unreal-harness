@@ -1,8 +1,7 @@
 /**
  * Domain: eqs — Environment Query System query authoring and inspection.
  *
- * Port of the `eqs_*` tools in `src/MCP/server.py` (which forward through
- * `helpers/ai_eqs_runtime.py`). An EQS query asset holds ordered generator
+ * An EQS query asset holds ordered generator
  * *options*; each option owns a list of *tests*. Authoring mutators are blocked
  * during PIE; the add/remove mutators support dry_run (returns result.diff).
  */

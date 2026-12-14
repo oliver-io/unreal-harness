@@ -1,9 +1,7 @@
 /**
  * Domain: bp — Blueprint asset lifecycle, graph authoring, variables, functions.
  *
- * Port of the `bp_*` tools in `src/MCP/server.py`. Many authoring tools route
- * through `src/MCP/helpers/blueprint_graph/*.py` in the Python server; the wire
- * command + exact param dict each helper sends is reproduced here.
+ * Each tool builds the wire command + param dict its C++ handler reads.
  *
  * PIE gating: every `bp_*` mutator is in `IsBlockedDuringPie` (MCPCommonUtils.cpp);
  * read/list/inspect tools are not.

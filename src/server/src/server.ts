@@ -159,7 +159,7 @@ export function buildServer(
         if (!ALWAYS.has(def.domain) && def.domain !== "code") {
           payload = maybeCompact(payload, config.maxResultBytes);
         }
-        // Parity with the Python/FastMCP server: a structured bridge error
+        // A structured bridge error
         // (status:"error" + error_code) is a SUCCESSFUL tool execution that
         // returned an error envelope — the envelope's `status` is the error
         // channel, not the MCP protocol-level `isError` flag. (Reserve isError

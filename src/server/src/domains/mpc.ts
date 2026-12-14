@@ -1,7 +1,7 @@
 /**
  * Domain: mpc — Material Parameter Collection asset factory.
  *
- * Port of `mpc_create` in `src/MCP/server.py`. Wire command equals the tool
+ * `mpc_create`: wire command equals the tool
  * name. Asset mutator: refused during PIE and does not support dry_run.
  */
 

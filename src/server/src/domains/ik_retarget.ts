@@ -2,7 +2,7 @@
  * Domain: ik_retarget — UIKRetargeter authoring (rigs, chain mappings, retarget
  * poses, op settings) and cross-skeleton batch retargeting.
  *
- * Port of the `ik_retarget_*` tools in `src/MCP/server.py`. Every mutator here is
+ * Every mutator here is
  * dry-run-unsupported (atomic asset side effect, saves before returning) and
  * blocked during PIE — both per the C++ blocklists in `MCPCommonUtils.cpp`.
  * Wire command names equal the tool names post naming-migration.

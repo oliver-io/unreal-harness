@@ -1,7 +1,7 @@
 /**
  * Domain: scene — editor-world summary.
  *
- * Port of `scene_brief` in `src/MCP/server.py`. Wire command equals the tool
+ * `scene_brief`: wire command equals the tool
  * name; no args. Read-only.
  */
 

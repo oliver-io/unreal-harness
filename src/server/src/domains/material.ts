@@ -2,7 +2,7 @@
  * Domain: material — Material / MaterialInstance / MaterialFunction assets and
  * the material expression graph.
  *
- * Port of the `material_*` tools in `src/MCP/server.py`. Mutators are blocked
+ * Mutators are blocked
  * during PIE (mirrors `IsBlockedDuringPie` in MCPCommonUtils.cpp);
  * `material_function_create` additionally refuses dry_run (`IsBlockedFromDryRun`).
  */

@@ -1,8 +1,6 @@
 /**
  * Domain: mesh — static/skeletal mesh asset properties, materials, collision,
  * physics-asset binding, and skeletal bend-chain authoring.
- *
- * Port of the `mesh_*` tools in `src/MCP/server.py`.
  */
 
 import { z } from "zod";

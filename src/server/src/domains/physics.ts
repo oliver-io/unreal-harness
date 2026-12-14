@@ -1,7 +1,7 @@
 /**
  * Domain: physics — physics-body, constraint, and component physics authoring.
  *
- * Port of the `physics_*` tools in `src/MCP/server.py`. physics_set_properties
+ * physics_set_properties
  * mutates a Blueprint component's body settings (routed through the Blueprint
  * command handler); physics_set_body_collision / physics_set_constraint_motion
  * edit a UPhysicsAsset's bodies/constraints (routed through the skeletal-mesh

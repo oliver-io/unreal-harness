@@ -1,6 +1,5 @@
 /**
- * TCP client to the Unreal editor's C++ bridge — the Bun port of
- * `src/MCP/server.py::UnrealConnection`.
+ * TCP client to the Unreal editor's C++ bridge.
  *
  * Behaviour:
  *   - **Connection-per-command**: open → send one JSON command → read the reply

@@ -1,7 +1,7 @@
 /**
  * Domain: gas — Gameplay Ability System asset authoring + runtime effect apply.
  *
- * Port of the `gas_*` tools in `src/MCP/server.py`. Three typed asset-creation
+ * Three typed asset-creation
  * wrappers (ability / effect / attributeset Blueprints) plus one runtime mutator
  * that applies a GameplayEffect to a live PIE actor.
  *

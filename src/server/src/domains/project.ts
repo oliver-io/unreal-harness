@@ -1,7 +1,7 @@
 /**
  * Domain: project — project-level metadata.
  *
- * Port of `project_context` in `src/MCP/server.py`. Wire command equals the
+ * `project_context`: wire command equals the
  * tool name; no args. Read-only.
  */
 

@@ -4,8 +4,8 @@
  * When enabled (config.maxResultBytes > 0), a tool result whose JSON exceeds the
  * threshold is stashed in a bounded LRU and replaced on the wire with a small
  * digest: a preview + a `_handle`. The agent pulls the rest in slices via the
- * `result_read` tool. Default OFF, so direct full-mode calls stay byte-identical
- * to the Python server (parity), and code-mode (filter-in-sandbox) remains the
+ * `result_read` tool. Default OFF, so direct full-mode calls return the
+ * full payload unchanged, and code-mode (filter-in-sandbox) remains the
  * primary path for big data.
  */
 

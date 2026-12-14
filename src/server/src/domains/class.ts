@@ -1,7 +1,7 @@
 /**
  * Domain: class — read-only reflection over loaded UClasses.
  *
- * Port of the `class_*` tools in `src/MCP/server.py`. Both forward 1:1 to a
+ * Both `class_*` tools forward 1:1 to a
  * wire command equal to the tool name and operate over loaded classes only
  * (unloaded Blueprint classes are invisible). Read-only — PIE-safe.
  */

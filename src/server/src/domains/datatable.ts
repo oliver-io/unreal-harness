@@ -1,7 +1,7 @@
 /**
  * Domain: datatable — DataTable asset factory.
  *
- * Port of `datatable_create` in `src/MCP/server.py`. Wire command equals the
+ * `datatable_create`: wire command equals the
  * tool name. Asset mutator: refused during PIE and does not support dry_run.
  */
 

@@ -1,7 +1,7 @@
 /**
  * Domain: struct — UserDefinedStruct asset factory.
  *
- * Port of `struct_create` in `src/MCP/server.py`. Wire command equals the tool
+ * `struct_create`: wire command equals the tool
  * name. Asset mutator: refused during PIE and does not support dry_run.
  */
 
