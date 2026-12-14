@@ -1475,7 +1475,7 @@ TSharedPtr<FJsonObject> FMCPSkeletalMeshCommands::HandleBuildBendChain(const TSh
 	// ── Rebuild the mesh from the modified description + new ref skeleton ──
 	Mesh->Modify();
 	Mesh->GetImportedModel()->LODModels.Empty();   // InitializeSkeletalMeshFromMeshDescriptions requires an empty mesh
-	Mesh->ResetLODInfo();
+	Mesh->SetNumSourceModels(0);
 
 	// Build a materials list with ONE distinctly-named slot per polygon group, and stamp
 	// those names onto the polygon groups themselves. The converter maps polygon groups to

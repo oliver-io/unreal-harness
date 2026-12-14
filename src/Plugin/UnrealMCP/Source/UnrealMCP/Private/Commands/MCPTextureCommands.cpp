@@ -350,7 +350,7 @@ TSharedPtr<FJsonObject> FMCPTextureCommands::HandleImportTextures(
 			}
 			else
 			{
-				Tex->CompositeTexture = CompositeTex;
+				Tex->SetCompositeTexture(CompositeTex);
 				Tex->CompositeTextureMode = Staged[i].CompositeMode;
 			}
 		}
@@ -395,9 +395,9 @@ TSharedPtr<FJsonObject> FMCPTextureCommands::HandleImportTextures(
 		Entry->SetStringField(TEXT("compression"), CompressionLabel(Tex->CompressionSettings));
 		Entry->SetStringField(TEXT("lod_group"), LODGroupLabel(Tex->LODGroup));
 		Entry->SetStringField(TEXT("mip_gen"), MipGenLabel(Tex->MipGenSettings));
-		if (Tex->CompositeTexture != nullptr && Tex->CompositeTextureMode != CTM_Disabled)
+		if (Tex->GetCompositeTexture() != nullptr && Tex->CompositeTextureMode != CTM_Disabled)
 		{
-			Entry->SetStringField(TEXT("composite_texture"), Tex->CompositeTexture->GetPathName());
+			Entry->SetStringField(TEXT("composite_texture"), Tex->GetCompositeTexture()->GetPathName());
 			const TCHAR* ModeLabel = TEXT("Other");
 			switch (Tex->CompositeTextureMode)
 			{

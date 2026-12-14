@@ -135,7 +135,7 @@ TSharedPtr<FJsonObject> FMCPFontImportCommands::HandleImportFont(
 		FTypefaceEntry TypefaceEntry;
 		TypefaceEntry.Name = FName(TEXT("Regular"));
 		TypefaceEntry.Font = FFontData(FontFace);
-		Font->CompositeFont.DefaultTypeface.Fonts.Add(TypefaceEntry);
+		Font->GetMutableInternalCompositeFont().DefaultTypeface.Fonts.Add(TypefaceEntry);
 
 		FAssetRegistryModule::AssetCreated(Font);
 		Font->MarkPackageDirty();
