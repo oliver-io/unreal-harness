@@ -3,7 +3,9 @@
  * idempotent so the suite re-runs against a long-lived editor.
  */
 
+import { join } from "node:path";
 import { CommandError } from "./mcpClient.ts";
+import { projectDir } from "./env.ts";
 import type { Envelope } from "../../src/bridge/envelope.ts";
 
 /** Either client (raw bridge or in-process MCP) satisfies this — the ops
@@ -41,6 +43,15 @@ export function isFalsyOrEmpty(x: unknown): boolean {
   if (Array.isArray(x)) return x.length === 0;
   if (typeof x === "object") return Object.keys(x).length === 0;
   return false;
+}
+
+/** Map a /Game/... content path (optionally `Pkg.Object`) to its on-disk
+ *  package file under the test project's Content folder. */
+export function uassetDiskPath(gamePath: string, ext = ".uasset"): string {
+  const pkg = gamePath.split(".")[0] ?? "";
+  if (!pkg.startsWith("/Game/")) throw new Error(`not a /Game/ path: ${gamePath}`);
+  const rel = pkg.slice("/Game/".length);
+  return join(projectDir(), "Content", rel + ext);
 }
 
 /** Crash guard: after a risky op the editor must still be interactive. */

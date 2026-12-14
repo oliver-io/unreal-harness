@@ -15,9 +15,8 @@
 
 import { test, expect, beforeAll } from "bun:test";
 import { editorSuite, NS as ROOT, GUI } from "../harness/suite.ts";
-import { ensureAbsent, payload, assertReady , isFalsyOrEmpty } from "../harness/ops.ts";
+import { ensureAbsent, payload, assertReady , isFalsyOrEmpty, uassetDiskPath } from "../harness/ops.ts";
 import type { Commandable } from "../harness/ops.ts";
-import { projectDir } from "../harness/env.ts";
 import { existsSync, statSync, writeFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -26,15 +25,6 @@ import { deflateSync } from "node:zlib";
 const NS = `${ROOT}/asset`;
 
 const isFile = (p: string): boolean => existsSync(p) && statSync(p).isFile();
-
-/** Map a /Game/... content path to its on-disk package file (port of
- *  config.uasset_disk_path). */
-function uassetDiskPath(gamePath: string, ext = ".uasset"): string {
-  const pkg = gamePath.split(".")[0] ?? "";
-  if (!pkg.startsWith("/Game/")) throw new Error(`not a /Game/ path: ${gamePath}`);
-  const rel = pkg.slice("/Game/".length);
-  return join(projectDir(), "Content", rel + ext);
-}
 
 /** Idempotently create + save an Actor Blueprint so it exists in the asset
  *  registry and on disk (a prerequisite for the refactor ops). */

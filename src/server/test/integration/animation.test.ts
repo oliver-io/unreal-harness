@@ -13,8 +13,7 @@ import { test, expect, beforeAll } from "bun:test";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { editorSuite, NS as ROOT } from "../harness/suite.ts";
-import { ensureAbsent, assertReady, payload } from "../harness/ops.ts";
-import { projectDir } from "../harness/env.ts";
+import { ensureAbsent, assertReady, payload, uassetDiskPath } from "../harness/ops.ts";
 import type { Commandable } from "../harness/ops.ts";
 
 const NS = `${ROOT}/anim`;
@@ -25,14 +24,6 @@ const SKELETON = "/Engine/EngineMeshes/SkeletalCube_Skeleton";
 
 const ABP_SAMPLE = "ABP_Sample";
 const MONTAGE_SAMPLE = "Montage_Sample";
-
-/** Map a /Game/... content path to its on-disk package file. */
-function uassetDiskPath(gamePath: string): string {
-  const pkg = gamePath.split(".")[0] ?? gamePath;
-  if (!pkg.startsWith("/Game/")) throw new Error(`not a /Game/ path: ${gamePath}`);
-  const rel = pkg.slice("/Game/".length);
-  return join(projectDir(), "Content", rel + ".uasset");
-}
 
 editorSuite("animation", (ctx) => {
   let sampleAbp = "";
