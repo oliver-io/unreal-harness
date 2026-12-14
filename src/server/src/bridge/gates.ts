@@ -90,6 +90,8 @@ export const PIE_BLOCKED: ReadonlySet<string> = new Set([
   "niagara_renderer_set_material_binding", "niagara_scratch_pad_module_add",
   "niagara_script_create", "niagara_system_create", "niagara_user_parameter_add",
   "niagara_user_parameter_remove", "niagara_user_parameter_set",
+  "pcg_component_add", "pcg_component_generate", "pcg_graph_create",
+  "pcg_node_add", "pcg_node_connect", "pcg_node_set_property",
   "physics_material_create", "physics_set_body_collision",
   "physics_set_constraint_motion",
   "physics_set_properties", "statetree_binding_add", "statetree_binding_remove",

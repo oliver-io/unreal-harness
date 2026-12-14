@@ -49,11 +49,9 @@ Route to the MCP bugfix loop (`docs/loops/mcp/TASKS.md`) or a human decision:
 - ~~Stale code comments referencing the deleted Python server~~ — RESOLVED 2026-12-14 for
   `src/server/src` (32 header comments + 3 parity notes, comments only). Still open: inline
   "(matches Python)" param-shape notes in `domains/*.ts`, and `tests/conftest.py:115,147`.
-- **PCG mutators missing from the PIE blocklist** (C++ `IsBlockedDuringPie` + `gates.ts`
-  `PIE_BLOCKED`) — the dry-run half is done (all six are in `IsBlockedFromDryRun` /
-  `DRY_RUN_UNSUPPORTED`); they still run during PIE. The both-sides change (C++ list, TS
-  mirror, `blockedDuringPie` annotations, USAGE §2.20) is written as a held patch, to land
-  with the next plugin build because `gate-error-parity.test.ts` needs both halves together.
+- ~~PCG mutators missing from the PIE blocklist~~ — RESOLVED: all six in
+  `IsBlockedDuringPie` + `PIE_BLOCKED` (with `blockedDuringPie` annotations); dry-run was
+  already refused. Needs an editor check after the plugin rebuild.
 - **PIE lease codes outside the closed error taxonomy** (`pie_busy`/`pie_lease_lost`/
   `pie_not_holder`, `pie.ts:40-42`) — either adopt into `EMCPErrorCode`+`errors.ts` or bless
   as a documented exception (DOC-017 documents the status quo).

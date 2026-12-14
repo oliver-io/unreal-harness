@@ -11,12 +11,12 @@
  *   Authoring : pcg_graph_create, pcg_node_add, pcg_node_connect, pcg_node_set_property
  *   Drive     : pcg_component_add, pcg_component_generate
  *
- * Gates: the six authoring/drive mutators are in the dry-run blocklist
- * (`IsBlockedFromDryRun` in MCPCommonUtils.cpp, mirrored by DRY_RUN_UNSUPPORTED
- * in bridge/gates.ts), so `dry_run: true` is refused with dry_run_unsupported.
- * They are NOT in the PIE blocklist (`IsBlockedDuringPie` / PIE_BLOCKED) and run
- * while PIE is active, so they carry no blockedDuringPie hint — kept truthful to
- * actual enforcement.
+ * Gates: the six authoring/drive mutators are in both C++ blocklists in
+ * MCPCommonUtils.cpp and their mirrors in bridge/gates.ts — refused while PIE is
+ * active (`IsBlockedDuringPie` / PIE_BLOCKED, hence `blockedDuringPie` below) and
+ * `dry_run: true` refused with dry_run_unsupported (`IsBlockedFromDryRun` /
+ * DRY_RUN_UNSUPPORTED). pcg_component_generate is gated like the other editor-world
+ * bakes (editor_build_reflection_captures, asset_bake_dynamic_to_static_mesh).
  */
 
 import { z } from "zod";
@@ -89,6 +89,7 @@ const pcgGraphCreate = bridgeTool({
       .string()
       .describe('Full /Game/... destination, e.g. "/Game/PCG/PCG_Scatter".'),
   }),
+  annotations: { blockedDuringPie: true },
 });
 
 const pcgNodeAdd = bridgeTool({
@@ -113,6 +114,7 @@ const pcgNodeAdd = bridgeTool({
     pos_x: z.number().int().optional().describe("Optional editor canvas X position."),
     pos_y: z.number().int().optional().describe("Optional editor canvas Y position."),
   }),
+  annotations: { blockedDuringPie: true },
   // Omit empty/unset optionals (matches Python).
   params: (a) => {
     const p: Record<string, unknown> = {
@@ -149,6 +151,7 @@ const pcgNodeConnect = bridgeTool({
       .default("")
       .describe("Input pin label. Defaults to the target node's first input pin."),
   }),
+  annotations: { blockedDuringPie: true },
   params: (a) => {
     const p: Record<string, unknown> = {
       graph_path: a.graph_path,
@@ -175,6 +178,7 @@ const pcgNodeSetProperty = bridgeTool({
       .unknown()
       .describe("The value (string/number/bool/object, matching the property)."),
   }),
+  annotations: { blockedDuringPie: true },
 });
 
 const pcgComponentAdd = bridgeTool({
@@ -191,6 +195,7 @@ const pcgComponentAdd = bridgeTool({
       .default("")
       .describe("Optional PCG Graph asset to assign to the component."),
   }),
+  annotations: { blockedDuringPie: true },
   params: (a) => {
     const p: Record<string, unknown> = { actor_name: a.actor_name };
     if (a.graph_path) p.graph_path = a.graph_path;
@@ -212,6 +217,7 @@ const pcgComponentGenerate = bridgeTool({
       .default(true)
       .describe("Force regeneration even if inputs look unchanged (default true)."),
   }),
+  annotations: { blockedDuringPie: true },
 });
 
 export const pcgTools: ToolDef[] = [

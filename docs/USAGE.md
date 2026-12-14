@@ -1468,7 +1468,7 @@ pcg_list_node_types (discover settings classes — the palette)
 
 **Foot-guns:**
 
-- **Dry-run is refused; PIE is not (yet) gated.** All six PCG mutators (`pcg_graph_create`, `pcg_node_add`, `pcg_node_connect`, `pcg_node_set_property`, `pcg_component_add`, `pcg_component_generate`) are in the dry-run blocklist — `IsBlockedFromDryRun` (C++) / `DRY_RUN_UNSUPPORTED` (`gates.ts`) — so `dry_run: true` is refused with `dry_run_unsupported`; there is no preview. They are **not** in the PIE blocklist (`IsBlockedDuringPie` / `PIE_BLOCKED`), so they **run while PIE is active** instead of being refused. Adding them is a both-sides change (§3), tracked in `docs/loops/docs/TASKS.md` (DEFERRED). Until then: don't author or generate PCG during someone's PIE session.
+- **Refused during PIE, and no dry-run.** All six PCG mutators (`pcg_graph_create`, `pcg_node_add`, `pcg_node_connect`, `pcg_node_set_property`, `pcg_component_add`, `pcg_component_generate`) are in both blocklists. While PIE is active they are refused with `pie_active` (`IsBlockedDuringPie` / `PIE_BLOCKED`) — `pcg_component_generate` included, since it generates into the editor world's actors, like `editor_build_reflection_captures`. Stop PIE first (`pie_stop`). `dry_run: true` is refused with `dry_run_unsupported` (`IsBlockedFromDryRun` / `DRY_RUN_UNSUPPORTED`); there is no preview. The PIE refusal needs plugin binaries built from a tree with this change — an older plugin runs them during PIE.
 - `pcg_component_generate` returning success means generation was *scheduled*. Verify results with a follow-up read (`actor_query`, `scene_brief`, a screenshot) after a moment, not from the call itself.
 
 ### 2.21. Kinematics — skeletal transform probes & IK solves (`kinematics_*`)

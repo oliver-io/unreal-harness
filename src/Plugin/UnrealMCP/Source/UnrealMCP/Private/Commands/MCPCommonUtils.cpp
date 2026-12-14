@@ -482,6 +482,14 @@ bool FMCPCommonUtils::IsBlockedDuringPie(const FString& CommandType)
         // ── EQS authoring ─────────────────────────────────────────────────
         TEXT("eqs_create"), TEXT("eqs_option_add"), TEXT("eqs_test_add"),
         TEXT("eqs_option_remove"), TEXT("eqs_test_remove"), TEXT("eqs_set_property"),
+
+        // ── PCG authoring + drive (editor world / PCG graph assets) ───────
+        // pcg_component_generate is refused like editor_build_reflection_captures
+        // and asset_bake_dynamic_to_static_mesh: it generates into the EDITOR
+        // world's actors (FindEditorActor), not the PIE world.
+        TEXT("pcg_graph_create"), TEXT("pcg_node_add"), TEXT("pcg_node_connect"),
+        TEXT("pcg_node_set_property"), TEXT("pcg_component_add"),
+        TEXT("pcg_component_generate"),
     };
     return BlockedCommands.Contains(CommandType);
 }
