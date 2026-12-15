@@ -28,9 +28,15 @@
 # UNREAL_ENGINE_ROOT, UNREAL_MCP_PORT, UNREAL_MCP_SURFACE, ... (see run-server.ps1).
 
 param(
-    # Where the server's stdout+stderr go. Truncated on every start.
+    # Where the server's stdout+stderr go. A new file on every start; the previous
+    # run's log is kept beside it (see -KeepLogs).
     # Default: <repo>\tmp\mcp-server.log (gitignored).
     [string]$LogFile,
+    # How many earlier logs to keep. Before a start, a non-empty log file is renamed
+    # to <name>.<yyyyMMdd-HHmmss><ext> (the time of its last write) and only the
+    # newest KeepLogs of those are left. 0 = keep none (the old behaviour: the log is
+    # simply overwritten).
+    [int]$KeepLogs = 10,
     # Stop whatever is listening on the port first, then start.
     [switch]$Restart,
     # How long to wait for the port to start listening.
@@ -82,6 +88,26 @@ if ($ServerCommand -eq "bun run mcp") {
 }
 
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $LogFile) | Out-Null
+
+# Keep the previous run's log: a restart used to overwrite the only record of what the
+# server saw before it (its watchdog lines, a crash's last output). Done after the old
+# listener is gone, so nothing is still writing the file. A rename that fails (the file
+# is held open) is reported and the start goes on - the log is then overwritten as before.
+if ($KeepLogs -gt 0 -and (Test-Path -LiteralPath $LogFile) -and ((Get-Item -LiteralPath $LogFile).Length -gt 0)) {
+    $old = Get-Item -LiteralPath $LogFile
+    $stem = [System.IO.Path]::GetFileNameWithoutExtension($old.Name)
+    $kept = Join-Path $old.DirectoryName ("{0}.{1}{2}" -f $stem, $old.LastWriteTime.ToString("yyyyMMdd-HHmmss"), $old.Extension)
+    try {
+        Move-Item -LiteralPath $LogFile -Destination $kept -Force
+        Write-Host "previous log kept: $kept"
+    } catch {
+        Write-Host "warning: could not keep the previous log ($($_.Exception.Message)) - it will be overwritten"
+    }
+    Get-ChildItem -LiteralPath $old.DirectoryName -File |
+        Where-Object { $_.Name -match ('^' + [regex]::Escape($stem) + '\.\d{8}-\d{6}' + [regex]::Escape($old.Extension) + '$') } |
+        Sort-Object Name -Descending | Select-Object -Skip $KeepLogs |
+        ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
+}
 
 # cmd /s /c "<line>" strips exactly the outer pair of quotes and runs the rest
 # verbatim, so the inner quoted paths survive spaces. The redirection is performed by

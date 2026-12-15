@@ -214,7 +214,8 @@ The MCP server restarts in a second; the plugin changes only when the consuming 
 
 | `start-server.sh` | `start-server.ps1` | Effect |
 |---|---|---|
-| `--log <file>` | `-LogFile <file>` | Log file, truncated on each start. Default `<repo>/tmp/mcp-server.log`. |
+| `--log <file>` | `-LogFile <file>` | Log file, new on each start. Default `<repo>/tmp/mcp-server.log`. |
+| `--keep-logs <n>` | `-KeepLogs <n>` | Before a start, the previous non-empty log is renamed to `<name>.<yyyyMMdd-HHmmss>.log` (its last write time) and the newest `n` of those are kept (default 10; `0` = overwrite, keep none). The server's watchdog lines for an earlier run - "engine bridge unreachable", "alive but has not answered" - are in those files. |
 | `--restart` (`--force`, `-f`) | `-Restart` | Stop whatever listens on the port first. Without it, an existing listener means "already up" (exit 0). |
 | `--timeout <s>` | `-TimeoutSec <s>` | How long to wait for the port (default 60). |
 | | `-ServerCommand <cmd>` | Command the detached shell runs from the repo root (default `bun run mcp`). |

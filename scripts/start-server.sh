@@ -7,6 +7,7 @@
 #   scripts/start-server.sh --restart             # stop the current listener first
 #   scripts/start-server.sh --log /c/proj/tmp/mcp-server.log
 #   scripts/start-server.sh --timeout 120
+#   scripts/start-server.sh --keep-logs 20        # earlier logs kept beside the log (default 10, 0 = none)
 #
 # Safe to pipe: `scripts/start-server.sh --restart | tail -5` returns as soon as the
 # script does — also when it is reached through a package script (`bun run …`) or an
@@ -31,19 +32,21 @@ PORT="${UNREAL_MCP_PORT:-8765}"
 LOG_FILE=""
 RESTART=0
 TIMEOUT=60
+KEEP_LOGS=10
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --log)      LOG_FILE="${2:?--log needs a file path}"; shift 2 ;;
     --restart|--force|-f) RESTART=1; shift ;;
     --timeout)  TIMEOUT="${2:?--timeout needs a number of seconds}"; shift 2 ;;
-    *) echo "error: unknown argument '$1' (expected --log FILE, --restart, --timeout SECONDS)" >&2; exit 1 ;;
+    --keep-logs) KEEP_LOGS="${2:?--keep-logs needs a number}"; shift 2 ;;
+    *) echo "error: unknown argument '$1' (expected --log FILE, --restart, --timeout SECONDS, --keep-logs N)" >&2; exit 1 ;;
   esac
 done
 
 # ── Windows (Git Bash / MSYS): delegate to the PowerShell implementation ─────────
 if command -v powershell.exe >/dev/null 2>&1 && command -v cygpath >/dev/null 2>&1; then
   if command -v pwsh >/dev/null 2>&1; then PSH=pwsh; else PSH=powershell.exe; fi
-  PS_ARGS=(-TimeoutSec "$TIMEOUT")
+  PS_ARGS=(-TimeoutSec "$TIMEOUT" -KeepLogs "$KEEP_LOGS")
   if [[ -n "$LOG_FILE" ]]; then PS_ARGS+=(-LogFile "$(cygpath -w "$LOG_FILE")"); fi
   if [[ "$RESTART" -eq 1 ]]; then PS_ARGS+=(-Restart); fi
   # Every argument path is already in Windows form; keep MSYS from rewriting anything
@@ -87,6 +90,21 @@ fi
 cd "${REPO_ROOT}"
 [ -d node_modules ] || bun install
 mkdir -p "$(dirname "${LOG_FILE}")"
+
+# Keep the previous run's log (same rule as start-server.ps1): a non-empty log is renamed
+# to <name>.<yyyymmdd-HHMMSS><ext> by its last write time, the newest KEEP_LOGS are left.
+if [[ "${KEEP_LOGS}" -gt 0 && -s "${LOG_FILE}" ]]; then
+  log_dir="$(dirname "${LOG_FILE}")"; log_name="$(basename "${LOG_FILE}")"
+  if [[ "${log_name}" == *.* ]]; then log_stem="${log_name%.*}"; log_ext=".${log_name##*.}"; else log_stem="${log_name}"; log_ext=""; fi
+  stamp="$(date -r "${LOG_FILE}" +%Y%m%d-%H%M%S)"
+  if mv -f "${LOG_FILE}" "${log_dir}/${log_stem}.${stamp}${log_ext}"; then
+    echo "previous log kept: ${log_dir}/${log_stem}.${stamp}${log_ext}"
+  else
+    echo "warning: could not keep the previous log - it will be overwritten" >&2
+  fi
+  ls -1 "${log_dir}" | grep -E "^${log_stem//./\\.}\\.[0-9]{8}-[0-9]{6}${log_ext//./\\.}\$" | sort -r | tail -n +$((KEEP_LOGS + 1)) |
+    while IFS= read -r old_log; do rm -f "${log_dir}/${old_log}"; done
+fi
 
 # All three standard streams are detached from the caller, so no pipe is held open.
 nohup bun run mcp >"${LOG_FILE}" 2>&1 </dev/null &
