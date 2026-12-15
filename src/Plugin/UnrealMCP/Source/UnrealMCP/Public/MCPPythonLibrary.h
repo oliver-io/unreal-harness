@@ -6,6 +6,7 @@
 #include "MCPPythonLibrary.generated.h"
 
 class AActor;
+class UTextureRenderTarget2D;
 class UWidget;
 class UWorld;
 
@@ -135,4 +136,23 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, Category = "MCP|Python")
 	static FString RenameObjectChecked(UObject* Object, const FString& NewName);
+
+	/**
+	 * Every Stride-th pixel of an 8-bit render target, as text: pixels 0, Stride, 2*Stride, ...
+	 * of the row-major pixel array (top row first), six lower-case hex digits each — red,
+	 * green, blue ("rrggbb"), alpha left out. `bytes.fromhex(text)` gives Python the samples.
+	 *
+	 * The read is `unreal.RenderingLibrary.read_render_target(world, rt)`'s own (GAP-137):
+	 * FRenderTarget::ReadPixels over the whole target with default flags, so sample k here is
+	 * element k*Stride of that call's result. The difference is what crosses into Python:
+	 * that call hands over one colour object per pixel (921,600 for a 1280x720 target), this
+	 * one a single string holding only the samples asked for — for a script that looks at a
+	 * subset of the pixels many times (exposure metering, coverage checks).
+	 *
+	 * Refused, with a text starting "error: " and nothing read: no render target, Stride < 1,
+	 * a target whose pixel format is not PF_B8G8R8A8 (RTF_RGBA8 / RTF_RGBA8_SRGB), no render
+	 * resource yet, or a failed read. Hex digits never spell "error", so the prefix is unambiguous.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "MCP|Python")
+	static FString ReadRenderTargetSamplesHex(UTextureRenderTarget2D* RenderTarget, int32 Stride);
 };

@@ -4,10 +4,13 @@
 #include "Components/Widget.h"
 #include "Engine/Engine.h"
 #include "Engine/EngineBaseTypes.h"
+#include "Engine/TextureRenderTarget2D.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "Layout/Geometry.h"
 #include "Slate/SceneViewport.h"
+#include "TextureResource.h"
+#include "UnrealClient.h"
 #include "Widgets/SWidget.h"
 
 // Engine references (UE 5.7), read before writing this file:
@@ -207,4 +210,69 @@ FString UMCPPythonLibrary::RenameObjectChecked(UObject* Object, const FString& N
 		return FString::Printf(TEXT("UObject::Rename(%s -> '%s') returned false"), *Object->GetPathName(), *NewName);
 	}
 	return FString();
+}
+
+// Engine references (UE 5.7), read before writing ReadRenderTargetSamplesHex:
+//   - Runtime/Engine/Private/KismetRenderingLibrary.cpp:295-361 ReadRenderTargetHelper and :401-430
+//     UKismetRenderingLibrary::ReadRenderTarget (Python's `unreal.RenderingLibrary.read_render_target`): for a
+//     PF_B8G8R8A8 target the samples are exactly `RenderTarget->ReadPixels(OutLDRValues, FReadSurfaceDataFlags(),
+//     FIntRect(0, 0, SizeX, SizeY))` on `(FRenderTarget*)TextureRenderTarget->GameThread_GetRenderTargetResource()`,
+//     with `check(Num == SizeX * SizeY)`. The same call, flags and rectangle are used below.
+//   - Runtime/Engine/Public/UnrealClient.h:102 `virtual bool FRenderTarget::ReadPixels(TArray<FColor>& OutImageData,
+//     FReadSurfaceDataFlags InFlags = FReadSurfaceDataFlags(RCM_UNorm, CubeFace_MAX), FIntRect InSrcRect = ...)` — it
+//     flushes the rendering commands itself, so renders queued before the call are in the pixels.
+//   - Runtime/Engine/Classes/Engine/TextureRenderTarget.h:49 `FTextureRenderTargetResource*
+//     GameThread_GetRenderTargetResource()`; TextureRenderTarget2D.h:208 `EPixelFormat GetFormat() const`.
+//   - Runtime/Engine/Public/TextureResource.h:362 `class FTextureRenderTargetResource : public FTextureResource,
+//     public FRenderTarget, public FDeferredUpdateResource`.
+FString UMCPPythonLibrary::ReadRenderTargetSamplesHex(UTextureRenderTarget2D* RenderTarget, int32 Stride)
+{
+	if (!RenderTarget)
+	{
+		return TEXT("error: no render target was given (None)");
+	}
+	if (Stride < 1)
+	{
+		return FString::Printf(TEXT("error: stride is %d; it must be 1 or more"), Stride);
+	}
+	const EPixelFormat Format = RenderTarget->GetFormat();
+	if (Format != PF_B8G8R8A8)
+	{
+		return FString::Printf(TEXT("error: %s has pixel format %s; only PF_B8G8R8A8 targets (RTF_RGBA8, RTF_RGBA8_SRGB) are read"),
+			*RenderTarget->GetPathName(), GetPixelFormatString(Format));
+	}
+	FRenderTarget* const Target = RenderTarget->GameThread_GetRenderTargetResource();
+	if (!Target)
+	{
+		return FString::Printf(TEXT("error: %s has no render resource (it has not been created or was released)"), *RenderTarget->GetPathName());
+	}
+
+	TArray<FColor> Pixels;
+	const FIntRect WholeTarget(0, 0, RenderTarget->SizeX, RenderTarget->SizeY);
+	if (!Target->ReadPixels(Pixels, FReadSurfaceDataFlags(), WholeTarget))
+	{
+		return FString::Printf(TEXT("error: reading the pixels of %s failed (FRenderTarget::ReadPixels returned false)"), *RenderTarget->GetPathName());
+	}
+	const int64 NumPixels = Pixels.Num();
+	if (NumPixels != static_cast<int64>(RenderTarget->SizeX) * static_cast<int64>(RenderTarget->SizeY))
+	{
+		return FString::Printf(TEXT("error: %s is %d x %d but the read returned %lld pixels"),
+			*RenderTarget->GetPathName(), RenderTarget->SizeX, RenderTarget->SizeY, NumPixels);
+	}
+
+	static const TCHAR HexDigits[] = TEXT("0123456789abcdef");
+	const int64 NumSamples = (NumPixels + Stride - 1) / Stride;
+	FString Hex;
+	Hex.Reserve(static_cast<int32>(NumSamples * 6));
+	for (int64 Index = 0; Index < NumPixels; Index += Stride)
+	{
+		const FColor& Pixel = Pixels[static_cast<int32>(Index)];
+		Hex.AppendChar(HexDigits[Pixel.R >> 4]);
+		Hex.AppendChar(HexDigits[Pixel.R & 15]);
+		Hex.AppendChar(HexDigits[Pixel.G >> 4]);
+		Hex.AppendChar(HexDigits[Pixel.G & 15]);
+		Hex.AppendChar(HexDigits[Pixel.B >> 4]);
+		Hex.AppendChar(HexDigits[Pixel.B & 15]);
+	}
+	return Hex;
 }

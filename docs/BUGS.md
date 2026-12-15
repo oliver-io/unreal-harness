@@ -3212,3 +3212,25 @@ done by hand against a different project's editor.
   the grid; `landscape_delete` → `still_registered_with_subsystem:[]`; leave the editor running past two GCs (or
   `obj gc` twice) with no `ULandscapeSubsystem::Tick` crash. With a visibility grid and a material carrying a Landscape
   Visibility Mask, the hole cells render open and a trace through them hits nothing.
+
+## GAP-137 — a script that meters a render target pays for every pixel on every read (`read_render_target` hands Python one object per pixel) — FIXED 2026-12-14 (uncompiled; plugin full build — header change)
+- **Symptom (consumer project, 2026-12-14):** an editor-Python capture script meters exposure from every 8th pixel of a
+  1280x720 `RTF_RGBA8_SRGB` scene-capture target, about three reads per shot. Its own timing lines (5 sets, 160 shots):
+  the metering reads took 157 s of 197 s spent in the script — 0.32 s per read — while 7 further renders of the pose plus
+  the PNG export took 0.18 s per shot. Offline, the script's arithmetic on the 115,200 samples is 0.05 s per read. The
+  rest is the read itself: `unreal.RenderingLibrary.read_render_target` returns a `TArray<FColor>` of all 921,600 pixels,
+  and each element becomes a Python object.
+- **Fix:** `UMCPPythonLibrary::ReadRenderTargetSamplesHex(RenderTarget, Stride)` (`MCPPythonLibrary.h/.cpp`), reflected
+  as `unreal.MCPPythonLibrary.read_render_target_samples_hex(rt, stride)`. It makes the engine helper's read
+  (`KismetRenderingLibrary.cpp:295-361`: `FRenderTarget::ReadPixels(Out, FReadSurfaceDataFlags(), FIntRect(0, 0, SizeX,
+  SizeY))` for `PF_B8G8R8A8`) and returns pixels `0, Stride, 2*Stride, …` as one `rrggbb` hex string. Same pixels, same
+  order; only what crosses into Python changes. Refusals are texts starting `error: ` (no target, stride < 1, another
+  pixel format, no render resource, failed read, pixel count not SizeX*SizeY). No protocol level: a Python-only
+  reflected function, found with `getattr` (USAGE §2.17); no server tool, no gate.
+- **Tests:** `test/render_target_samples.test.ts` (C++ source contract: reflected, the engine helper's read call, the
+  refusals before the read, the sample order and channel order; USAGE names it). The C++ is not compiled in this suite.
+- **Verify live (after the next FULL build):** in `editor_python_run`, create a 64x64 `RTF_RGBA8_SRGB` render target,
+  draw or capture into it, then `px = unreal.RenderingLibrary.read_render_target(world, rt)` and
+  `b = bytes.fromhex(unreal.MCPPythonLibrary.read_render_target_samples_hex(rt, 8))` — `len(b) == 3 * len(px[::8])` and
+  `[(p.r, p.g, p.b) for p in px[::8]] == [(b[i], b[i+1], b[i+2]) for i in range(0, len(b), 3)]`; an `RTF_RGBA16F` target
+  answers `error: … pixel format PF_FloatRGBA …`; stride 0 answers `error: stride is 0 …`.

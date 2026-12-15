@@ -934,6 +934,18 @@ Primitive asset creators. All auto-save; all enforce path uniqueness; all use cl
   except RuntimeError as e:
       print(e)                              # "...already taken ... destroyed but is still in memory..."
   ```
+- **Reading a few pixels of a render target many times: `unreal.MCPPythonLibrary.read_render_target_samples_hex(rt, stride)` (GAP-137).** `unreal.RenderingLibrary.read_render_target(world, rt)` hands Python one colour object per pixel — 921,600 for a 1280x720 target — on every call, whatever the script then looks at. The strided read makes the same engine read (`FRenderTarget::ReadPixels`, whole target, default flags) and returns only pixels `0, stride, 2*stride, …` of that row-major array as one string of lower-case `rrggbb` (alpha left out), so sample `k` is element `k*stride` of `read_render_target`'s result. An 8-bit target only (`RTF_RGBA8`, `RTF_RGBA8_SRGB`); any refusal is a text starting `error: ` (hex digits cannot spell it). A plugin built before this function has no such attribute — test for it, and keep the engine read as the other branch:
+
+  ```python
+  read = getattr(unreal.MCPPythonLibrary, "read_render_target_samples_hex", None)
+  txt = read(rt, 8) if read else "error: plugin without the strided read"
+  if txt.startswith("error"):
+      px = unreal.RenderingLibrary.read_render_target(world, rt)
+      rgb = [(px[i].r, px[i].g, px[i].b) for i in range(0, len(px), 8)]
+  else:
+      b = bytes.fromhex(txt)
+      rgb = [(b[i], b[i + 1], b[i + 2]) for i in range(0, len(b), 3)]
+  ```
 - **Each call is isolated.** A call gets fresh globals: a variable, import or function defined by one call does not exist in the next. This is the default and what you want for one-off scripts.
 - **`session: "<name>"` opts into persistence.** Calls that pass the same name share one namespace for the life of the editor process — build state up over several calls (`session_names` in the result lists what it holds). `reset_session: true` empties it first. Different names are independent; a call without `session` never sees any of them. Names are 1–64 characters of letters, digits, `_`, `.`, `-`. The `py` path of `editor_console_exec` gets the pre-import too but has no sessions.
 
