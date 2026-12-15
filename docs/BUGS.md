@@ -3234,3 +3234,40 @@ done by hand against a different project's editor.
   `b = bytes.fromhex(unreal.MCPPythonLibrary.read_render_target_samples_hex(rt, 8))` — `len(b) == 3 * len(px[::8])` and
   `[(p.r, p.g, p.b) for p in px[::8]] == [(b[i], b[i+1], b[i+2]) for i in range(0, len(b), 3)]`; an `RTF_RGBA16F` target
   answers `error: … pixel format PF_FloatRGBA …`; stride 0 answers `error: stride is 0 …`.
+
+## GAP-138 — editor crash inside `python311.dll` at the start of a LATER `editor_python_run` call, after a script kept a function of an unreal class in a name — OPEN 2026-12-15 (engine defect; rule documented, harness guard held until the numbers are read in a running editor)
+- **Symptom (consumer project, 2026-12-15):** a capture script was changed to read through GAP-137's
+  `read_render_target_samples_hex`, bound once at the top: `_HEX_READ = getattr(unreal.MCPPythonLibrary,
+  'read_render_target_samples_hex', None)`. The first call of an editor session ran and passed its own comparison with
+  the engine read. A later call (the 2nd or the 4th) killed the editor before its first actor was spawned:
+  `EXCEPTION_ACCESS_VIOLATION` reading `0xffffffffffffffff`, reading `0x7481`, or writing an address inside
+  `python311.dll`'s code, always with the same frames, all of them Python's, under `FPythonScriptPlugin::EvalString`.
+  Six calls in a row through the engine read: fine. Direct calls of the function on a cleared target, 64x64 to
+  2560x1440, in three separate calls: fine. Not memory.
+- **Cause (engine, UE 5.7 PythonScriptPlugin; not the read) — from source and the crash logs; the two numbers are still
+  to be read in a running editor:** the object handed out for a static function of an unreal class is an
+  `FPyCFunctionWithClosureObject` (`PyMethodWithClosure.h:65`: object head + `MethodDef`, `SelfArg`, `ModuleAttr` = 40
+  bytes). Its type sets `tp_base = &PyCFunction_Type` (`PyMethodWithClosure.cpp:483`, "a hack so that the doc gen code
+  will think this is a built-in function") and no weak-reference offset of its own, so `PyType_Ready` gives it
+  `PyCFunction_Type`'s: 40 (`m_weakreflist` of a 56-byte `PyCFunctionObject`) - the first byte AFTER the 40-byte
+  object, in the allocator's padding, never initialised. Python's cyclic collector looks at that slot for every object
+  it collects whose type supports weak references (`handle_weakrefs`), follows what it finds as a list of weak
+  references and clears them. Used and dropped in one statement the object is freed by its reference count and the
+  collector never sees it. Kept in a script's name it is part of a reference cycle - the runner's wrapper defines
+  functions, and a function holds its globals - which is collected some time after the call returns: the crash at the
+  start of a later call, in a collection triggered by an ordinary allocation, with an address that is whatever lay
+  behind the object. The frames of the three crash logs resolve (base from `PyEval_EvalCode`) to script frame → list
+  growth → collection → the crash, with a second `PyEval_EvalCode` below: the wrapper's `exec`.
+  Visible from Python: `T = type(unreal.SystemLibrary.get_engine_version)`; expected `T.__basicsize__` 40,
+  `T.__weakrefoffset__` 40.
+- **Now:** USAGE §2.17 states the rule (call such a function where it is used; do not keep it in a name), and its own
+  GAP-137 example, which kept one, is corrected. Live test `test/integration/editor.test.ts` "functions of unreal
+  classes kept in a script's names survive collection in a later call": it reads the two numbers first and FAILS
+  without going further when the slot is outside the object, so it never crashes the editor it is attached to; on a
+  protected or corrected engine it keeps 256 such functions in one call and collects in the next.
+- **Held (harness):** a guard in the runner's wrapper that withdraws the out-of-object claim once per interpreter. It
+  goes in only after the numbers above are read in a running editor and the two-call reproduction crashes before it and
+  passes after it.
+- **Owner item (engine source, not the harness's to change):** give `FPyCFunctionWithClosureObject` the two trailing
+  members its claimed base has (`PyObject* m_weakreflist; vectorcallfunc vectorcall;`, initialised to null in `New`),
+  or stop borrowing `PyCFunction_Type` as base.

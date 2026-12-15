@@ -93,7 +93,10 @@ describe("ReadRenderTargetSamplesHex (C++ source contract)", () => {
 describe("ReadRenderTargetSamplesHex (documentation and surface)", () => {
   test("USAGE tells a script how to call it and how to fall back", () => {
     expect(USAGE).toContain("unreal.MCPPythonLibrary.read_render_target_samples_hex(rt, stride)");
-    expect(USAGE).toContain('getattr(unreal.MCPPythonLibrary, "read_render_target_samples_hex", None)');
+    expect(USAGE).toContain('hasattr(unreal.MCPPythonLibrary, "read_render_target_samples_hex")');
+    // GAP-138: the example must not keep the function in a name.
+    expect(USAGE).not.toContain('read = getattr(unreal.MCPPythonLibrary');
+    expect(USAGE).toContain('Do not keep a function of an unreal class in a name');
     expect(USAGE).toContain("bytes.fromhex(txt)");
   });
 

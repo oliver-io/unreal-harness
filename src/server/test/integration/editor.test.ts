@@ -162,6 +162,43 @@ describe.skipIf(!live)("live editor round-trips", () => {
     }
   });
 
+  // GAP-138: a function of an unreal class kept in a script's names brings the editor down
+  // inside python311.dll when Python's collector takes the script's reference cycle in a LATER
+  // call - on an engine whose object for such a function claims a weak-reference slot outside
+  // itself (UE 5.7: 40-byte object, slot at 40). Three calls:
+  //   1. reads the type's numbers and keeps nothing. If the claim is outside the object the
+  //      test FAILS HERE and goes no further - it never crashes the editor it is attached to.
+  //   2. keeps 256 such functions beside a function (the cycle).
+  //   3. runs a full collection - where an unprotected engine reads behind each kept object.
+  test("functions of unreal classes kept in a script's names survive collection in a later call", async () => {
+    const probe = [
+      "import sys, unreal",
+      "T = type(unreal.SystemLibrary.get_engine_version)",
+      "print('TYPE=%s|%s|%d|%d' % (getattr(sys, '_mcp_method_type_guard', None), T.__name__, T.__basicsize__, T.__weakrefoffset__))",
+    ].join("\n");
+    const first = await c.call("editor_python_run", { source: probe });
+    expect(first.status).toBe("success");
+    const line = /TYPE=([^|]*)\|([^|]*)\|(\d+)\|(-?\d+)/.exec((first.result as { stdout: string }).stdout);
+    expect(line).not.toBeNull();
+    const [, , , basic, weak] = line!;
+    // no weak-reference slot, or one that lies inside the object (8-byte pointers)
+    const safe = Number(weak) <= 0 || Number(weak) + 8 <= Number(basic);
+    expect(safe).toBe(true);
+    if (!safe) return;
+    const keep = ["kept = [unreal.SystemLibrary.get_engine_version for _ in range(256)]", "def user():", "    return kept", "print('KEPT=%d' % len(kept))"].join("\n");
+    const second = await c.call("editor_python_run", { source: keep });
+    expect(second.status).toBe("success");
+    expect((second.result as { stdout: string }).stdout).toContain("KEPT=256");
+    const third = await c.call("editor_python_run", {
+      source: "import gc\nprint('COLLECTED=%d' % (gc.collect() >= 0))\nprint('ENGINE=' + unreal.SystemLibrary.get_engine_version())",
+    });
+    expect(third.status).toBe("success");
+    expect((third.result as { stdout: string }).stdout).toContain("COLLECTED=1");
+    expect((third.result as { stdout: string }).stdout).toContain("ENGINE=");
+    const status = await c.call("mcp_status");
+    expect((status.result as { ready: boolean }).ready).toBe(true);
+  });
+
   test("code_run drives the editor and keeps data in-sandbox", async () => {
     const code = `
       const env = await unreal.actor_get_in_level({});
