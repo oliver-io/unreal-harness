@@ -3320,3 +3320,29 @@ done by hand against a different project's editor.
   pie_instance:<behind> event_type:"move"` at a covered viewport point → `window_covered:true`, the error names the
   front window; at an uncovered point → success, `receiving_window.title == pie_window.title`. `pie_send_keystrokes
   pie_instance:<n>` → `pie_instance:<n>` in each result. `pie_instance:7` → `out_of_range` with `pie_instances`.
+
+## GAP-141 — `GET /status` said "interactive" about an editor that had just been stopped — FIXED 2026-12-15 (server only; no plugin build)
+- **Symptom (consumer project, 2026-12-15):** scripts that stop the editor, launch it again and then poll `/status`
+  for `phase:"interactive"` were told yes at once — about the editor they had just killed ("UP after 0 s", two seconds
+  after the launch, twice in one night). One went on to a level load that failed with `editor_not_ready`; another read
+  free memory as "the editor is up" while the new editor was still starting, several GB too optimistic.
+- **Cause:** `/status` serves the watchdog's cached probe (`bridge/lifecycle.ts`, one probe every 5 s) and nothing
+  invalidated it between probes. A second path kept it stale for longer: a probe that CONNECTED but got no answer kept
+  the previous phase (`classifyProbe`, "busy") without asking whether the process that phase described still existed —
+  so a starting editor whose bridge accepts connections before it answers inherited the dead editor's "interactive".
+- **Fix (TypeScript only):** the plugin already reports its process id (`mcp_status.pid`). Every read of the cache
+  (`getLastEditorStatus` → `withoutDeadEditor`) asks the OS whether that process exists (one syscall); if not, the cache
+  becomes `phase:"down"` with `lastProbeAt` = now. So a stop invalidates it at once — by `stop-editor`, a crash or an
+  outside kill alike — and a launch can never be answered with the old editor's state. `classifyProbe`: connected but
+  unanswered with the old process gone → `initializing` + `blocked:"unresponsive"`, nothing of the old snapshot kept.
+  `/status` now carries `editor: { pid, sinceMs }` (which process the answer describes; `sinceMs` = when this server
+  first got an answer from it — not the process start time, which the plugin does not report), present whenever the pid
+  is known and the editor is not down. No existing field changed; a plugin that reports no pid is served as before.
+- **Not changed:** the probe interval. A new editor is still noticed up to ~5 s (+ the 2 s probe timeout) after it
+  starts answering.
+- **Tests:** `test/editor_blocked.test.ts` — "a snapshot never outlives its editor process" (pure cases) and a
+  `/status` case with a real child process that is then killed. The existing "busy" cases now state that the process
+  is alive (they did not consult the checker before).
+- **Verify live (after a server restart):** `curl -s http://127.0.0.1:8765/status` → `editor.pid` equals the editor's
+  process id. `scripts/stop-editor`, then `/status` at once → `phase:"down"`, no `editor` key. Launch → `down` /
+  `initializing` until the new editor answers, then `interactive` with another `editor.pid` and a later `sinceMs`.

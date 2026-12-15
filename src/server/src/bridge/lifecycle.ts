@@ -58,12 +58,77 @@ export interface EditorStatusSnapshot {
 let lastEditorStatus: EditorStatusSnapshot | null = null;
 
 /**
- * Most recent watchdog probe result, for the plain-HTTP `/status` surface
- * (`status/http.ts`) — read-only, no extra editor traffic. Null until the
- * first probe completes (the watchdog waits PROBE_GRACE_MS after boot).
+ * WHICH editor process the snapshot describes (GAP-141). `since` is the epoch ms
+ * at which this server first got an answer from that process id — not the
+ * process's own start time, which the plugin does not report. A caller that
+ * stopped and launched an editor tells the new one from the old by a changed
+ * `pid` or by `since` later than its launch.
  */
-export function getLastEditorStatus(): EditorStatusSnapshot | null {
+export interface EditorIdentity {
+  pid: number;
+  since: number;
+}
+
+let editorIdentity: EditorIdentity | null = null;
+
+/** Identity after one more snapshot. Pure. A snapshot without a pid keeps the identity unless it says "down". */
+export function identityAfter(
+  prev: EditorIdentity | null,
+  snapshot: EditorStatusSnapshot | null,
+  now: number,
+): EditorIdentity | null {
+  if (!snapshot || snapshot.phase === "down") return null;
+  const pid = pidOf(snapshot);
+  if (pid === undefined) return prev;
+  return prev && prev.pid === pid ? prev : { pid, since: now };
+}
+
+/**
+ * The cached snapshot, unless the editor process it describes no longer exists —
+ * then "down", observed now (GAP-141). Pure.
+ *
+ * The watchdog probes every PROBE_INTERVAL_MS, so between two probes the cache is
+ * up to that old. An editor that was stopped (or crashed, or was killed) in that
+ * window used to stay "interactive" until the next probe, and a caller that
+ * stopped and relaunched an editor and then asked "is it up?" was told yes —
+ * about the process it had just killed. The plugin reports its process id, and
+ * asking the OS whether that process exists costs one syscall, so every read
+ * checks it: a stop invalidates the cache at once, whoever did the stopping.
+ * A snapshot without a pid (an old plugin, or never answered) is returned as cached.
+ */
+export function withoutDeadEditor(
+  snapshot: EditorStatusSnapshot | null,
+  now: number,
+  pidAlive: (pid: number) => boolean = defaultPidAlive,
+): EditorStatusSnapshot | null {
+  if (!snapshot || snapshot.phase === "down") return snapshot;
+  const pid = pidOf(snapshot);
+  if (pid === undefined || pidAlive(pid)) return snapshot;
+  return { phase: "down", status: null, probedAt: now, blocked: null };
+}
+
+/**
+ * Most recent watchdog probe result, for the plain-HTTP `/status` surface
+ * (`status/http.ts`) — no extra editor traffic. Null until the first probe
+ * completes (the watchdog waits PROBE_GRACE_MS after boot). A snapshot whose
+ * editor process is gone is replaced by "down" here (see withoutDeadEditor).
+ */
+export function getLastEditorStatus(
+  now: number = Date.now(),
+  pidAlive: (pid: number) => boolean = defaultPidAlive,
+): EditorStatusSnapshot | null {
+  const current = withoutDeadEditor(lastEditorStatus, now, pidAlive);
+  if (current !== lastEditorStatus) {
+    log.info(`editor process ${pidOf(lastEditorStatus)} is gone — status is "down" until a probe answers`);
+    lastEditorStatus = current;
+    editorIdentity = null;
+  }
   return lastEditorStatus;
+}
+
+/** Which editor process `getLastEditorStatus()` describes; null when down or when the plugin reports no pid. */
+export function getEditorIdentity(): EditorIdentity | null {
+  return editorIdentity;
 }
 
 /**
@@ -172,6 +237,9 @@ function modalBlockOf(status: Record<string, unknown> | null, now: number): Edit
  *   - an ANSWERED probe is the truth; a reported modal dialog marks it blocked;
  *   - a probe that CONNECTED but got no answer ("busy") means the process is
  *     alive — the previous phase is kept and the snapshot is marked unresponsive;
+ *     — unless the process the previous snapshot described is provably GONE: then
+ *     whatever accepted the connection is another editor that has not answered yet
+ *     (one that is starting), and nothing of the old snapshot is kept (GAP-141);
  *   - a REFUSED probe is only "down" if the editor process is not provably alive.
  *     The bridge's listen backlog holds 5 connections, so a blocked editor starts
  *     refusing after a few unanswered probes; when the plugin has told us its pid
@@ -191,9 +259,19 @@ export function classifyProbe(
       prev?.blocked?.reason === "unresponsive" ? prev.blocked : { reason: "unresponsive", since: now },
   });
 
-  if (probe.phase === "busy") return keepAsUnresponsive();
+  const pid = pidOf(prev);
+  if (probe.phase === "busy") {
+    if (pid !== undefined && !pidAlive(pid)) {
+      return {
+        phase: "initializing",
+        status: null,
+        probedAt: now,
+        blocked: { reason: "unresponsive", since: now },
+      };
+    }
+    return keepAsUnresponsive();
+  }
   if (probe.phase === "down") {
-    const pid = pidOf(prev);
     if (pid !== undefined && pidAlive(pid)) return keepAsUnresponsive();
     return { phase: "down", status: null, probedAt: now, blocked: null };
   }
@@ -215,6 +293,7 @@ async function watchdogLoop(): Promise<void> {
     const phase = probe.phase;
     const snapshot = classifyProbe(lastEditorStatus, probe, Date.now());
     lastEditorStatus = snapshot;
+    editorIdentity = identityAfter(editorIdentity, snapshot, snapshot.probedAt);
 
     const blockedNow = snapshot.blocked?.reason;
     if (blockedNow === "modal_dialog" && lastBlocked !== "modal_dialog") {
@@ -281,6 +360,7 @@ export function startLifecycleGuards(onCleanup?: () => void): void {
 export const __test = {
   setLastEditorStatus(s: EditorStatusSnapshot | null) {
     lastEditorStatus = s;
+    editorIdentity = identityAfter(editorIdentity, s, s?.probedAt ?? 0);
   },
 };
 

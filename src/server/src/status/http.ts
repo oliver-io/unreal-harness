@@ -20,6 +20,14 @@
  * editor is ALIVE BUT BLOCKED — an engine modal dialog, or a bridge that accepts
  * connections but does not answer. That state is never reported as phase "down".
  *
+ * `editor` ({pid, sinceMs}) says WHICH editor process the answer describes
+ * (GAP-141): present whenever the plugin reports its process id and the editor
+ * is not down. `sinceMs` = when this server first got an answer from that
+ * process. An answer never describes a process that no longer exists: the cached
+ * probe is dropped ("down", `lastProbeAt` = now) as soon as its process is gone,
+ * so a poller that stopped and relaunched the editor is not told "interactive"
+ * about the one it stopped.
+ *
  * Read-only over the lifecycle watchdog's cached `mcp_status` probe
  * (`bridge/lifecycle.ts`) — it never probes the editor itself, so polling is
  * free and adds zero bridge traffic. Before the first watchdog probe (the
@@ -30,7 +38,7 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename } from "node:path";
-import { getLastEditorStatus, type EnginePhase } from "../bridge/lifecycle.ts";
+import { getEditorIdentity, getLastEditorStatus, type EnginePhase } from "../bridge/lifecycle.ts";
 
 export interface StatusView {
   // ── neutral stream-source protocol (primary contract; see
@@ -61,6 +69,12 @@ export interface StatusView {
   /** Pixel Streaming state; present only when the plugin reports it. */
   stream?: StreamView;
   /**
+   * Which editor process this answer describes; present only when the plugin
+   * reports its pid and the editor is not down. `sinceMs`: epoch ms at which this
+   * server first got an answer from that process (not the process's start time).
+   */
+  editor?: EditorView;
+  /**
    * Present ONLY while the editor is alive but cannot serve commands: an engine
    * modal dialog is up (`reason:"modal_dialog"`, with its title/text/buttons), or
    * the bridge is not answering (`reason:"unresponsive"` — a long command or a
@@ -77,6 +91,11 @@ export interface BlockedView {
   title?: string;
   text?: string;
   buttons?: string[];
+}
+
+export interface EditorView {
+  pid: number;
+  sinceMs: number;
 }
 
 export interface StreamView {
@@ -137,6 +156,9 @@ export async function handleStatusHttp(
     };
     const stream = streamViewOf(snap?.status ?? null);
     if (stream) view.stream = stream;
+    // Read AFTER getLastEditorStatus(): that call drops the identity of a process that is gone.
+    const identity = getEditorIdentity();
+    if (ready && identity) view.editor = { pid: identity.pid, sinceMs: identity.since };
     // Alive-but-blocked (a modal dialog, or a bridge that is not answering). Only
     // present while blocked, so every pre-existing field/shape is unchanged.
     if (snap?.blocked) {
