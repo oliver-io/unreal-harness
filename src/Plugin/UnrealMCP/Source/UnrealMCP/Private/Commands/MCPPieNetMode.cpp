@@ -293,7 +293,7 @@ namespace MCPPieNetMode
 			TSharedPtr<FJsonObject> Targeting = MakeShared<FJsonObject>();
 			Targeting->SetStringField(TEXT("first_pie_world"), FirstWorld);
 			Targeting->SetStringField(TEXT("note"),
-				TEXT("Several PIE worlds are running and there is no world selector yet (docs/BUGS.md GAP-120). The FIRST PIE world (worlds[].first) is what pie_query, editor_console_exec, editor_python_run, pie_inject_input_action, ai_* and kinematics_* act on; actor_spawn world:pie and Python mcp_pie_world use the AUTHORITY world; pie_send_keystrokes / pie_send_mouse and mcp_widget_rect use the first world with a VIEWPORT; editor_screenshot captures GEngine->GameViewport; pie_capture_from_pose uses the first local player. Under net_mode client + single_process the first PIE world is the dedicated server (no local player, no viewport)."));
+				TEXT("Several PIE worlds are running and there is no world selector yet (docs/BUGS.md GAP-120). The FIRST PIE world (worlds[].first) is what pie_query, editor_console_exec, editor_python_run, pie_inject_input_action, ai_* and kinematics_* act on; actor_spawn world:pie and Python mcp_pie_world use the AUTHORITY world; pie_send_keystrokes / pie_send_mouse use the first world with a VIEWPORT unless given pie_instance (protocol 17), mcp_widget_rect the first world with a viewport; editor_screenshot captures GEngine->GameViewport; pie_capture_from_pose uses the first local player. Under net_mode client + single_process the first PIE world is the dedicated server (no local player, no viewport)."));
 			Result->SetObjectField(TEXT("world_targeting"), Targeting);
 		}
 	}

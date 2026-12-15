@@ -2631,6 +2631,8 @@ done by hand against a different project's editor.
   family targets.
 - **Wanted:** one shared world selector (`pie_instance` or `server`/`client:N`) honoured by every PIE-world
   tool, plus a protocol gate — not small, deliberately not bundled with GAP-119.
+- **Partial (2026-12-15, GAP-140):** `pie_send_mouse` / `pie_send_keystrokes` take `pie_instance` (protocol 17).
+  Every other tool above still has no selector.
 
 ## GAP-121 — `stop-editor.ps1` left a suffixed crash reporter (`CrashReportClientEditor-Win64-Development.exe`) running — FIXED 2026-12-02 (scripts; immediate)
 - **Symptom (consumer verification pass 24):** after an editor crash, `stop-editor.ps1` (via the project's
@@ -3271,3 +3273,50 @@ done by hand against a different project's editor.
 - **Owner item (engine source, not the harness's to change):** give `FPyCFunctionWithClosureObject` the two trailing
   members its claimed base has (`PyObject* m_weakreflist; vectorcallfunc vectorcall;`, initialised to null in `New`),
   or stop borrowing `PyCFunction_Type` as base.
+
+## GAP-139 — no way to ask "has texture streaming caught up?"; scripts sleep a fixed time before rendering — FIXED 2026-12-15 in the plugin (`UMCPPythonLibrary::StreamAllResources`; uncompiled; plugin build — header + new function)
+- **Symptom (consumer project):** a capture campaign opens a level, asks for every texture in full
+  (`prestream_textures`, `r.Streaming.FullyLoadUsedTextures 1`) and then sleeps 75 s "about a minute" before its first
+  render, once per editor session — 5 sessions per town, 6 of 39 minutes — because a render taken earlier showed blurred
+  low mips on meshes the viewport was not looking at. Nothing reflected to Python says whether the mips have arrived:
+  `IStreamingManager` is not a UObject, `GetNumWantingResources()` is not implemented by the render-asset streaming
+  manager (base class answers 0), and its stats (wanted / pending bytes) have no public getter.
+- **Fix:** `unreal.MCPPythonLibrary.stream_all_resources(seconds) -> int` calls the engine's own wait,
+  `IStreamingManager::Get().StreamAllResources(limit)` (`ContentStreaming.cpp`: flush, `UpdateResourceStreaming(0, true)`
+  for all assets, `BlockTillAllRequestsFinished(limit, true)`), and returns the number still in flight. Limit clamped to
+  0.01–30 s (0 would mean the engine's map-load limit; the game thread is blocked for the wait). `-1` without waiting
+  when there is no engine, off the game thread, or while streaming is suspended (the engine's loop ensures on that).
+- **Use:** USAGE §2.17 — repeat in separate calls until it has answered 0 a few times in a row, with an upper bound; a
+  plugin built before this has no such attribute (test with `hasattr`, keep the sleep as the other branch).
+- **Tests:** `test/stream_all_resources.test.ts` (source contract: reflected to Python; the engine call, the clamp, the
+  three refusals before it; USAGE and BUGS name it). The C++ was not compiled or run here.
+- **Verify live (after the plugin build):** on a level just opened, `print(unreal.MCPPythonLibrary.stream_all_resources(5.0))`
+  in consecutive calls: counts fall to 0 and stay there; the editor log shows one `Blocking on texture streaming` line per
+  call that waited. Not yet shown: that "0 a few times in a row" is reached exactly when a render stops showing low mips —
+  the consumer compares its first pictures against a run that slept.
+
+## GAP-140 — with two PIE windows a synthetic click could land in the other window; the input tools could not name a PIE instance — FIXED 2026-12-15 (uncompiled; plugin full build — protocol 17)
+- **Symptom (consumer project, 2026-12-15):** a scenario run under PIE Listen + 1 client (two play windows) never
+  passed a click-driven leg; every recorded client pass was click-free. `pie_send_mouse` resolves "the first PIE
+  world with a viewport" (`MCPPieInput.cpp` `FindPieViewport`) and hands Slate a desktop point; Slate delivers it to the
+  mouse captor, else to `LocateWindowUnderMouse(point, GetInteractiveTopLevelWindows())`
+  (`SlateApplication.cpp:1122-1164`: the OS window under the REAL cursor if it is a Slate window, else back to front),
+  so where two windows overlap the event reaches whichever is in front in Slate's list — possibly the other instance.
+  (The consumer's own scenario click helper has the same shape; its fix is in that project.)
+- **Fix:** optional `pie_instance` on both tools (`MCPPieInput_Internal.h` `ResolveRequestedPieInstance`, by
+  `FWorldContext::PIEInstance`). Mouse: coordinates through that instance's viewport and window; before any event the
+  receiving window (captor's, else the hit test's) must be that window or its child, else `engine_busy` +
+  `window_covered:true`, "click point covered by another window …" naming both windows, nothing sent. Keys: sent only
+  when focus is inside that instance's viewport (slate) / to that world's PlayerController. Results report
+  `pie_instance`, `pie_window`, `receiving_window`, `event_route`. Omitted = the old target and payload. No window is
+  reordered or activated (no public Slate call reorders without OS activation). `pie_inject_input_action` not
+  included: it resolves the FIRST PIE context (`MCPAutomationCommands.cpp:1326-1343`), not the first with a viewport.
+- **Protocol 17:** an older binary ignores the parameter → the server refuses it below 17 (`feature_disabled`,
+  `PLUGIN_PROTOCOL.pieInputInstance`).
+- **Tests:** `test/pie_input_instance.test.ts` (schema, wire, gate, C++ source contract). The C++ is not compiled in
+  this suite.
+- **Verify live (after the next FULL build):** `mcp_status` → protocol 17. `pie_start net_mode:"listen" num_clients:2
+  single_process:true`; `pie_get_state` → two worlds with viewports. Overlap the two PIE windows; `pie_send_mouse
+  pie_instance:<behind> event_type:"move"` at a covered viewport point → `window_covered:true`, the error names the
+  front window; at an uncovered point → success, `receiving_window.title == pie_window.title`. `pie_send_keystrokes
+  pie_instance:<n>` → `pie_instance:<n>` in each result. `pie_instance:7` → `out_of_range` with `pie_instances`.

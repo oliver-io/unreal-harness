@@ -3,6 +3,19 @@
 //
 // pie_send_mouse — one Slate pointer event (move / pressed / released / click / wheel) at a
 // point given in PIE-viewport, PIE-window or desktop pixels.
+//
+// `pie_instance` (protocol 17) — engine references (UE 5.7), read before writing this part:
+//   - Slate/Private/Framework/Application/SlateApplication.cpp:1122-1164 LocateWindowUnderMouse: first the
+//     OS window under the REAL cursor (PlatformApplication->GetWindowUnderCursor) if it is one of the
+//     given Slate windows — that window alone is hit-tested, even when the point lies outside it — else
+//     the windows back to front (child windows first), skipping invisible / minimized ones.
+//   - Same file :5237-5283 ProcessMouseButtonDownEvent, :5452-5466 RoutePointerUpEvent, :5643
+//     RoutePointerMoveEvent, :6132-6140 RouteMouseWheelOrGestureEvent: the pointer's CAPTOR gets the
+//     event when there is one; only otherwise is it hit-tested with LocateWindowUnderMouse(point,
+//     GetInteractiveTopLevelWindows(), false, user).
+//   - Slate's window order changes only through AddWindow (:1930) and OS activation
+//     (ProcessWindowActivatedEvent, :7001 BringWindowToFront); there is no public way to reorder it
+//     without activating a window, so this file never reorders it — it refuses instead.
 
 #include "Commands/MCPPieInput.h"
 #include "Commands/MCPCommonUtils.h"
@@ -10,6 +23,7 @@
 #include "MCPUnattended.h"
 
 #include "Framework/Application/SlateApplication.h"
+#include "Framework/Application/SlateUser.h"
 #include "InputCoreTypes.h"
 #include "Input/Events.h"
 #include "Layout/Geometry.h"
@@ -111,16 +125,47 @@ namespace MCPPieInput
 
         const FModifierKeysState Modifiers = Internal::ParseModifiers(Params);
 
+        // `pie_instance` (protocol 17) names the PIE world; absent = the first one with a viewport.
         Internal::FPieViewport Pie;
-        const bool bPIEActive = Internal::FindPieViewport(Pie);
+        bool bInstanceGiven = false;
+        const TSharedPtr<FJsonObject> InstanceError = Internal::ResolveRequestedPieInstance(Params, Pie, bInstanceGiven);
+        if (InstanceError.IsValid())
+        {
+            return InstanceError;
+        }
+        const bool bPIEActive = bInstanceGiven || Internal::FindPieViewport(Pie);
+        const TSharedPtr<SWindow> PieWindow = (bPIEActive && Pie.HasSlateViewport())
+            ? App.FindWidgetWindow(Pie.Widget.ToSharedRef())
+            : TSharedPtr<SWindow>();
 
         // Mouse events are hit-tested against the on-screen geometry of Slate windows, and a
         // minimized window is skipped by that hit test — a click aimed at a minimized PIE
         // viewport would land on whatever editor window is under the point. This is the
         // one input path that needs the PIE window visible (not focused, not in front:
         // Slate hit-tests its own windows, not the OS z-order). Say so; never restore or
-        // activate the window to make it work.
-        if (bPIEActive && Space != TEXT("screen") && MCPUnattended::IsPieWindowMinimized())
+        // activate the window to make it work. A named instance is checked on its own window.
+        if (bInstanceGiven)
+        {
+            if (!PieWindow.IsValid())
+            {
+                return FMCPCommonUtils::CreateErrorResponse(
+                    FString::Printf(TEXT("Could not find the window hosting PIE instance %d's viewport. Nothing was sent."), Pie.PieInstance),
+                    EMCPErrorCode::WindowNotFound,
+                    TEXT("The viewport widget is not attached to a window right now. Retry once pie_get_state shows the session running."));
+            }
+            if (PieWindow->IsWindowMinimized())
+            {
+                TSharedPtr<FJsonObject> Err = FMCPCommonUtils::CreateErrorResponse(
+                    FString::Printf(TEXT("pie_send_mouse needs a visible window: PIE instance %d's window is minimized, and mouse events are hit-tested against on-screen window geometry. Nothing was sent."), Pie.PieInstance),
+                    EMCPErrorCode::EngineBusy,
+                    TEXT("Restore that window (it need not be focused or in front), or drive the game without the mouse."));
+                Err->SetBoolField(TEXT("requires_visible_window"), true);
+                Err->SetBoolField(TEXT("window_minimized"), true);
+                Err->SetNumberField(TEXT("pie_instance"), Pie.PieInstance);
+                return Err;
+            }
+        }
+        else if (bPIEActive && Space != TEXT("screen") && MCPUnattended::IsPieWindowMinimized())
         {
             TSharedPtr<FJsonObject> Err = FMCPCommonUtils::CreateErrorResponse(
                 TEXT("pie_send_mouse needs a visible PIE window: it is minimized, and mouse events are hit-tested against on-screen window geometry. Nothing was sent."),
@@ -206,12 +251,68 @@ namespace MCPPieInput
         // did or did not reach the game — e.g. an overlay widget or the editor chrome).
         FString WidgetUnderPoint;
         bool bOverPieViewport = false;
+        TSharedPtr<SWindow> HitWindow;
         {
             const FWidgetPath Path = App.LocateWindowUnderMouse(ScreenPos, App.GetInteractiveTopLevelWindows(), false, static_cast<int32>(UserIndex));
             if (Path.IsValid())
             {
                 WidgetUnderPoint = Path.GetLastWidget()->GetTypeAsString();
                 bOverPieViewport = Pie.Widget.IsValid() && Path.ContainsWidget(Pie.Widget.Get());
+                HitWindow = Path.GetWindow();
+            }
+        }
+
+        // Which window Slate will hand the event to: the pointer's captor if any, else the hit test above.
+        const TSharedPtr<FSlateUser> SlateUser = App.GetUser(static_cast<int32>(UserIndex));
+        const TSharedPtr<SWidget> Captor = SlateUser.IsValid() ? SlateUser->GetPointerCaptor(PointerIndex) : TSharedPtr<SWidget>();
+        const TSharedPtr<SWindow> ReceivingWindow = Captor.IsValid() ? App.FindWidgetWindow(Captor.ToSharedRef()) : HitWindow;
+        const TCHAR* EventRoute = Captor.IsValid() ? TEXT("mouse_captor") : (HitWindow.IsValid() ? TEXT("hit_test") : TEXT("none"));
+
+        // A named instance: never send blind. The receiving window must be that instance's
+        // window (or one of its child windows — a game popup); otherwise refuse, naming both.
+        if (bInstanceGiven)
+        {
+            const bool bReachesTarget = ReceivingWindow.IsValid()
+                && (ReceivingWindow == PieWindow || ReceivingWindow->IsDescendantOf(PieWindow));
+            if (!bReachesTarget)
+            {
+                auto WindowText = [](const TSharedPtr<SWindow>& Window)
+                {
+                    if (!Window.IsValid())
+                    {
+                        return FString(TEXT("no window"));
+                    }
+                    const FVector2D WinPos = FVector2D(Window->GetPositionInScreen());
+                    const FVector2D WinSize = FVector2D(Window->GetSizeInScreen());
+                    return FString::Printf(TEXT("'%s' at (%.0f, %.0f) %.0fx%.0f"),
+                        *Window->GetTitle().ToString(), WinPos.X, WinPos.Y, WinSize.X, WinSize.Y);
+                };
+                const FString Lead = Captor.IsValid()
+                    ? FString(TEXT("mouse captured by another window"))
+                    : (HitWindow.IsValid() ? FString(TEXT("click point covered by another window")) : FString(TEXT("no window would receive the event at this point")));
+                TSharedPtr<FJsonObject> Err = FMCPCommonUtils::CreateErrorResponse(
+                    FString::Printf(TEXT("%s: the event at desktop (%.0f, %.0f) would go to %s (%s), not to PIE instance %d's window %s. Nothing was sent."),
+                        *Lead, ScreenPos.X, ScreenPos.Y, *WindowText(ReceivingWindow), EventRoute, Pie.PieInstance, *WindowText(PieWindow)),
+                    EMCPErrorCode::EngineBusy,
+                    TEXT("Slate delivers a pointer event to the mouse captor, else to the frontmost Slate window containing the point (or to the window under the real cursor). Move the other window off the point, end the capture, or click where the target window is uncovered. The harness does not reorder windows: that needs an OS activation the user would see."));
+                Err->SetBoolField(TEXT("window_covered"), true);
+                Err->SetNumberField(TEXT("pie_instance"), Pie.PieInstance);
+                Err->SetStringField(TEXT("event_route"), EventRoute);
+                Err->SetNumberField(TEXT("screen_x"), ScreenPos.X);
+                Err->SetNumberField(TEXT("screen_y"), ScreenPos.Y);
+                if (const TSharedPtr<FJsonObject> TargetObj = Internal::DescribeWindow(PieWindow))
+                {
+                    Err->SetObjectField(TEXT("pie_window"), TargetObj);
+                }
+                if (const TSharedPtr<FJsonObject> ReceivingObj = Internal::DescribeWindow(ReceivingWindow))
+                {
+                    Err->SetObjectField(TEXT("receiving_window"), ReceivingObj);
+                }
+                if (Pie.SceneViewport && !bMove && !bWheel)
+                {
+                    Err->SetBoolField(TEXT("viewport_button_down"), Pie.SceneViewport->KeyState(MouseButton));
+                }
+                return Err;
             }
         }
 
@@ -318,6 +419,20 @@ namespace MCPPieInput
         Internal::DescribeModifiers(Modifiers, Result);
         Result->SetBoolField(TEXT("handled"), bHandled);
         Result->SetBoolField(TEXT("pie_active"), bPIEActive);
+        if (bPIEActive)
+        {
+            Result->SetNumberField(TEXT("pie_instance"), Pie.PieInstance);
+            Result->SetBoolField(TEXT("pie_instance_requested"), bInstanceGiven);
+        }
+        if (const TSharedPtr<FJsonObject> WindowObj = Internal::DescribeWindow(PieWindow))
+        {
+            Result->SetObjectField(TEXT("pie_window"), WindowObj);
+        }
+        if (const TSharedPtr<FJsonObject> ReceivingObj = Internal::DescribeWindow(ReceivingWindow))
+        {
+            Result->SetObjectField(TEXT("receiving_window"), ReceivingObj);
+        }
+        Result->SetStringField(TEXT("event_route"), EventRoute);
         Result->SetStringField(TEXT("widget_under_point"), WidgetUnderPoint);
         Result->SetBoolField(TEXT("over_pie_viewport"), bOverPieViewport);
         Result->SetBoolField(TEXT("app_active"), App.IsActive());

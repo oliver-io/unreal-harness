@@ -3161,6 +3161,7 @@
       "injection",
       "focus_viewport",
       "game_only",
+      "pie_instance",
       "dry_run"
     ],
     "required": [
@@ -3176,6 +3177,7 @@
       "button",
       "coordinate_space",
       "modifiers",
+      "pie_instance",
       "dry_run"
     ],
     "required": [

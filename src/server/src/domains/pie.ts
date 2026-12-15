@@ -298,7 +298,8 @@ const pieStart = defineTool({
     "(asset_dirty, dirty_packages[]) while anything is unsaved; pass single_process:true instead. " +
     "With several PIE worlds most tools act on the FIRST one (under 'client' + single_process that is " +
     "the windowless dedicated server) — pie_get_state lists worlds[] and world_targeting; there is no " +
-    "world selector yet (docs/BUGS.md GAP-120). " +
+    "general world selector yet (docs/BUGS.md GAP-120) — only pie_send_mouse / pie_send_keystrokes " +
+    "take pie_instance (plugin protocol 17). " +
     "WINDOW SIZE (plugin protocol 11): window_width + window_height (pixels, 64-8192, both or " +
     "neither) open THIS session's PIE window at that client-area size — e.g. a narrow window to " +
     "check UI wrapping; refused with in_viewport (the level viewport has no window to size). The " +
@@ -806,7 +807,8 @@ const pieGetState = defineTool({
     "server_in_separate_process, pie_instances, client_instances_created} of the running session, " +
     "worlds[] {pie_instance, world_name, net_mode (standalone|dedicated_server|listen_server|client), " +
     "has_authority, has_viewport, local_players, first} and — with more than one PIE world — " +
-    "world_targeting {first_pie_world, note}: which world each tool acts on (no selector yet, GAP-120). " +
+    "world_targeting {first_pie_world, note}: which world each tool acts on (no general selector yet, " +
+    "GAP-120; pie_send_mouse / pie_send_keystrokes take worlds[].pie_instance as pie_instance). " +
     "Read-only — does not affect the lease.",
   input: z.object({
     random_string: z
@@ -866,6 +868,12 @@ const KeyModifiers = z.object({
   alt: z.boolean().optional(),
   cmd: z.boolean().optional(),
 });
+
+/**
+ * A PIE instance index (FWorldContext::PIEInstance — pie_get_state worlds[].pie_instance) for the
+ * input tools (plugin protocol 17, GAP-120 partial). Omitted = the first PIE world with a viewport.
+ */
+const PieInstance = z.number().int().min(0).max(2147483647).optional();
 
 const Keystroke = z.object({
   key: z
@@ -931,6 +939,16 @@ const pieSendKeystrokesInput = z.object({
         "editor_play_command (the editor command bound to that key, if any) and " +
         "editor_play_command_suppressed.",
     ),
+  pie_instance: PieInstance.describe(
+    "Send to this PIE instance (pie_get_state worlds[].pie_instance; plugin protocol 17). Omitted " +
+      "(default) = the first PIE world with a viewport, exactly as before. Given: refused when no " +
+      "PIE world has that index (out_of_range, pie_instances[]) or it has no viewport (a dedicated " +
+      "server; invalid_argument); with injection 'slate' the key is sent only when keyboard focus " +
+      "is inside that instance's viewport after the focus_viewport policy ran — otherwise refused " +
+      "(engine_busy), nothing sent; with 'player_controller' it goes to that world's first " +
+      "PlayerController. Each result reports pie_instance and, under 'slate', pie_window {title, " +
+      "screen_x, screen_y, width, height}.",
+  ),
 });
 
 // Fans out one `pie_send_keystrokes` wire command per event, honoring per-event
@@ -955,6 +973,8 @@ const pieSendKeystrokes = defineTool<typeof pieSendKeystrokesInput>({
     "viewport-less PIE world falls back to player_controller with a note), handled, focus_changed " +
     "and focused_widget. Key events only: no character/text-entry events are generated, so this " +
     "does not type into text boxes. A key held as 'pressed' stays down until you send 'released'. " +
+    "SEVERAL PIE WINDOWS: pie_instance (plugin protocol 17) names the PIE world to send to " +
+    "(pie_get_state worlds[].pie_instance); without it the first PIE world with a viewport is used. " +
     'Example single tap: [{"key":"I","event_type":"pressed"},{"key":"I","event_type":"released","delay_ms":50}].',
   input: pieSendKeystrokesInput,
   handler: async (args, ctx: ToolContext) => {
@@ -964,6 +984,15 @@ const pieSendKeystrokes = defineTool<typeof pieSendKeystrokesInput>({
         ctx.conn,
         PLUGIN_PROTOCOL.gameOnlyKeys,
         "pie_send_keystrokes game_only",
+      );
+      if (tooOld) return tooOld;
+    }
+    if (args.pie_instance !== undefined) {
+      // An older plugin ignores pie_instance — the key would go to the first PIE world.
+      const tooOld = await pluginTooOld(
+        ctx.conn,
+        PLUGIN_PROTOCOL.pieInputInstance,
+        "pie_send_keystrokes pie_instance",
       );
       if (tooOld) return tooOld;
     }
@@ -980,15 +1009,65 @@ const pieSendKeystrokes = defineTool<typeof pieSendKeystrokesInput>({
       };
       if (args.focus_viewport !== undefined) params.focus_viewport = args.focus_viewport;
       if (args.game_only) params.game_only = true;
+      if (args.pie_instance !== undefined) params.pie_instance = args.pie_instance;
       results.push(await ctx.conn.sendCommand("pie_send_keystrokes", params));
     }
     return { success: true, events_sent: results.length, results };
   },
 });
 
-const pieSendMouse = bridgeTool({
+const pieSendMouseInput = z.object({
+  x: z.number().describe("X in coordinate_space units (default: PIE viewport pixels)."),
+  y: z.number().describe("Y in coordinate_space units (default: PIE viewport pixels)."),
+  event_type: z
+    .enum(["move", "pressed", "released", "click", "wheel"])
+    .default("move")
+    .describe(
+      '"move", "pressed", "released", "click" (move+press+release in one tick), or "wheel" ' +
+        "(move + one wheel event of wheel_delta notches).",
+    ),
+  wheel_delta: z
+    .number()
+    .optional()
+    .describe(
+      'event_type "wheel" only (required there, non-zero): wheel notches. +1 = one notch away ' +
+        "from the user (scroll up / toward a list's start), -1 = toward the user (down / toward " +
+        "its end). Fractions allowed.",
+    ),
+  button: z
+    .enum(["left", "right", "middle"])
+    .default("left")
+    .describe('"left", "right", or "middle" (for pressed/released/click).'),
+  coordinate_space: z
+    .enum(["viewport", "window", "screen"])
+    .default("viewport")
+    .describe(
+      "'viewport' (default): pixels from the PIE game viewport's top-left. 'window': pixels from " +
+        "the top-left of the window hosting the PIE viewport. 'screen': absolute desktop pixels.",
+    ),
+  modifiers: KeyModifiers.optional().describe(
+    '{"shift","ctrl","alt","cmd"} booleans carried on the pointer event.',
+  ),
+  pie_instance: PieInstance.describe(
+    "Send to this PIE instance (pie_get_state worlds[].pie_instance; plugin protocol 17). Omitted " +
+      "(default) = the first PIE world with a viewport, exactly as before. Given: viewport / window " +
+      "coordinates are mapped through THAT instance's viewport and window, and the event is sent " +
+      "only if Slate would deliver it to that instance's window (or one of its child windows): " +
+      "the mouse captor's window if a widget holds mouse capture, else the window Slate's hit test " +
+      "finds at the point. Otherwise it is refused, nothing sent: engine_busy, window_covered:true, " +
+      "an error starting 'click point covered by another window' (or 'mouse captured by another " +
+      "window' / 'no window would receive the event at this point') naming both windows, with " +
+      "pie_window, receiving_window and event_route. No such instance → out_of_range " +
+      "(pie_instances[]); no viewport (a dedicated server) → invalid_argument. The harness never " +
+      "reorders or activates windows to make a click land.",
+  ),
+});
+
+const pieSendMouse = defineTool<typeof pieSendMouseInput>({
   name: "pie_send_mouse",
   domain: "pie",
+  // Still one bridge command; the custom handler only adds the plugin-level check.
+  command: "pie_send_mouse",
   description:
     "Send a mouse event at (x,y). Coordinates are PIE game-viewport pixels by default " +
     "(coordinate_space:'viewport' — origin at the viewport's top-left, the same pixels as a " +
@@ -1018,41 +1097,20 @@ const pieSendMouse = bridgeTool({
     "nothing sent; plugin protocol 6+): Slate hit-tests on-screen window geometry and skips a " +
     "minimized window, so the click would land on the editor. The window need not be focused, in " +
     "front, or on the current virtual desktop. Keys (pie_send_keystrokes) and input actions " +
-    "(pie_inject_input_action) work with the window minimized.",
-  input: z.object({
-    x: z.number().describe("X in coordinate_space units (default: PIE viewport pixels)."),
-    y: z.number().describe("Y in coordinate_space units (default: PIE viewport pixels)."),
-    event_type: z
-      .enum(["move", "pressed", "released", "click", "wheel"])
-      .default("move")
-      .describe(
-        '"move", "pressed", "released", "click" (move+press+release in one tick), or "wheel" ' +
-          "(move + one wheel event of wheel_delta notches).",
-      ),
-    wheel_delta: z
-      .number()
-      .optional()
-      .describe(
-        'event_type "wheel" only (required there, non-zero): wheel notches. +1 = one notch away ' +
-          "from the user (scroll up / toward a list's start), -1 = toward the user (down / toward " +
-          "its end). Fractions allowed.",
-      ),
-    button: z
-      .enum(["left", "right", "middle"])
-      .default("left")
-      .describe('"left", "right", or "middle" (for pressed/released/click).'),
-    coordinate_space: z
-      .enum(["viewport", "window", "screen"])
-      .default("viewport")
-      .describe(
-        "'viewport' (default): pixels from the PIE game viewport's top-left. 'window': pixels from " +
-          "the top-left of the window hosting the PIE viewport. 'screen': absolute desktop pixels.",
-      ),
-    modifiers: KeyModifiers.optional().describe(
-      '{"shift","ctrl","alt","cmd"} booleans carried on the pointer event.',
-    ),
-  }),
-  params: (a) => {
+    "(pie_inject_input_action) work with the window minimized. SEVERAL PIE WINDOWS (net_mode " +
+    "listen/client): pass pie_instance (plugin protocol 17) — the event is then sent only when " +
+    "Slate would deliver it to that instance's window, else refused with an error starting " +
+    "'click point covered by another window' (nothing sent); without it the first PIE world with a " +
+    "viewport is used and the point is hit-tested across every window. Every result reports " +
+    "pie_instance, pie_window {title, screen_x, screen_y, width, height}, receiving_window and " +
+    "event_route ('mouse_captor' | 'hit_test' | 'none').",
+  input: pieSendMouseInput,
+  handler: async (a, ctx: ToolContext) => {
+    if (a.pie_instance !== undefined) {
+      // An older plugin ignores pie_instance — the event would go to the first PIE world, unchecked.
+      const tooOld = await pluginTooOld(ctx.conn, PLUGIN_PROTOCOL.pieInputInstance, "pie_send_mouse pie_instance");
+      if (tooOld) return tooOld;
+    }
     const p: Record<string, unknown> = {
       x: a.x,
       y: a.y,
@@ -1062,7 +1120,8 @@ const pieSendMouse = bridgeTool({
     };
     if (a.wheel_delta !== undefined) p.wheel_delta = a.wheel_delta;
     if (a.modifiers) p.modifiers = a.modifiers;
-    return p;
+    if (a.pie_instance !== undefined) p.pie_instance = a.pie_instance;
+    return ctx.conn.sendCommand("pie_send_mouse", p);
   },
 });
 

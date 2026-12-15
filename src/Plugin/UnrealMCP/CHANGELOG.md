@@ -5,6 +5,17 @@ change that alters behavior.
 
 ## Unreleased
 
+- **Protocol 17 — `pie_send_mouse` / `pie_send_keystrokes` `pie_instance` (GAP-140, 2026-12-15).**
+  `MCPPieInput_Internal.h` `ResolveRequestedPieInstance` (by `FWorldContext::PIEInstance`; `not_in_pie` /
+  `out_of_range` + `pie_instances` / `invalid_argument` for a viewport-less world) and `DescribeWindow`. Mouse
+  (`MCPPieInput_Mouse.cpp`): the target window's minimized check, then the receiving window — the pointer captor's
+  (`FSlateUser::GetPointerCaptor`), else `LocateWindowUnderMouse`'s — must be the target window or its child, else
+  `engine_busy` + `window_covered`, nothing sent. Keys (`MCPPieInput.cpp`): refused when focus is outside the target
+  viewport (slate). Results add `pie_instance`, `pie_instance_requested`, `pie_window`, and for the mouse
+  `receiving_window` / `event_route` (reporting only without the parameter). `MCPEditorState::PluginProtocol` = 17;
+  `pie_get_state` world_targeting note updated. **Header change → full build, not Live Coding. Uncompiled as of
+  this entry.**
+
 - **`asset_fixup_redirectors`: verified in-package removal + full dry-run save list (GAP-134, 2026-12-04).**
   The handler moved out of `AssetManager.cpp` into `AssetManager_Redirectors.cpp` (real run) +
   `AssetManager_RedirectorPlan.cpp` (registry-only plan, dry run, in-package removal) + private

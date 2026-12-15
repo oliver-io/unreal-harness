@@ -7,6 +7,7 @@
 #include "Commands/MCPCommonUtils.h"
 #include "MCPPieInput_Internal.h"
 
+#include "Dom/JsonValue.h"
 #include "Editor.h"
 #include "Engine/Engine.h"
 #include "Engine/GameViewportClient.h"
@@ -43,6 +44,10 @@
 //   - Editor/UnrealEd/Private/PlayLevel.cpp, Editor/LevelEditor/Private/SLevelViewport.cpp — in-game UMG
 //       (SGameLayerManager) is a CHILD of the PIE SViewport in both PIE-window and PIE-in-viewport modes,
 //       so "focus is inside the game" == "the focus path contains the PIE viewport widget".
+//   - `pie_instance` (protocol 17): Runtime/Engine/Classes/Engine/Engine.h:400 FWorldContext::PIEInstance
+//       (the index pie_get_state reports as worlds[].pie_instance), :390 GameViewport;
+//       Engine/GameViewportClient.h:153 GetGameViewport(), :157 GetGameViewportWidget();
+//       SlateCore/Widgets/SWindow.h:447 GetTitle(), :498 GetPositionInScreen(), :501 GetSizeInScreen().
 
 namespace MCPPieInput::Internal
 {
@@ -62,11 +67,13 @@ namespace MCPPieInput::Internal
             if (!bFoundWorld)
             {
                 Out.World = Context.World();
+                Out.PieInstance = Context.PIEInstance;
                 bFoundWorld = true;
             }
             if (UGameViewportClient* Client = Context.GameViewport)
             {
                 Out.World = Context.World();
+                Out.PieInstance = Context.PIEInstance;
                 Out.Client = Client;
                 Out.SceneViewport = Client->GetGameViewport();
                 Out.Widget = Client->GetGameViewportWidget();
@@ -74,6 +81,93 @@ namespace MCPPieInput::Internal
             }
         }
         return bFoundWorld;
+    }
+
+    TSharedPtr<FJsonObject> ResolveRequestedPieInstance(const TSharedPtr<FJsonObject>& Params, FPieViewport& Out, bool& bOutGiven)
+    {
+        bOutGiven = Params.IsValid() && Params->HasField(TEXT("pie_instance"));
+        if (!bOutGiven)
+        {
+            return nullptr;
+        }
+        double Requested = -1.0;
+        if (!Params->TryGetNumberField(TEXT("pie_instance"), Requested) || !FMath::IsFinite(Requested)
+            || Requested < 0.0 || Requested > static_cast<double>(MAX_int32) || Requested != FMath::FloorToDouble(Requested))
+        {
+            return FMCPCommonUtils::CreateErrorResponse(
+                TEXT("Invalid pie_instance: expected a non-negative integer"),
+                EMCPErrorCode::InvalidArgument,
+                TEXT("`pie_instance` is the PIE instance index pie_get_state reports as worlds[].pie_instance. Omit it to target the first PIE world with a viewport."));
+        }
+        const int32 Instance = static_cast<int32>(Requested);
+        if (!GEditor || !GEditor->IsPlaySessionInProgress() || !GEngine)
+        {
+            return FMCPCommonUtils::CreateErrorResponse(
+                FString::Printf(TEXT("pie_instance %d was given but PIE is not running"), Instance),
+                EMCPErrorCode::NotInPie,
+                TEXT("Start PIE (pie_start) and read the instance indices from pie_get_state worlds[]."));
+        }
+
+        TArray<TSharedPtr<FJsonValue>> Known;
+        const FWorldContext* Match = nullptr;
+        for (const FWorldContext& Context : GEngine->GetWorldContexts())
+        {
+            if (Context.WorldType != EWorldType::PIE || !Context.World())
+            {
+                continue;
+            }
+            Known.Add(MakeShared<FJsonValueNumber>(Context.PIEInstance));
+            if (!Match && Context.PIEInstance == Instance)
+            {
+                Match = &Context;
+            }
+        }
+        if (!Match)
+        {
+            TSharedPtr<FJsonObject> Err = FMCPCommonUtils::CreateErrorResponse(
+                FString::Printf(TEXT("No PIE world has pie_instance %d. Nothing was sent."), Instance),
+                EMCPErrorCode::OutOfRange,
+                TEXT("Pass one of `pie_instances` (pie_get_state worlds[].pie_instance)."));
+            Err->SetArrayField(TEXT("pie_instances"), Known);
+            return Err;
+        }
+
+        UGameViewportClient* Client = Match->GameViewport;
+        FSceneViewport* SceneViewport = Client ? Client->GetGameViewport() : nullptr;
+        const TSharedPtr<SViewport> Widget = Client ? Client->GetGameViewportWidget() : TSharedPtr<SViewport>();
+        if (!Client || !SceneViewport || !Widget.IsValid())
+        {
+            TSharedPtr<FJsonObject> Err = FMCPCommonUtils::CreateErrorResponse(
+                FString::Printf(TEXT("PIE instance %d has no game viewport (a dedicated-server PIE world has none). Nothing was sent."), Instance),
+                EMCPErrorCode::InvalidArgument,
+                TEXT("Pick an instance whose pie_get_state worlds[] entry has has_viewport:true."));
+            Err->SetArrayField(TEXT("pie_instances"), Known);
+            return Err;
+        }
+
+        Out.World = Match->World();
+        Out.Client = Client;
+        Out.SceneViewport = SceneViewport;
+        Out.Widget = Widget;
+        Out.PieInstance = Instance;
+        return nullptr;
+    }
+
+    TSharedPtr<FJsonObject> DescribeWindow(const TSharedPtr<SWindow>& Window)
+    {
+        if (!Window.IsValid())
+        {
+            return nullptr;
+        }
+        const FVector2D Pos = FVector2D(Window->GetPositionInScreen());
+        const FVector2D Size = FVector2D(Window->GetSizeInScreen());
+        TSharedPtr<FJsonObject> Obj = MakeShared<FJsonObject>();
+        Obj->SetStringField(TEXT("title"), Window->GetTitle().ToString());
+        Obj->SetNumberField(TEXT("screen_x"), Pos.X);
+        Obj->SetNumberField(TEXT("screen_y"), Pos.Y);
+        Obj->SetNumberField(TEXT("width"), Size.X);
+        Obj->SetNumberField(TEXT("height"), Size.Y);
+        return Obj;
     }
 
     FModifierKeysState ParseModifiers(const TSharedPtr<FJsonObject>& Params)
@@ -319,13 +413,25 @@ namespace MCPPieInput
 
         const FModifierKeysState Modifiers = Internal::ParseModifiers(Params);
 
+        // `pie_instance` (protocol 17) names the PIE world; absent = the first one with a viewport.
         Internal::FPieViewport Pie;
-        const bool bPIEActive = Internal::FindPieViewport(Pie);
+        bool bInstanceGiven = false;
+        const TSharedPtr<FJsonObject> InstanceError = Internal::ResolveRequestedPieInstance(Params, Pie, bInstanceGiven);
+        if (InstanceError.IsValid())
+        {
+            return InstanceError;
+        }
+        const bool bPIEActive = bInstanceGiven || Internal::FindPieViewport(Pie);
 
         TSharedPtr<FJsonObject> Result = MakeShared<FJsonObject>();
         Result->SetStringField(TEXT("key"), KeyString);
         Result->SetStringField(TEXT("event_type"), EventTypeStr);
         Result->SetBoolField(TEXT("pie_active"), bPIEActive);
+        if (bPIEActive)
+        {
+            Result->SetNumberField(TEXT("pie_instance"), Pie.PieInstance);
+            Result->SetBoolField(TEXT("pie_instance_requested"), bInstanceGiven);
+        }
 
         if (!FSlateApplication::IsInitialized())
         {
@@ -405,6 +511,26 @@ namespace MCPPieInput
             const TSharedPtr<SWidget> FocusTarget = Pie.Widget;
             bFocusChanged = App.SetUserFocus(UserIndex, FocusTarget, EFocusCause::SetDirectly);
         }
+        const TSharedPtr<SWindow> PieWindow = App.FindWidgetWindow(Pie.Widget.ToSharedRef());
+
+        // A named instance: a Slate key goes to whatever holds keyboard focus, so the key reaches
+        // that instance only if focus is inside its viewport now. Never send it anywhere else.
+        if (bInstanceGiven && !IsFocusInsideViewport(Pie.Widget, UserIndex))
+        {
+            TSharedPtr<FJsonObject> Err = FMCPCommonUtils::CreateErrorResponse(
+                FString::Printf(TEXT("Keyboard focus is outside PIE instance %d's viewport (on '%s'), so the key would go elsewhere. Nothing was sent."),
+                    Pie.PieInstance, *FocusedWidgetType(UserIndex)),
+                EMCPErrorCode::EngineBusy,
+                TEXT("Omit focus_viewport (the viewport is focused when focus is outside it) or pass focus_viewport:true; or use injection:\"player_controller\"."));
+            Err->SetNumberField(TEXT("pie_instance"), Pie.PieInstance);
+            Err->SetBoolField(TEXT("focus_changed"), bFocusChanged);
+            Err->SetStringField(TEXT("focused_widget"), FocusedWidgetType(UserIndex));
+            if (const TSharedPtr<FJsonObject> WindowObj = Internal::DescribeWindow(PieWindow))
+            {
+                Err->SetObjectField(TEXT("pie_window"), WindowObj);
+            }
+            return Err;
+        }
 
         // Is this key one of the editor's own play-session shortcuts (Stop = Escape
         // by default)? Only a key DOWN triggers them. With game_only the matching
@@ -444,6 +570,10 @@ namespace MCPPieInput
 
         Result->SetStringField(TEXT("injection"), TEXT("slate"));
         Result->SetBoolField(TEXT("handled"), bHandled);
+        if (const TSharedPtr<FJsonObject> WindowObj = Internal::DescribeWindow(PieWindow))
+        {
+            Result->SetObjectField(TEXT("pie_window"), WindowObj);
+        }
         Result->SetBoolField(TEXT("focus_changed"), bFocusChanged);
         Result->SetBoolField(TEXT("focus_was_in_game"), bFocusWasInside);
         Result->SetStringField(TEXT("focused_widget"), FocusedWidgetType(UserIndex));

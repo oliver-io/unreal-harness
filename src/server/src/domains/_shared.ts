@@ -142,6 +142,12 @@ export const PLUGIN_PROTOCOL = {
    * ULandscapeSubsystem::Tick crash. GATED: an older binary answers "Unknown command".
    */
   landscapeAuthoring: 16,
+  /**
+   * pie_send_mouse / pie_send_keystrokes pie_instance — the PIE world to send to (GAP-120, the
+   * input tools only); the mouse event is refused when Slate would deliver it to another window.
+   * GATED: an older binary ignores the parameter and sends to the first PIE world with a viewport.
+   */
+  pieInputInstance: 17,
 } as const;
 
 /**

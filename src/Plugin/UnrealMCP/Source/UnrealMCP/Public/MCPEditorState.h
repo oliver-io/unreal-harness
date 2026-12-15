@@ -112,8 +112,16 @@ namespace MCPEditorState
 	 *       (Private/Commands/MCPLandscapeCommands_Create.cpp / _Delete.cpp). An older binary
 	 *       answers "Unknown command", so the server refuses both tools below this level with
 	 *       feature_disabled.
+	 *  17 — pie_send_mouse / pie_send_keystrokes `pie_instance`: the PIE world to send to, by
+	 *       FWorldContext::PIEInstance (Private/Commands/MCPPieInput_Internal.h
+	 *       ResolveRequestedPieInstance). The mouse event is mapped through that instance's window
+	 *       and refused (engine_busy, window_covered) when Slate would hand it to another window
+	 *       (captor or hit test); a key is refused when keyboard focus is outside that instance's
+	 *       viewport. Results report pie_instance / pie_window / receiving_window / event_route. An
+	 *       older binary ignores the parameter and sends to the first PIE world with a viewport, so
+	 *       the server refuses it below this level with feature_disabled.
 	 */
-	constexpr int32 PluginProtocol = 16;
+	constexpr int32 PluginProtocol = 17;
 
 	/**
 	 * Bind whatever can be bound right now. Idempotent — call it at subsystem

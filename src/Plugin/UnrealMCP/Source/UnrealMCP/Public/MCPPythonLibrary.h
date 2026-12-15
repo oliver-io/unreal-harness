@@ -155,4 +155,33 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, Category = "MCP|Python")
 	static FString ReadRenderTargetSamplesHex(UTextureRenderTarget2D* RenderTarget, int32 Stride);
+
+	/**
+	 * Have the engine bring every streamed texture / mesh to the mips it currently wants, and
+	 * wait for that — at most TimeLimitSeconds. Returns how many are STILL IN FLIGHT when it
+	 * comes back: 0 = everything asked for is resident (GAP-139).
+	 *
+	 * This is the engine's own "wait for streaming" step (IStreamingManager::Get()
+	 * .StreamAllResources — the automation framework's FStreamAllResourcesLatentCommand and
+	 * UEngine::PerformanceCapture call the same): flush the render thread, update streaming
+	 * for ALL assets (not the per-frame subset), then block until no asset's requested mips
+	 * differ from its resident mips, or the limit passes. Mip fading is off for those updates
+	 * and put back. Each call writes one "Blocking on texture streaming: N ms (K still in
+	 * flight)" line to LogContentStreaming when it waited at all.
+	 *
+	 * For a script that would otherwise sleep a fixed time after asking for textures
+	 * (prestream, forced full load, a level just opened) before rendering: call it until it
+	 * answers 0 a few times in a row — the streamer decides what it wants over several frames,
+	 * so one 0 right after the request is not proof.
+	 *
+	 * TimeLimitSeconds is clamped to 0.01 .. 30: the engine reads 0 as "use the map-load limit"
+	 * (5 s by default, [TextureStreaming] LoadMapTimeLimit), and the game thread — the whole
+	 * editor — is blocked for the wait, so a single call stays short of a tool-call timeout.
+	 *
+	 * Returns -1 and waits for nothing when there is no engine, when it is not called on the
+	 * game thread, or while asset streaming is suspended (the engine's wait loop would trip an
+	 * ensure there).
+	 */
+	UFUNCTION(BlueprintCallable, Category = "MCP|Python")
+	static int32 StreamAllResources(float TimeLimitSeconds);
 };

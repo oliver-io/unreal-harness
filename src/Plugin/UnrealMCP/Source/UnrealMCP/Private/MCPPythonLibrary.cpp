@@ -2,12 +2,14 @@
 
 #include "Commands/MCPPieInput_Internal.h"
 #include "Components/Widget.h"
+#include "ContentStreaming.h"
 #include "Engine/Engine.h"
 #include "Engine/EngineBaseTypes.h"
 #include "Engine/TextureRenderTarget2D.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "Layout/Geometry.h"
+#include "RenderAssetUpdate.h"
 #include "Slate/SceneViewport.h"
 #include "TextureResource.h"
 #include "UnrealClient.h"
@@ -275,4 +277,19 @@ FString UMCPPythonLibrary::ReadRenderTargetSamplesHex(UTextureRenderTarget2D* Re
 		Hex.AppendChar(HexDigits[Pixel.B & 15]);
 	}
 	return Hex;
+}
+
+int32 UMCPPythonLibrary::StreamAllResources(float TimeLimitSeconds)
+{
+	// IsAssetStreamingSuspended: FRenderAssetStreamingManager::BlockTillAllRequestsFinished loops on
+	// `ensure(!IsAssetStreamingSuspended())` — asked while suspended it would log an ensure and
+	// wait for nothing; refuse instead.
+	if (!GEngine || !IsInGameThread() || IsAssetStreamingSuspended())
+	{
+		return -1;
+	}
+	// 0 means "the map-load limit" to the engine, not "do not wait"; and the wait blocks the
+	// game thread, so it is kept well under a tool call's timeout.
+	const float TimeLimit = FMath::Clamp(TimeLimitSeconds, 0.01f, 30.0f);
+	return IStreamingManager::Get().StreamAllResources(TimeLimit);
 }

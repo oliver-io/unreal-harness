@@ -5,6 +5,15 @@ same change that alters behavior.
 
 ## Unreleased
 
+- **GAP-140 (2026-12-15)** — `pie_send_mouse` / `pie_send_keystrokes` gain `pie_instance` (non-negative integer,
+  `pie_get_state` `worlds[].pie_instance`): send to that PIE world; the mouse event is refused by the plugin when Slate
+  would deliver it to another window ("click point covered by another window", `window_covered`). Forwarded only when
+  given (omitted = the old payload, no protocol probe); refused below plugin protocol 17
+  (`PLUGIN_PROTOCOL.pieInputInstance`, `feature_disabled`, nothing sent). `pie_send_mouse` is now a `defineTool` (same
+  wire command). `pie_start` / `pie_get_state` descriptions updated (GAP-120 partial). Tests:
+  `test/pie_input_instance.test.ts`. `tool_schemas.json` regenerated. Needs the plugin full build (protocol 17) +
+  server restart.
+
 - **GAP-136 (2026-12-13)** — new tools `landscape_create_from_heightmap {label, width, height, heightmap_path | heights,
   visibility_path? | visibility?, quads_per_section?, sections_per_component?, location?, rotation?, scale?, material?,
   paint_layers?, grid_size_components?, dry_run}` (a new landscape through `ALandscapeProxy::Import`, the editor's own
