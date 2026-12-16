@@ -7,7 +7,6 @@
 #include "Engine/HitResult.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
-#include "HAL/IConsoleManager.h"
 
 // Engine references (UE 5.7), read before writing this file:
 //   - Runtime/Engine/Classes/Engine/World.h: `bool LineTraceSingleByChannel(FHitResult& OutHit, const FVector& Start,
@@ -21,7 +20,7 @@
 //     last usable channel - a trace on it only ever touches (CollisionQueryFilterCallback.cpp), so it is refused.
 
 //
-// Engine references for mcp.Trace.Parallel (UE 5.7), read before writing the parallel path:
+// Engine references for tracing on worker threads (UE 5.7), read before writing FMCPTraceBatch::Run:
 //   - Runtime/Core/Public/Async/ParallelFor.h:543: `void ParallelFor(const TCHAR* DebugName, int32 Num, int32 MinBatchSize,
 //     TFunctionRef<void(int32)> Body, EParallelForFlags Flags = EParallelForFlags::None)` - returns when every index ran.
 //   - `UWorld::LineTraceSingleByChannel` is `FPhysicsInterface::RaycastSingle(this, ...)` and nothing else
@@ -36,21 +35,16 @@
 //     `FHitResult::GetActor()` = `HitObjectHandle.FetchActor()` (HitResult.h:211-214) "can only be used on the game
 //     thread" (ActorInstanceHandle.h:19-30).
 //
-// What runs where when mcp.Trace.Parallel is 1:
+// What runs where:
 //   on worker threads (ParallelFor, the game thread waits inside it): for each line, its start and end (plain vector
 //     arithmetic on values copied before the loop) and ONE call of `World->LineTraceSingleByChannel` into that line's own
 //     FHitResult slot, with the batch's one FCollisionQueryParams (built on the game thread before the loop, only read
 //     afterwards). Nothing else: no FName is made, no actor or component is looked up, no hit result is read.
 //   on the game thread, after each block of lines, in line order: `Hit.GetActor()`, the mask lookup, and the bit text.
-// The same lines, the same parameters, the same per-line expression for the answer, the same order in the text.
-
-// 0 (default): the lines of a call are traced one after another on the game thread, as since this library exists.
-// 1: as described above. Default 0 until a caller has compared the two on its own data (same call both ways, and the
-//    parallel way several times: the texts must all be equal).
-static TAutoConsoleVariable<int32> CVarMCPTraceParallel(
-	TEXT("mcp.Trace.Parallel"),
-	0,
-	TEXT("UMCPTraceLibrary: 0 = lines traced one after another on the game thread (default); 1 = the same lines traced on worker threads, actor lookups and the text on the game thread."));
+// This is the only way the lines are traced. Until 2026-12-16 a console variable (mcp.Trace.Parallel, default 0) chose
+// between it and one line after another on the game thread; a caller compared the two on 106,506,398 grid lines (one
+// town's walls, the serial text against three parallel runs, and the parallel runs against each other: all equal,
+// 174.0 s against 38.2-38.5 s) and the one-after-another loops and the variable were removed.
 
 namespace
 {
@@ -107,28 +101,18 @@ namespace
 			}
 		}
 
-		/** The line was stopped: a blocking hit, by one of the mask actors when there is a mask. */
-		bool Stopped(const FVector& Start, const FVector& End) const
-		{
-			FHitResult Hit;
-			if (!World->LineTraceSingleByChannel(Hit, Start, End, Channel, Params))
-			{
-				return false;
-			}
-			return Mask.Num() == 0 || Mask.Contains(Hit.GetActor());
-		}
-
 		/** Lines traced on worker threads per block; the block's hit results are then read on the game thread. */
 		static constexpr int32 BlockLines = 65536;
 		/** Lines per ParallelFor batch: one line is about a microsecond. */
 		static constexpr int32 MinBatchLines = 1024;
 
 		/**
-		 * The parallel way: lines 0..Lines-1 in blocks. LineOf(K, Start, End) gives line K and must only read values.
-		 * Game thread only (it is where the constructor was checked to run). Adds one bit per line to Bits, in line order.
+		 * Lines 0..Lines-1, in blocks. LineOf(K, Start, End) gives line K; it runs on worker threads and must only read
+		 * values. Game thread only (it is where the constructor was checked to run). Adds one bit per line to Bits, in
+		 * line order: 1 when the line was stopped - a blocking hit, by one of the mask actors when there is a mask.
 		 */
 		template <typename LineOfType>
-		void RunParallel(int64 Lines, const LineOfType& LineOf, FMCPBitText& Bits) const;
+		void Run(int64 Lines, const LineOfType& LineOf, FMCPBitText& Bits) const;
 	};
 
 	/** One bit per line as hex text: four lines per digit, the first in the highest bit, padded to whole bytes. */
@@ -165,7 +149,7 @@ namespace
 	};
 
 	template <typename LineOfType>
-	void FMCPTraceBatch::RunParallel(int64 Lines, const LineOfType& LineOf, FMCPBitText& Bits) const
+	void FMCPTraceBatch::Run(int64 Lines, const LineOfType& LineOf, FMCPBitText& Bits) const
 	{
 		TArray<FHitResult> Hits;
 		TArray<uint8> Blocked;
@@ -183,7 +167,7 @@ namespace
 			});
 			for (int32 K = 0; K < Num; ++K)
 			{
-				// the expression of Stopped(), on the hit the worker stored for this line
+				// stopped: the worker's trace blocked, and (with a mask) the actor it hit is a mask actor
 				Bits.Add(Blocked[K] != 0 && (Mask.Num() == 0 || Mask.Contains(Hits[K].GetActor())));
 			}
 		}
@@ -208,26 +192,13 @@ FString UMCPTraceLibrary::TraceGrid(UObject* WorldContextObject, FVector Origin,
 		return Batch.Error;
 	}
 	FMCPBitText Bits(Lines);
-	if (CVarMCPTraceParallel.GetValueOnGameThread() != 0)
+	// Line K is (I, J) = (K % CountU, K / CountU): J is the outer count, so line (i, j) is bit j * CountU + i.
+	Batch.Run(Lines, [Origin, StepU, StepV, Through, CountU](int64 K, FVector& Start, FVector& End)
 	{
-		// Line K is (I, J) = (K % CountU, K / CountU): the order of the loops below; its start is the same two expressions.
-		Batch.RunParallel(Lines, [Origin, StepU, StepV, Through, CountU](int64 K, FVector& Start, FVector& End)
-		{
-			const FVector Row = Origin + StepV * static_cast<double>(static_cast<int32>(K / CountU));
-			Start = Row + StepU * static_cast<double>(static_cast<int32>(K % CountU));
-			End = Start + Through;
-		}, Bits);
-		return Bits.Finish();
-	}
-	for (int32 J = 0; J < CountV; ++J)
-	{
-		const FVector Row = Origin + StepV * static_cast<double>(J);
-		for (int32 I = 0; I < CountU; ++I)
-		{
-			const FVector Start = Row + StepU * static_cast<double>(I);
-			Bits.Add(Batch.Stopped(Start, Start + Through));
-		}
-	}
+		const FVector Row = Origin + StepV * static_cast<double>(static_cast<int32>(K / CountU));
+		Start = Row + StepU * static_cast<double>(static_cast<int32>(K % CountU));
+		End = Start + Through;
+	}, Bits);
 	return Bits.Finish();
 }
 
@@ -252,18 +223,11 @@ FString UMCPTraceLibrary::TraceLines(UObject* WorldContextObject, const TArray<F
 		return Batch.Error;
 	}
 	FMCPBitText Bits(Starts.Num());
-	if (CVarMCPTraceParallel.GetValueOnGameThread() != 0)
+	// Line K is the pair (Starts[K], Ends[K]).
+	Batch.Run(Starts.Num(), [&Starts, &Ends](int64 K, FVector& Start, FVector& End)
 	{
-		Batch.RunParallel(Starts.Num(), [&Starts, &Ends](int64 K, FVector& Start, FVector& End)
-		{
-			Start = Starts[static_cast<int32>(K)];
-			End = Ends[static_cast<int32>(K)];
-		}, Bits);
-		return Bits.Finish();
-	}
-	for (int32 K = 0; K < Starts.Num(); ++K)
-	{
-		Bits.Add(Batch.Stopped(Starts[K], Ends[K]));
-	}
+		Start = Starts[static_cast<int32>(K)];
+		End = Ends[static_cast<int32>(K)];
+	}, Bits);
 	return Bits.Finish();
 }

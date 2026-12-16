@@ -7,10 +7,13 @@
  *   1. The header reflects both functions to Python (BlueprintCallable, not InternalUseOnly).
  *   2. The trace is the engine's first-blocking-hit line trace on the given channel, and the
  *      bit is "hit, and by a mask actor when there is a mask".
- *   3. Line order: TraceGrid's j is the outer loop, so line (i, j) is bit j * CountU + i.
+ *   3. Line order: TraceGrid's j is the outer count, so line (i, j) is bit j * CountU + i.
  *   4. Every refusal is an "error: " text returned before any trace.
  *   5. The bit text: four lines per hex digit, first line in the highest bit, padded to bytes —
  *      checked against a TypeScript copy of the packing.
+ *   6. One way to trace: the lines run on worker threads (ParallelFor), each into its own hit
+ *      slot; the hit's actor is read on the game thread afterwards, in line order. No console
+ *      variable and no second loop chooses another way.
  */
 
 import { describe, expect, test } from "bun:test";
@@ -51,33 +54,33 @@ describe("UMCPTraceLibrary (C++ source contract)", () => {
   });
 
   test("the trace is the first blocking hit on the channel; the bit is hit-by-a-mask-actor", () => {
-    expect(IMPL).toContain("if (!World->LineTraceSingleByChannel(Hit, Start, End, Channel, Params))");
-    expect(IMPL).toContain("return Mask.Num() == 0 || Mask.Contains(Hit.GetActor());");
+    expect(IMPL).toContain("Blocked[K] = World->LineTraceSingleByChannel(Hits[K], Start, End, Channel, Params) ? 1 : 0;");
+    expect(IMPL).toContain("Bits.Add(Blocked[K] != 0 && (Mask.Num() == 0 || Mask.Contains(Hits[K].GetActor())));");
     expect(IMPL).toContain("Params.AddIgnoredActor(Actor);");
     expect(IMPL).toContain("Channel = static_cast<ECollisionChannel>(InChannel);");
   });
 
   test("TraceGrid: line (i, j) starts at Origin + i StepU + j StepV, ends + Through, j outermost", () => {
     const b = body("FString UMCPTraceLibrary::TraceGrid");
-    const outer = b.indexOf("for (int32 J = 0; J < CountV; ++J)");
-    const inner = b.indexOf("for (int32 I = 0; I < CountU; ++I)");
-    expect(outer).toBeGreaterThan(-1);
-    expect(inner).toBeGreaterThan(outer);
-    expect(b).toContain("const FVector Row = Origin + StepV * static_cast<double>(J);");
-    expect(b).toContain("const FVector Start = Row + StepU * static_cast<double>(I);");
-    expect(b).toContain("Bits.Add(Batch.Stopped(Start, Start + Through));");
+    expect(b).toContain("const int64 Lines = static_cast<int64>(CountU) * static_cast<int64>(CountV);");
+    expect(b).toContain("Batch.Run(Lines, [Origin, StepU, StepV, Through, CountU](int64 K, FVector& Start, FVector& End)");
+    expect(b).toContain("const FVector Row = Origin + StepV * static_cast<double>(static_cast<int32>(K / CountU));");
+    expect(b).toContain("Start = Row + StepU * static_cast<double>(static_cast<int32>(K % CountU));");
+    expect(b).toContain("End = Start + Through;");
   });
 
   test("TraceLines: one line per pair, in order", () => {
     const b = body("FString UMCPTraceLibrary::TraceLines");
-    expect(b).toContain("for (int32 K = 0; K < Starts.Num(); ++K)");
-    expect(b).toContain("Bits.Add(Batch.Stopped(Starts[K], Ends[K]));");
+    expect(b).toContain("Batch.Run(Starts.Num(), [&Starts, &Ends](int64 K, FVector& Start, FVector& End)");
+    expect(b).toContain("Start = Starts[static_cast<int32>(K)];");
+    expect(b).toContain("End = Ends[static_cast<int32>(K)];");
   });
 
   test("every refusal is an error text returned before the first trace", () => {
     for (const sig of ["FString UMCPTraceLibrary::TraceGrid", "FString UMCPTraceLibrary::TraceLines"]) {
       const b = body(sig);
-      const firstTrace = b.indexOf("Batch.Stopped(");
+      const firstTrace = b.indexOf("Batch.Run(");
+      expect(firstTrace).toBeGreaterThan(-1);
       const refusals = [...b.matchAll(/return (FString::Printf\(TEXT\("error: |TEXT\("error: |Batch\.Error;)/g)];
       expect(refusals.length).toBeGreaterThanOrEqual(3);
       for (const r of refusals) expect(r.index!).toBeLessThan(firstTrace);
@@ -98,5 +101,21 @@ describe("UMCPTraceLibrary (C++ source contract)", () => {
     expect(pack([false, false, false, true, true])).toBe("18");
     expect(pack([true, true, true, true, true, true, true, true, true])).toBe("ff80");
     expect(pack(new Array(8).fill(false))).toBe("00");
+  });
+
+  test("one way to trace: worker threads per block, the actor read on the game thread in line order", () => {
+    const run = body("void FMCPTraceBatch::Run(int64 Lines, const LineOfType& LineOf, FMCPBitText& Bits) const");
+    const workers = run.indexOf('ParallelFor(TEXT("MCPTraceBatch"), Num, MinBatchLines,');
+    const read = run.indexOf("for (int32 K = 0; K < Num; ++K)");
+    expect(workers).toBeGreaterThan(-1);
+    expect(read).toBeGreaterThan(workers);
+    expect(run).toContain("for (int64 First = 0; First < Lines; First += BlockLines)");
+    expect(run).toContain("LineOf(First + K, Start, End);");
+    // the worker body ends before the game-thread read: no GetActor inside it
+    expect(run.slice(workers, read)).not.toContain("GetActor");
+    expect(IMPL.match(/LineTraceSingleByChannel\(H/g)!.length).toBe(1);
+    expect(IMPL).not.toContain("TAutoConsoleVariable");
+    expect(IMPL).not.toContain("IConsoleManager");
+    expect(IMPL).not.toContain("GetValueOnGameThread");
   });
 });
