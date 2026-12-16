@@ -104,8 +104,59 @@ namespace
             TEXT("            raise RuntimeError('mcp_rename: ' + _e)"),
             TEXT("        return obj"),
             TEXT("    return mcp_pie_world, mcp_pie_spawn_actor, mcp_widget_rect, mcp_rename"),
+            // GAP-138 - the object the engine hands out for `unreal.<Class>.<static function>`
+            // (type "builtin_function_or_method_with_closure", engine PyMethodWithClosure.cpp) is
+            // 40 bytes long, but its type is given PyCFunction_Type as base (line 483 there, "a
+            // hack so that the doc gen code will think this is a built-in function") and so
+            // inherits that type's weak-reference list offset: 40, the first byte AFTER the
+            // object. Python's cyclic collector reads that slot for every collected object whose
+            // type supports weak references (gcmodule.c handle_weakrefs). A script that keeps
+            // such an object in a name (`read = unreal.SomeLibrary.some_function`) puts it into
+            // this wrapper's reference cycle (function -> globals -> function); some call later
+            // the collector takes the cycle, reads whatever lies behind the object as a list of
+            // weak references and clears them: the editor dies inside python311.dll.
+            // The guard, once per interpreter: when the type claims a weak-reference slot that
+            // is not inside its instances, the claim is withdrawn (offset 0 = no weak
+            // references - none can ever have been made safely). It acts ONLY on the defect in
+            // the shape it was measured in: the type of that name, claiming exactly the offset
+            // the built-in function type has (the inherited claim), outside its own size; and
+            // the field is found by its index in the type object and written only after that
+            // index reads back __basicsize__ and __weakrefoffset__ correctly for this type AND
+            // four reference types. Anything else - another engine or Python version, another
+            // layout - changes nothing. The outcome is kept in sys._mcp_method_type_guard
+            // ('not needed' | 'fixed' | 'left alone: ...' | 'failed: ...') and, unless it is
+            // 'not needed', written to the log once.
+            TEXT("def _mcp_guard_method_type(_u):"),
+            TEXT("    _st = _mcp_sys.__dict__.get('_mcp_method_type_guard')"),
+            TEXT("    if _st is not None:"),
+            TEXT("        return _st"),
+            TEXT("    _st = 'not needed'"),
+            TEXT("    try:"),
+            TEXT("        import ctypes as _c, types as _t"),
+            TEXT("        _T = type(_u.SystemLibrary.get_engine_version)"),
+            TEXT("        _p = _c.sizeof(_c.c_void_p)"),
+            TEXT("        if _T.__weakrefoffset__ > 0 and _T.__weakrefoffset__ + _p > _T.__basicsize__:"),
+            TEXT("            def _rd(_o, _k):"),
+            TEXT("                return _c.c_ssize_t.from_address(id(_o) + _k * _p).value"),
+            TEXT("            if _T.__name__ != 'builtin_function_or_method_with_closure' or _T.__weakrefoffset__ != _t.BuiltinFunctionType.__weakrefoffset__:"),
+            TEXT("                _st = 'left alone: %s (size %d) claims a weak-reference slot at %d, outside itself, but not in the shape this guard knows' % (_T.__name__, _T.__basicsize__, _T.__weakrefoffset__)"),
+            TEXT("            elif not all(_rd(_r, 4) == _r.__basicsize__ and _rd(_r, 26) == _r.__weakrefoffset__ for _r in (_T, _t.FunctionType, _t.BuiltinFunctionType, type, dict)):"),
+            TEXT("                _st = 'left alone: the type object layout of this Python is not the one this guard knows'"),
+            TEXT("            else:"),
+            TEXT("                _c.c_ssize_t.from_address(id(_T) + 26 * _p).value = 0"),
+            TEXT("                _st = 'fixed' if _T.__weakrefoffset__ == 0 else 'failed: the write had no effect'"),
+            TEXT("    except Exception as _x:"),
+            TEXT("        _st = 'failed: %r' % (_x,)"),
+            TEXT("    _mcp_sys.__dict__['_mcp_method_type_guard'] = _st"),
+            TEXT("    if _st != 'not needed':"),
+            TEXT("        try:"),
+            TEXT("            (_u.log if _st == 'fixed' else _u.log_warning)('MCP python runner (GAP-138): weak-reference claim of the engine type for functions of unreal classes: ' + _st)"),
+            TEXT("        except Exception:"),
+            TEXT("            pass"),
+            TEXT("    return _st"),
             TEXT("try:"),
             TEXT("    import unreal as _mcp_unreal"),
+            TEXT("    _mcp_guard_method_type(_mcp_unreal)"),
             TEXT("    _mcp_globals.setdefault('unreal', _mcp_unreal)"),
             TEXT("    _mcp_globals['mcp_pie_world'], _mcp_globals['mcp_pie_spawn_actor'], _mcp_globals['mcp_widget_rect'], _mcp_globals['mcp_rename'] = _mcp_make_helpers(_mcp_unreal)"),
             TEXT("except ImportError:"),

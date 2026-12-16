@@ -3237,7 +3237,7 @@ done by hand against a different project's editor.
   `[(p.r, p.g, p.b) for p in px[::8]] == [(b[i], b[i+1], b[i+2]) for i in range(0, len(b), 3)]`; an `RTF_RGBA16F` target
   answers `error: … pixel format PF_FloatRGBA …`; stride 0 answers `error: stride is 0 …`.
 
-## GAP-138 — editor crash inside `python311.dll` at the start of a LATER `editor_python_run` call, after a script kept a function of an unreal class in a name — OPEN 2026-12-15 (engine defect; rule documented, harness guard held until the numbers are read in a running editor)
+## GAP-138 — editor crash inside `python311.dll` at the start of a LATER `editor_python_run` call, after a script kept a function of an unreal class in a name — FIXED 2026-12-15 in the harness (guard in the runner wrapper; uncompiled; plugin build — `MCPPythonRunner.cpp` body only); the engine defect itself stays an owner item
 - **Symptom (consumer project, 2026-12-15):** a capture script was changed to read through GAP-137's
   `read_render_target_samples_hex`, bound once at the top: `_HEX_READ = getattr(unreal.MCPPythonLibrary,
   'read_render_target_samples_hex', None)`. The first call of an editor session ran and passed its own comparison with
@@ -3267,9 +3267,22 @@ done by hand against a different project's editor.
   classes kept in a script's names survive collection in a later call": it reads the two numbers first and FAILS
   without going further when the slot is outside the object, so it never crashes the editor it is attached to; on a
   protected or corrected engine it keeps 256 such functions in one call and collects in the next.
-- **Held (harness):** a guard in the runner's wrapper that withdraws the out-of-object claim once per interpreter. It
-  goes in only after the numbers above are read in a running editor and the two-call reproduction crashes before it and
-  passes after it.
+- **Fix (harness):** the wrapper every `editor_python_run` / `editor_console_exec py` call runs through
+  (`MCPPythonRunner.cpp` `BuildWrapperSource`) defines `_mcp_guard_method_type` and calls it right after
+  `import unreal`, before the script: once per interpreter, when that type claims a weak-reference slot that is not
+  inside its instances, the claim is withdrawn (`tp_weaklistoffset` = 0: the type takes no weak references, which is
+  what its 40 bytes can honestly offer). It acts only on the defect in its measured shape (the type of that name,
+  claiming exactly the built-in function type's offset, outside its own size), finds the field by index and writes only
+  after the same index reads back `__basicsize__` and `__weakrefoffset__` for this type and four reference types;
+  anything else changes nothing. Outcome in `sys._mcp_method_type_guard` (`'fixed'`, `'not needed'`, `'left alone: …'`,
+  `'failed: …'`), logged once unless `'not needed'`. Not covered: Python that runs before the first runner call of the
+  session (the editor's own Python console, start-up scripts); a plugin binary built before this.
+- **Tests:** `test/python_method_guard.test.ts` (wrapper order; the guard run in a real interpreter against stand-in
+  types: healthy left alone, the measured shape withdrawn and only that field changed, another shape left alone and
+  reported, done once and logged once, failure reported not raised; the two field indices on the local interpreter).
+- **Verify live (after the plugin build):** `1_diag`-style call: `import sys, unreal; T =
+  type(unreal.SystemLibrary.get_engine_version); print(sys._mcp_method_type_guard, T.__basicsize__, T.__weakrefoffset__)`
+  → `fixed 40 0`; then the live test's three calls.
 - **Owner item (engine source, not the harness's to change):** give `FPyCFunctionWithClosureObject` the two trailing
   members its claimed base has (`PyObject* m_weakreflist; vectorcallfunc vectorcall;`, initialised to null in `New`),
   or stop borrowing `PyCFunction_Type` as base.
