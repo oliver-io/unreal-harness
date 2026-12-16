@@ -39,6 +39,7 @@ import { ik_rigTools } from "./domains/ik_rig.ts";
 import { inputTools } from "./domains/input.ts";
 import { kinematicsTools } from "./domains/kinematics.ts";
 import { landscapeTools } from "./domains/landscape.ts";
+import { virtualTextureTools } from "./domains/virtualtexture.ts";
 import { levelTools } from "./domains/level.ts";
 import { materialTools } from "./domains/material.ts";
 import { meshTools } from "./domains/mesh.ts";
@@ -80,6 +81,7 @@ const ALL_DOMAINS = [
   inputTools,
   kinematicsTools,
   landscapeTools,
+  virtualTextureTools,
   levelTools,
   withMaterialAliases(materialTools),
   meshTools,

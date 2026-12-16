@@ -71,6 +71,7 @@ export const PIE_BLOCKED: ReadonlySet<string> = new Set([
   "ik_retarget_set_rigs", "ik_retarget_set_root_motion_settings", "input_create",
   "input_add_mapping",
   "landscape_create_from_heightmap", "landscape_delete",
+  "landscape_set_virtual_textures", "rvt_create", "rvt_volume_fit",
   "level_new", "level_save", "level_save_as", "level_load",
   "editor_build_reflection_captures",
   "material_add_expression", "material_apply_to_actor",

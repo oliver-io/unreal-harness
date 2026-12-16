@@ -20,7 +20,7 @@ const DOMAIN_PREFIXES = [
   "widget", "statetree", "eqs", "tag", "gas", "asset", "editor", "pie",
   "class", "enum", "ai", "reflection", "mesh", "physics", "kinematics",
   "input", "struct", "datatable", "dataasset", "mpc", "scene", "level",
-  "landscape", "foliage", "project", "catalog", "code", "result", "pcg",
+  "landscape", "rvt", "foliage", "project", "catalog", "code", "result", "pcg",
   "video", "stream", "navigation",
 ].sort((a, b) => b.length - a.length);
 

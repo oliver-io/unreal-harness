@@ -459,6 +459,8 @@ bool FMCPCommonUtils::IsBlockedDuringPie(const FString& CommandType)
 
         // ── Landscape authoring (editor-world landscapes only) ────────────
         TEXT("landscape_create_from_heightmap"), TEXT("landscape_delete"),
+        // ── Runtime virtual textures (asset creation + editor-world actors) ─
+        TEXT("rvt_create"), TEXT("rvt_volume_fit"), TEXT("landscape_set_virtual_textures"),
         TEXT("merge_bones_into_skeleton"), TEXT("merge_bones_into_skeletal_mesh"),
         TEXT("mesh_build_bend_chain"),
 

@@ -806,6 +806,27 @@ TSharedPtr<FJsonObject> FMaterialExpressionManager::AddExpression(
 		NewExpr = Expr;
 	}
 	// -----------------------------------------------------------------------
+	// RuntimeVirtualTextureOutput — the custom-output node a material needs to be
+	// drawn into a Runtime Virtual Texture at all (the RVT shaders compile only for a
+	// material that has one: RuntimeVirtualTextureRender.cpp:567-571). Inputs BaseColor,
+	// Specular, Roughness, Normal, WorldHeight, Opacity, Mask, Displacement, Mask4
+	// (MaterialExpressionRuntimeVirtualTextureOutput.h:16-50) are wired with
+	// material_connect by name. Normal is written as given and read back as a WORLD
+	// space normal (VirtualTextureMaterial.usf:97, :108), so feed it PixelNormalWS —
+	// the second type added here — not a tangent-space normal map.
+	// The output class is not exported from Engine (no MinimalAPI on its UCLASS), so
+	// both classes are found by path instead of StaticClass().
+	// -----------------------------------------------------------------------
+	else if (ExprType.Equals(TEXT("RuntimeVirtualTextureOutput"), ESearchCase::IgnoreCase) ||
+	         ExprType.Equals(TEXT("PixelNormalWS"), ESearchCase::IgnoreCase))
+	{
+		const TCHAR* ClassPath = ExprType.Equals(TEXT("PixelNormalWS"), ESearchCase::IgnoreCase)
+			? TEXT("/Script/Engine.MaterialExpressionPixelNormalWS")
+			: TEXT("/Script/Engine.MaterialExpressionRuntimeVirtualTextureOutput");
+		UClass* ExprClass = FindObject<UClass>(nullptr, ClassPath);
+		NewExpr = ExprClass ? CreateBaseExpression(Material, ExprClass, PosX, PosY, Desc) : nullptr;
+	}
+	// -----------------------------------------------------------------------
 	// Unknown
 	// -----------------------------------------------------------------------
 	else

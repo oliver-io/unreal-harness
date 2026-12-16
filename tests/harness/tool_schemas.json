@@ -2091,6 +2091,18 @@
     ],
     "required": []
   },
+  "landscape_set_virtual_textures": {
+    "kwargs": [
+      "actor_name",
+      "virtual_textures",
+      "draw_in_main_pass",
+      "dry_run"
+    ],
+    "required": [
+      "actor_name",
+      "virtual_textures"
+    ]
+  },
   "level_inspect": {
     "kwargs": [],
     "required": []
@@ -3265,6 +3277,44 @@
     ],
     "required": [
       "handle"
+    ]
+  },
+  "rvt_create": {
+    "kwargs": [
+      "asset_path",
+      "material_type",
+      "tile_count",
+      "tile_size",
+      "tile_border_size",
+      "remove_low_mips",
+      "compress_textures",
+      "use_low_quality_compression",
+      "adaptive",
+      "continuous_update",
+      "dry_run"
+    ],
+    "required": [
+      "asset_path"
+    ]
+  },
+  "rvt_inspect": {
+    "kwargs": [
+      "asset_path"
+    ],
+    "required": []
+  },
+  "rvt_volume_fit": {
+    "kwargs": [
+      "virtual_texture",
+      "bounds_actor",
+      "label",
+      "expand_bounds",
+      "snap_to_landscape",
+      "dry_run"
+    ],
+    "required": [
+      "virtual_texture",
+      "bounds_actor"
     ]
   },
   "scene_brief": {

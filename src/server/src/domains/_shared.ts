@@ -148,6 +148,14 @@ export const PLUGIN_PROTOCOL = {
    * GATED: an older binary ignores the parameter and sends to the first PIE world with a viewport.
    */
   pieInputInstance: 17,
+  /**
+   * rvt_create / rvt_inspect / rvt_volume_fit / landscape_set_virtual_textures — a
+   * RuntimeVirtualTexture asset, its volume and the landscape list that draws into it; and
+   * material_add_expression RuntimeVirtualTextureOutput / PixelNormalWS (ungated: an older
+   * binary answers "Unknown expression type" itself). GATED: an older binary answers
+   * "Unknown command".
+   */
+  runtimeVirtualTextures: 18,
 } as const;
 
 /**

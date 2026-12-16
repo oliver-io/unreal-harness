@@ -33,6 +33,7 @@
 #include "Commands/MCPInspectionCommands.h"
 #include "Commands/MCPSceneCommands.h"
 #include "Commands/MCPLandscapeCommands.h"
+#include "Commands/MCPVirtualTextureCommands.h"
 #include "Commands/MCPFoliageCommands.h"
 #include "Commands/MCPAssetFactoryCommands.h"
 #include "Commands/MCPWidgetCommands.h"
@@ -193,6 +194,7 @@ private:
 	TSharedPtr<FMCPInspectionCommands> InspectionCommands;
 	TSharedPtr<FMCPSceneCommands> SceneCommands;
 	TSharedPtr<FMCPLandscapeCommands> LandscapeCommands;
+	TSharedPtr<FMCPVirtualTextureCommands> VirtualTextureCommands;
 	TSharedPtr<FMCPFoliageCommands> FoliageCommands;
 	TSharedPtr<FMCPAssetFactoryCommands> AssetFactoryCommands;
 	TSharedPtr<FMCPWidgetCommands> WidgetCommands;

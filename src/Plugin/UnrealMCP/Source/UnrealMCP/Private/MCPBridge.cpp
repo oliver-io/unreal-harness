@@ -282,6 +282,7 @@ UMCPBridge::UMCPBridge()
     InspectionCommands = MakeShared<FMCPInspectionCommands>();
     SceneCommands = MakeShared<FMCPSceneCommands>();
     LandscapeCommands = MakeShared<FMCPLandscapeCommands>();
+    VirtualTextureCommands = MakeShared<FMCPVirtualTextureCommands>();
     FoliageCommands = MakeShared<FMCPFoliageCommands>();
     AssetFactoryCommands = MakeShared<FMCPAssetFactoryCommands>();
     WidgetCommands = MakeShared<FMCPWidgetCommands>();
@@ -317,6 +318,7 @@ UMCPBridge::~UMCPBridge()
     InspectionCommands.Reset();
     SceneCommands.Reset();
     LandscapeCommands.Reset();
+    VirtualTextureCommands.Reset();
     FoliageCommands.Reset();
     AssetFactoryCommands.Reset();
     WidgetCommands.Reset();
@@ -1045,6 +1047,14 @@ FString UMCPBridge::ExecuteCommand(const FString& InCommandType, const TSharedPt
                      CommandType == TEXT("landscape_delete"))
             {
                 ResultJson = LandscapeCommands->HandleCommand(CommandType, Params);
+            }
+            // Runtime Virtual Texture Commands — asset, volume, landscape binding (protocol 18)
+            else if (CommandType == TEXT("rvt_create") ||
+                     CommandType == TEXT("rvt_inspect") ||
+                     CommandType == TEXT("rvt_volume_fit") ||
+                     CommandType == TEXT("landscape_set_virtual_textures"))
+            {
+                ResultJson = VirtualTextureCommands->HandleCommand(CommandType, Params);
             }
             // Foliage Commands — read-only inspection (GAPS #14)
             else if (CommandType == TEXT("foliage_inspect"))

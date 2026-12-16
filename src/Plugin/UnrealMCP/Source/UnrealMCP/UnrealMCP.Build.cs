@@ -107,6 +107,7 @@ public class UnrealMCP : ModuleRules
 				"Projects",
 				"AssetRegistry",
 				"AssetTools",
+				"VirtualTexturingEditor", // RuntimeVirtualTexture::SetBounds (rvt_volume_fit)
 				"AudioEditor",        // USoundFactory (asset_import_audio → USoundWave)
 				"EngineSettings", // UGameMapsSettings (project_context tool, todo/3_multi_res_inspection.md)
 				"UMGEditor",      // UWidgetBlueprint, UWidgetBlueprintFactory (todo/7_widget_umg.md)

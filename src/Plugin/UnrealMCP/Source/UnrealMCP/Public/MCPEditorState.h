@@ -120,8 +120,15 @@ namespace MCPEditorState
 	 *       viewport. Results report pie_instance / pie_window / receiving_window / event_route. An
 	 *       older binary ignores the parameter and sends to the first PIE world with a viewport, so
 	 *       the server refuses it below this level with feature_disabled.
+	 *  18 — rvt_create / rvt_inspect / rvt_volume_fit / landscape_set_virtual_textures: a
+	 *       RuntimeVirtualTexture asset, the volume that places it (fitted with the editor's own
+	 *       Set Bounds) and the landscape list that draws into it
+	 *       (Private/Commands/MCPVirtualTextureCommands.cpp); and material_add_expression
+	 *       expression_type RuntimeVirtualTextureOutput / PixelNormalWS. An older binary answers
+	 *       "Unknown command" / "Unknown expression type", so the server refuses the four tools
+	 *       below this level with feature_disabled.
 	 */
-	constexpr int32 PluginProtocol = 17;
+	constexpr int32 PluginProtocol = 18;
 
 	/**
 	 * Bind whatever can be bound right now. Idempotent — call it at subsystem
