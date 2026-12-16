@@ -1531,12 +1531,19 @@ TSharedPtr<FJsonObject> FMCPAutomationCommands::HandleExecuteConsoleCommand(
 
 	// Non-Python console commands route normally through GEngine->Exec
 	// which dispatches via IConsoleManager.
+	// GAP-142: FStringOutputDevice does not end its lines by default (StringOutputDevice.h: bAutoEmitLineTerminator
+	// = false), so a command that prints many lines to the device it is given (rhi.DumpResourceMemory,
+	// r.DumpRenderTargetPoolMemory, ...) came back as ONE line with the rows run together. Each Log call now ends
+	// its line; line ends are "\n" in the reply and the trailing one is dropped, so a one-line answer reads as before.
 	FStringOutputDevice OutputDevice;
+	OutputDevice.SetAutoEmitLineTerminator(true);
 	GEngine->Exec(TargetWorld, *Command, OutputDevice);
 
 	TSharedPtr<FJsonObject> Result = MakeShared<FJsonObject>();
 	Result->SetStringField(TEXT("command"), Command);
-	const FString Output = OutputDevice;
+	FString Output = OutputDevice;
+	Output.ReplaceInline(TEXT("\r\n"), TEXT("\n"));
+	Output.TrimEndInline();
 	Result->SetStringField(TEXT("output"), Output);
 	Result->SetBoolField(TEXT("pie_active"), bPIEActive);
 	return Result;

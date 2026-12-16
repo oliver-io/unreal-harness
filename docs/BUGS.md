@@ -3359,3 +3359,16 @@ done by hand against a different project's editor.
 - **Verify live (after a server restart):** `curl -s http://127.0.0.1:8765/status` → `editor.pid` equals the editor's
   process id. `scripts/stop-editor`, then `/status` at once → `phase:"down"`, no `editor` key. Launch → `down` /
   `initializing` until the new editor answers, then `interactive` with another `editor.pid` and a later `sinceMs`.
+
+## GAP-142 — `editor_console_exec` returned a many-line console answer as ONE line — FIXED 2026-12-16 (plugin; needs a plugin build)
+- **Symptom (consumer project, 2026-12-16):** a probe ran `rhi.DumpResourceMemory all` through `editor_console_exec`
+  and looked for the rows in the editor log: none (the log gains only the `Cmd:` line). The rows are in the reply's
+  `output` — but as one line, every row run into the next (2,456 rows read as 1).
+- **Cause:** the handler runs `GEngine->Exec(World, Command, FStringOutputDevice)`. Commands declared with an output
+  device print to THAT device, not to the log — by design, and the reason `output` exists. `FStringOutputDevice` does
+  not end its lines unless asked (`StringOutputDevice.h`: `bAutoEmitLineTerminator = false`).
+- **Fix:** `SetAutoEmitLineTerminator(true)` on the device; in the reply line ends are `\n` and trailing white space is
+  dropped, so a one-line answer reads as it did. No protocol change.
+- **For callers:** read a console command's own text from `output`. The editor log has it only for commands that
+  print through `UE_LOG` themselves.
+- **Verified 2026-12-16** (consumer's editor build of that day): `rhi.DumpResourceMemory 5` through `editor_console_exec` answers ten lines, one resource row each.
