@@ -92,8 +92,18 @@ const get = (o: unknown, ...path: string[]): unknown => {
  * Conditions that make the numbers unstable or not what the caller probably meant. Each one
  * is a sentence an agent can act on. `raw` is the plugin's finished read.
  */
-export function sampleWarnings(raw: Record<string, unknown>, passInfo: { unavailable?: string }): string[] {
+export function sampleWarnings(
+  raw: Record<string, unknown>,
+  passInfo: { unavailable?: string; video_memory?: { frames: number; over_budget_frames: number; over_budget_mb: { median: number; max: number } } },
+): string[] {
   const w: string[] = [];
+  const vm = passInfo.video_memory;
+  if (vm && vm.over_budget_frames > 0) {
+    w.push(
+      `Video memory was over the OS budget in ${vm.over_budget_frames} of ${vm.frames} frames (median ${vm.over_budget_mb.median} MB, max ${vm.over_budget_mb.max} MB over): ` +
+        "the OS demotes video memory to system memory there, so these timings are not comparable with a sample taken within budget (video_memory{} has the numbers).",
+    );
+  }
   const start = raw.context_start;
   const end = raw.context_end;
   const frames = numArray(get(raw, "series", "frame_ms")).length;
@@ -201,6 +211,7 @@ export function sampleResult(
     zero_passes?: string[];
     csv_rows?: number;
     csv_rows_with_gpu?: number;
+    video_memory?: unknown;
     pose_capture?: Record<string, unknown>;
     include_frames?: boolean;
   },
@@ -254,6 +265,7 @@ export function sampleResult(
   if (extra.zero_passes && extra.zero_passes.length) out.zero_passes = extra.zero_passes;
   if (extra.csv_rows !== undefined) out.csv_rows = extra.csv_rows;
   if (extra.csv_rows_with_gpu !== undefined) out.csv_rows_with_gpu = extra.csv_rows_with_gpu;
+  if (extra.video_memory) out.video_memory = extra.video_memory;
   if (extra.pose_capture) out.pose_capture = extra.pose_capture;
   if (extra.include_frames) out.series = stored.series;
   return out;

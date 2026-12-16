@@ -41,7 +41,7 @@ import {
   tCritical95,
   welchDf,
 } from "../src/gpu/stats.ts";
-import { decodeCsvBytes, gpuPassSeries, parseCsvProfile } from "../src/gpu/csv.ts";
+import { decodeCsvBytes, gpuPassSeries, parseCsvProfile, videoMemory } from "../src/gpu/csv.ts";
 import {
   clearSampleStore,
   getSample,
@@ -251,6 +251,30 @@ describe("CSV profiler parser", () => {
     const gz = decodeCsvBytes(gzipSync(Buffer.from(CSV_TEXT)));
     expect(gz).toBe(CSV_TEXT);
     expect(decodeCsvBytes(Buffer.from(CSV_TEXT))).toBe(CSV_TEXT);
+  });
+
+  test("video memory: budget, used and MB over budget from the GPUMem columns; frames without a budget dropped", () => {
+    const cap = parseCsvProfile(
+      [
+        "EVENTS,FrameTime,GPUMem/LocalBudgetMB,GPUMem/LocalUsedMB",
+        ",16,0,0",
+        ",16,7000,7600",
+        ",16,7100,7600",
+        ",16,7200,7100",
+        "EVENTS,FrameTime,GPUMem/LocalBudgetMB,GPUMem/LocalUsedMB",
+        "",
+      ].join("\n"),
+    );
+    expect(videoMemory(cap)).toEqual({
+      frames: 3,
+      budget_mb: { min: 7000, median: 7100, max: 7200 },
+      used_mb: { min: 7100, median: 7600, max: 7600 },
+      over_budget_mb: { min: 0, median: 500, max: 600, last: 0 },
+      over_budget_frames: 2,
+    });
+    expect(videoMemory(parseCsvProfile(CSV_TEXT))).toBeNull();
+    const w = sampleWarnings(rawSample(), { video_memory: videoMemory(cap)! });
+    expect(w.some((x) => /over the OS budget in 2 of 3 frames \(median 500 MB, max 600 MB over\)/.test(x))).toBe(true);
   });
 
   test("GPU passes: frames without GPU data dropped, all-zero passes listed", () => {

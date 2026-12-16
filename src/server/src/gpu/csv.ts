@@ -112,6 +112,48 @@ export interface GpuPassSeries {
   gpu_columns: number;
 }
 
+export interface VideoMemory {
+  /** Frames that carried a budget (the first frames of a capture can precede the series). */
+  frames: number;
+  /** The OS budget for local (dedicated) video memory, MB: DXGI QueryVideoMemoryInfo(LOCAL).Budget. */
+  budget_mb: { min: number; median: number; max: number };
+  /** Local video memory in use by this process, MB: DXGI QueryVideoMemoryInfo(LOCAL).CurrentUsage. */
+  used_mb: { min: number; median: number; max: number };
+  /** used - budget per frame, 0 when within budget: the number of the engine's on-screen
+   *  "Video memory has been exhausted (N MB over budget)" line, which is drawn and never logged. */
+  over_budget_mb: { min: number; median: number; max: number; last: number };
+  over_budget_frames: number;
+}
+
+function minMedMax(v: number[]): { min: number; median: number; max: number } {
+  const s = [...v].sort((a, b) => a - b);
+  const mid = s.length >> 1;
+  const median = s.length % 2 ? s[mid]! : (s[mid - 1]! + s[mid]!) / 2;
+  const r = (x: number) => Math.round(x * 10) / 10;
+  return { min: r(s[0]!), median: r(median), max: r(s[s.length - 1]!) };
+}
+
+/**
+ * The video-memory budget of a capture, from the CSV profiler's "GPUMem/LocalBudgetMB" and
+ * "GPUMem/LocalUsedMB" columns (the D3D RHI sets both every frame; the category is on by
+ * default). null when the capture has no such columns (another RHI) or no frame with a budget.
+ */
+export function videoMemory(capture: CsvCapture): VideoMemory | null {
+  const b = capture.columns.indexOf("GPUMem/LocalBudgetMB");
+  const u = capture.columns.indexOf("GPUMem/LocalUsedMB");
+  if (b < 0 || u < 0) return null;
+  const rows = capture.rows.filter((r) => (r[b] ?? 0) > 0);
+  if (rows.length === 0) return null;
+  const over = rows.map((r) => Math.max(0, (r[u] ?? 0) - (r[b] ?? 0)));
+  return {
+    frames: rows.length,
+    budget_mb: minMedMax(rows.map((r) => r[b] ?? 0)),
+    used_mb: minMedMax(rows.map((r) => r[u] ?? 0)),
+    over_budget_mb: { ...minMedMax(over), last: Math.round(over[over.length - 1]! * 10) / 10 },
+    over_budget_frames: over.filter((x) => x > 0).length,
+  };
+}
+
 /** The "GPU/<stat>" columns of a capture, restricted to the frames that carried GPU data. */
 export function gpuPassSeries(capture: CsvCapture): GpuPassSeries {
   const gpuIdx: { name: string; idx: number }[] = [];

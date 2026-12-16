@@ -20,7 +20,7 @@ import type { ToolContext, ToolDef } from "../registry/types.ts";
 import { defineTool, pluginTooOld, PLUGIN_PROTOCOL } from "./_shared.ts";
 import { envelopeError, isRecord, type Envelope } from "../bridge/envelope.ts";
 import { ErrorCode } from "../bridge/errors.ts";
-import { decodeCsvBytes, gpuPassSeries, parseCsvProfile } from "../gpu/csv.ts";
+import { decodeCsvBytes, gpuPassSeries, parseCsvProfile, videoMemory, type VideoMemory } from "../gpu/csv.ts";
 import {
   getSample,
   sampleResult,
@@ -60,6 +60,7 @@ export function loadPasses(raw: Record<string, unknown>): {
   zero_passes?: string[];
   rows?: number;
   rows_with_gpu?: number;
+  video_memory?: VideoMemory;
 } {
   if (raw.pass_breakdown_requested !== true) return { passes: {}, unavailable: "pass_breakdown was false." };
   const csv = isRecord(raw.csv) ? raw.csv : {};
@@ -76,9 +77,12 @@ export function loadPasses(raw: Record<string, unknown>): {
     return { passes: {}, unavailable: `the CSV file could not be read (${file}): ${(e as Error).message}` };
   }
   try {
-    const series = gpuPassSeries(parseCsvProfile(text));
+    const capture = parseCsvProfile(text);
+    const series = gpuPassSeries(capture);
+    const video_memory = videoMemory(capture) ?? undefined;
     if (series.gpu_columns === 0) {
       return {
+        video_memory,
         passes: {},
         unavailable:
           "the CSV capture has no GPU/* columns — the GPU stats never reached the CSV profiler (no timestamp queries on this RHI, " +
@@ -88,6 +92,7 @@ export function loadPasses(raw: Record<string, unknown>): {
       };
     }
     return {
+      video_memory,
       passes: series.passes,
       zero_passes: series.zero_passes,
       rows: series.rows,
@@ -108,7 +113,9 @@ const editorGpuSample = defineTool({
     "thread ms, gpu_ms (the GPU's busy time per GPU frame), draw_calls and primitives — each with n, mean, median, " +
     "p95, min, max, stddev and se (standard error of the mean) — plus a GPU PASS BREAKDOWN (passes[]: BasePass, " +
     "ShadowDepths, Translucency, PostProcessing, Lights, … — per-frame exclusive ms of each engine GPU stat, " +
-    "'Unaccounted' = queue time no stat covered) from a CSV-profiler capture of the same window, the render " +
+    "'Unaccounted' = queue time no stat covered) from a CSV-profiler capture of the same window, video_memory{} " +
+    "(D3D: the OS budget for local video memory, the memory in use, and MB over budget per frame — the number of the " +
+    "engine's on-screen 'Video memory has been exhausted (N MB over budget)' line, which is never logged), the render " +
     "resolution, and warnings[] for every condition that makes numbers unstable (background CPU throttle, shader / " +
     "PSO compiles still running, dynamic resolution, realtime editor viewports drawing alongside PIE, a minimized PIE " +
     "window, vsync / frame cap, no GPU timings on this RHI). Works in PIE or on the editor viewport (a non-realtime " +
@@ -284,7 +291,7 @@ const editorGpuSample = defineTool({
     // 4. Passes, statistics, warnings, store.
     const passInfo = loadPasses(raw);
     const stored: StoredSample = toStoredSample(raw, passInfo.passes, pose);
-    const warnings = sampleWarnings(raw, { unavailable: passInfo.unavailable });
+    const warnings = sampleWarnings(raw, { unavailable: passInfo.unavailable, video_memory: passInfo.video_memory });
     if (poseCapture && poseCapture.restored === false) {
       warnings.push(`The view could not be handed back after the sample: ${String(poseCapture.restore_error ?? "")}`);
     }
@@ -294,6 +301,7 @@ const editorGpuSample = defineTool({
       zero_passes: passInfo.zero_passes,
       csv_rows: passInfo.rows,
       csv_rows_with_gpu: passInfo.rows_with_gpu,
+      video_memory: passInfo.video_memory,
       pose_capture: poseCapture,
       include_frames: a.include_frames,
     });
