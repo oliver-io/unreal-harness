@@ -3372,3 +3372,27 @@ done by hand against a different project's editor.
 - **For callers:** read a console command's own text from `output`. The editor log has it only for commands that
   print through `UE_LOG` themselves.
 - **Verified 2026-12-16** (consumer's editor build of that day): `rhi.DumpResourceMemory 5` through `editor_console_exec` answers ten lines, one resource row each.
+
+## GAP-143 — a script exporting many render targets paid the PNG encoding and the file write on the game thread; a reader could open a half-written picture — FIXED 2026-12-16 (uncompiled; plugin full build)
+- **Symptom (consumer project, 2026-12-15/16):** a capture stage of 1,117 shots a run exports each with
+  `unreal.RenderingLibrary.export_render_target`. Measured there with the renders waited for apart: 0.095 s a shot for
+  read back + PNG + write, of which the read about 0.040 s — the rest, about 0.055 s a shot, is encoding and writing
+  while the editor renders nothing. The file is created before the read and filled at the end, so it exists, short,
+  under its final name for the whole call.
+- **Also seen:** every PNG the engine export writes is longer than its PNG stream — `ExportRenderTarget2DAsPNG`
+  serialises `CompressedData.GetAllocatedSize()` bytes (ImageUtils.cpp:1280), the buffer's capacity, so unused heap
+  bytes follow the end chunk: 302.7 MB of 2,214 MB over those 1,117 files (13.7 %), no file ending at `IEND`.
+- **Fix:** `UMCPPythonLibrary::ExportRenderTargetPngAsync(rt, path, name)` reads the pixels on the game thread with
+  the engine exporter's own read (`FImageUtils::GetRenderTargetImage`) and hands them to a task that makes the
+  engine exporter's own encoder call (`FImageUtils::CompressImage(.., "PNG", ..)`), writes `Num()` bytes to
+  `<name>.part` and renames it onto `<name>`. `WaitRenderTargetExports(seconds)` is the completion signal and the
+  place where a failed encode / write / rename is reported (once). At most four in flight; one writer a destination;
+  a file of the same name from before is deleted at the call. `MCPPythonLibrary_Export.cpp`; no protocol change, no
+  server change.
+- **For callers:** USAGE "Writing a render target to a PNG without holding the game thread". Always
+  `wait_render_target_exports` before the files are read; keep the engine call for `RTF_RGBA16f` (EXR / HDR).
+- **Tests:** `test/render_target_export_async.test.ts` (source contract: reflected to Python; the engine's read and
+  encoder calls; `.part` then rename, removal from the in-flight list last; refusals before anything is queued or deleted).
+- **Verify live (after the plugin build), same target exported both ways with nothing rendered in between:**
+  `a = open(async_file,'rb').read(); e = open(engine_file,'rb').read(); k = e.rfind(b'IEND') + 8` ->
+  `a == e[:k]` and `len(a) == k`.

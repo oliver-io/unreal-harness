@@ -946,6 +946,20 @@ Primitive asset creators. All auto-save; all enforce path uniqueness; all use cl
   ```
 
   The whole editor is blocked while it waits. Each call that waited leaves `LogContentStreaming: Blocking on texture streaming: N ms (K still in flight)` in the editor log. A SceneCapture is not a streaming view: what the streamer "wants" for it is what the script asked for (prestream / full load), which is why the request comes first.
+- **Writing a render target to a PNG without holding the game thread for the encoding: `unreal.MCPPythonLibrary.export_render_target_png_async(rt, folder, name)` + `wait_render_target_exports(seconds)` (GAP-143).** `unreal.RenderingLibrary.export_render_target` reads the pixels, encodes the PNG and writes the file inside the call. The async export reads the pixels inside the call with the same engine read (so the picture is the target as it is at the call — render into it again right away), then encodes with the same engine encoder call and writes on a worker thread: `<name>.part` first, renamed onto `<name>` when complete. A file under its final name is therefore always a whole PNG; a file of that name from before is deleted at the call. Both answer `""` or a text starting `error: `; a failure after the call returns (encode, write, rename) comes out of the next `wait_render_target_exports`, once. **Call `wait_render_target_exports` before anything reads the files** — it is the completion signal. Only `PF_B8G8R8A8` targets (`RTF_RGBA8`, `RTF_RGBA8_SRGB`); at most four exports in flight (a fifth call waits). The PNG stream is byte for byte the engine export's; the engine's FILE is longer, because it writes the encoder buffer's allocated size and so appends unused heap bytes after the PNG end chunk (a 1280x720 shot: 2.0 MB on disk of which 0.27 MB is that tail, consumer project, 1,117 shots) — compare up to `IEND` + 4 CRC bytes, not whole files.
+
+  ```python
+  lib = unreal.MCPPythonLibrary
+  if hasattr(lib, "export_render_target_png_async"):
+      err = lib.export_render_target_png_async(rt, out_dir, "shot_001.png")   # "" = queued
+      ...                                                                     # next renders, next exports
+      err = err or lib.wait_render_target_exports(60.0)                       # "" = every file is on disk
+      if err:
+          raise RuntimeError(err)
+  else:
+      unreal.RenderingLibrary.export_render_target(world, rt, out_dir, "shot_001.png")
+  ```
+
 - **Reading a few pixels of a render target many times: `unreal.MCPPythonLibrary.read_render_target_samples_hex(rt, stride)` (GAP-137).** `unreal.RenderingLibrary.read_render_target(world, rt)` hands Python one colour object per pixel — 921,600 for a 1280x720 target — on every call, whatever the script then looks at. The strided read makes the same engine read (`FRenderTarget::ReadPixels`, whole target, default flags) and returns only pixels `0, stride, 2*stride, …` of that row-major array as one string of lower-case `rrggbb` (alpha left out), so sample `k` is element `k*stride` of `read_render_target`'s result. An 8-bit target only (`RTF_RGBA8`, `RTF_RGBA8_SRGB`); any refusal is a text starting `error: ` (hex digits cannot spell it). A plugin built before this function has no such attribute — test for it, and keep the engine read as the other branch (call the function where it is used; do not keep it in a name — next bullet):
 
   ```python

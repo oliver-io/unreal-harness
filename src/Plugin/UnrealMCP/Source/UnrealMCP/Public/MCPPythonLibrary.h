@@ -184,4 +184,49 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, Category = "MCP|Python")
 	static int32 StreamAllResources(float TimeLimitSeconds);
+
+	/**
+	 * `unreal.RenderingLibrary.export_render_target(world, rt, path, name)` for an 8-bit target, with the
+	 * PNG encoding and the file write moved off the game thread (GAP-143).
+	 *
+	 * On the game thread, before it returns: the pixels are read with the engine exporter's own read
+	 * (FImageUtils::GetRenderTargetImage — it waits for the renders queued so far, as the engine export
+	 * does), so the picture is the target AS IT IS AT THIS CALL; whatever is rendered into it afterwards
+	 * is not in the file. On a worker thread, afterwards: the engine exporter's own encoder call
+	 * (FImageUtils::CompressImage, "PNG", default quality) on those pixels, written to
+	 * `<FileName>.part` beside the destination and then renamed onto it.
+	 *
+	 * So a file with the final name is always a complete PNG: it appears in one step, when its last
+	 * byte is on disk. A file of that name from before is deleted before this call returns (the engine
+	 * export truncates it at the same moment), so a reader never takes an old picture for the new one.
+	 *
+	 * The bytes are the engine export's PNG stream, byte for byte. The engine's file is longer: it
+	 * writes the encoder buffer's ALLOCATED size, not its used size (ImageUtils.cpp,
+	 * ExportRenderTarget2DAsPNG: `CompressedData.GetAllocatedSize()`), so every file it writes carries
+	 * unused heap bytes after the PNG's end chunk. This one ends at the end chunk.
+	 *
+	 * Returns "" when the export is queued. Otherwise a text starting "error: " and NOTHING is queued or
+	 * deleted: no render target, an empty file name, a path the engine rejects, a pixel format other
+	 * than PF_B8G8R8A8 (RTF_RGBA8 / RTF_RGBA8_SRGB — the engine writes EXR for RTF_RGBA16f, that stays
+	 * with the engine call), no render resource, a failed read, an old file that cannot be deleted, not
+	 * the game thread. A failure AFTER the return (encode, write, rename) is reported by
+	 * WaitRenderTargetExports — call it before reading the files.
+	 *
+	 * At most four exports are in flight: a fifth call first waits for one to finish (the pixels of a
+	 * queued picture stay in memory until it is written). Exporting to a destination that is still in
+	 * flight waits for that one first.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "MCP|Python")
+	static FString ExportRenderTargetPngAsync(UTextureRenderTarget2D* RenderTarget, const FString& FilePath, const FString& FileName);
+
+	/**
+	 * Wait until every export queued by ExportRenderTargetPngAsync is on disk under its final name — at
+	 * most TimeLimitSeconds (clamped to 0 .. 120; 0 = only report). The completion signal of the queue.
+	 *
+	 * Returns "" when nothing is in flight and nothing failed since the last call. Otherwise a text
+	 * starting "error: " that names every destination that failed since the last call (each is reported
+	 * once; its file does not exist) and, if the limit passed, how many are still in flight and which.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "MCP|Python")
+	static FString WaitRenderTargetExports(float TimeLimitSeconds);
 };
