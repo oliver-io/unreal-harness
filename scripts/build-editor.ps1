@@ -8,6 +8,8 @@
 #   scripts/build-editor.ps1
 #   scripts/build-editor.ps1 -Project C:\path\to\MyGame
 #   scripts/build-editor.ps1 -Target MyGame -Configuration Shipping
+#   scripts/build-editor.ps1 -CommitPerActionGB 3 -CommitReserveGB 4    # bound parallel compiles by free commit
+#   scripts/build-editor.ps1 -CommitPerActionGB 3 -CommitReserveGB 4 -PlanOnly   # print the choice, build nothing
 #
 # Env:
 #   UNREAL_ENGINE_ROOT   engine root (dir containing Engine/)              [required]
@@ -28,7 +30,28 @@ param(
     # `Get-Process bun | Select PrivateMemorySize64` and bounce run-server.ps1 —
     # do not assume UBA is lying. -NoUBA stays the default because UBA's parallelism
     # is a poor fit for 32 GB regardless; pass -UseUBA to opt back in.
-    [switch]$UseUBA
+    [switch]$UseUBA,
+    # Parallel compile bound. UnrealBuildTool sizes its parallel actions from free PHYSICAL
+    # memory at 1.5 GB an action (ParallelExecutor.MemoryPerActionBytes), one per physical
+    # core. A machine whose limit is COMMIT (RAM + page file), with unity compiles that
+    # commit more than that each, runs out mid-build: cl.exe "C1076 / paging file too small",
+    # compiles lost, or the whole machine at commit 0.
+    #   -MaxParallelActions N   passed to UBT as -MaxParallelActions=N (BuildConfiguration.cs;
+    #                           an absolute count). 0 = not passed: UBT's own default.
+    #   -CommitPerActionGB G    what one compile of THIS project commits at its peak (measure
+    #                           it: the largest cl.exe private bytes of a build). When > 0 and
+    #                           -MaxParallelActions is 0, the count is taken from free commit
+    #                           at launch: floor((free - CommitReserveGB) / G), at least 1.
+    #                           A count at or over the physical core count is not passed
+    #                           (UBT's default is already that), so a machine with room
+    #                           builds exactly as before. 0 = no bound (the default).
+    #   -CommitReserveGB R      commit left alone by that sum (linker, the rest of the machine).
+    #   -PlanOnly               print the free commit and the count that would be used; no
+    #                           lock, no build; exit 0.
+    [int]$MaxParallelActions = 0,
+    [double]$CommitPerActionGB = 0,
+    [double]$CommitReserveGB = 0,
+    [switch]$PlanOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -150,6 +173,36 @@ function Sync-ExternalPluginBinaries([string]$Uproject) {
     }
 }
 
+# The parallel-action count for this build: @{ Count; Line }. Count 0 = pass nothing to UBT.
+function Get-ParallelActionPlan([int]$Explicit, [double]$PerActionGB, [double]$ReserveGB) {
+    if ($Explicit -gt 0) {
+        return @{ Count = $Explicit; Line = "parallel actions: $Explicit (-MaxParallelActions given)" }
+    }
+    if ($PerActionGB -le 0) {
+        return @{ Count = 0; Line = "parallel actions: UnrealBuildTool's default (no -CommitPerActionGB)" }
+    }
+    $freeGB = $null; $cores = 0
+    try {
+        $freeGB = [math]::Round((Get-CimInstance Win32_OperatingSystem).FreeVirtualMemory / 1MB, 1)
+        $cores = [int](Get-CimInstance Win32_Processor | Measure-Object NumberOfCores -Sum).Sum
+    } catch { }
+    if ($null -eq $freeGB -or $cores -le 0) {
+        return @{ Count = 0; Line = "parallel actions: UnrealBuildTool's default (free commit / core count could not be read)" }
+    }
+    $fit = [int][math]::Max(1, [math]::Floor(($freeGB - $ReserveGB) / $PerActionGB))
+    $sum = "free commit $freeGB GB, $PerActionGB GB an action, $ReserveGB GB kept, $cores physical cores"
+    if ($fit -ge $cores) {
+        return @{ Count = 0; Line = "parallel actions: UnrealBuildTool's default ($sum -> room for $fit)" }
+    }
+    return @{ Count = $fit; Line = "parallel actions: $fit of $cores ($sum)" }
+}
+
+$plan = Get-ParallelActionPlan -Explicit $MaxParallelActions -PerActionGB $CommitPerActionGB -ReserveGB $CommitReserveGB
+if ($PlanOnly) {
+    Write-Host "    $($plan.Line)"
+    exit 0
+}
+
 # Coordinate with other agents: refuse if a build is already running, register
 # ours (with this script's PID) otherwise. Released in finally -- even on failure.
 . (Join-Path $PSScriptRoot "build-coord.ps1")
@@ -161,6 +214,8 @@ try {
     Write-Host "    project: $uproject"
     $extraArgs = @()
     if (-not $UseUBA) { $extraArgs += "-NoUBA" }
+    Write-Host "    $($plan.Line)"
+    if ($plan.Count -gt 0) { $extraArgs += "-MaxParallelActions=$($plan.Count)" }
     & $buildBat $Target Win64 $Configuration "-Project=$uproject" -WaitMutex @extraArgs
     $code = $LASTEXITCODE
     if ($code -eq 0) {
