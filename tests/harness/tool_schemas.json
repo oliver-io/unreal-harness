@@ -1727,6 +1727,50 @@
       "test_index"
     ]
   },
+  "fab_add_to_project": {
+    "kwargs": [
+      "listing_uid",
+      "project_root",
+      "engine_version",
+      "list_files",
+      "dry_run"
+    ],
+    "required": [
+      "listing_uid"
+    ]
+  },
+  "fab_asset_detail": {
+    "kwargs": [
+      "listing_uid"
+    ],
+    "required": [
+      "listing_uid"
+    ]
+  },
+  "fab_download_status": {
+    "kwargs": [
+      "listing_uid"
+    ],
+    "required": [
+      "listing_uid"
+    ]
+  },
+  "fab_library_list": {
+    "kwargs": [
+      "query",
+      "compatible_with"
+    ],
+    "required": []
+  },
+  "fab_verify_install": {
+    "kwargs": [
+      "listing_uid",
+      "project_root"
+    ],
+    "required": [
+      "listing_uid"
+    ]
+  },
   "find_actors_by_name": {
     "kwargs": [
       "pattern"

@@ -5,6 +5,18 @@ same change that alters behavior.
 
 ## Unreleased
 
+- **`fab_*` domain (2026-12-20)** — five server-local tools over the Fab packs the Epic Games Launcher has already
+  downloaded, local only (no network, no login, no tokens): `fab_library_list`, `fab_asset_detail`, `fab_download_status`,
+  `fab_add_to_project` (the launcher's Add to Project copy — `<pack>/Content/**` into `<project>/Content/**`, existing
+  files skipped and reported, never overwritten, exclusive create; engine-compatibility check; `dry_run` defaults to
+  true; a real run records under `<project>/Saved/MCPFab/placements.jsonl` and rescans a connected editor that has the
+  same project open) and `fab_verify_install` (missing / changed / extra vs the newest placement record). Reads go
+  through an allowlist (fab.jsonl, fab/placements.jsonl, download/queue.json, FabLibrary); every other path under the
+  launcher directory is refused; the launcher's files are never written. `UNREAL_MCP_FAB_LAUNCHER_DIR` overrides the
+  Windows default. New `src/fab/records.ts`, `src/fab/placement.ts`, `src/domains/fab.ts`; `fab` added to the
+  canonical-name lint prefixes. Tests: `test/fab.test.ts` (14). `tool_schemas.json` regenerated. Docs: USAGE §2.25,
+  §1.4. Server restart only (no plugin change).
+
 - **GAP-140 (2026-12-15)** — `pie_send_mouse` / `pie_send_keystrokes` gain `pie_instance` (non-negative integer,
   `pie_get_state` `worlds[].pie_instance`): send to that PIE world; the mouse event is refused by the plugin when Slate
   would deliver it to another window ("click point covered by another window", `window_covered`). Forwarded only when

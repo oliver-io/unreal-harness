@@ -89,7 +89,7 @@ Most mutators accept `dry_run: true` and return `result.diff` instead of applyin
 
 The unsupported set is **large (~150 tools)** — it is the majority of mutators, not a handful: most `anim_*`, `niagara_*`, `statetree_*` node/binding/property, `pcg_*`, `gas_*`, `ik_retarget_*`, `widget_*`, `level_*`, the asset-factory creators, imports, and most `bp_*` member/function mutators. Don't enumerate from this doc. Ask the tool: `catalog_describe(name).annotations.dryRunUnsupported`. The authoritative lists are `IsBlockedFromDryRun` (C++) and its mirror `DRY_RUN_UNSUPPORTED` (plus `DRY_RUN_UNSUPPORTED_LOCAL` for server-local composites and session tools) in `src/server/src/bridge/gates.ts`. Tests keep the surface honest: `gate-error-parity.test.ts` (C++ list == TS list) and `dry-run-gate.test.ts` (every mutator is native-or-disclosed, never neither; an unsupported tool really refuses; a tool that declares `dry_run` has a C++ handler that reads it).
 
-Tools with a real preview today (~45): the `actor_*` mutators, `asset_delete` / `_rename` / `_move` / `_duplicate` / `_fixup_redirectors`, `bp_add_component`, `bp_remove_component`, `bp_set_component_transform`, `bp_set_component_property`, `bp_connect_pins`, `bp_disconnect_pin`, `bp_delete_node`, `bp_set_node_property`, `bp_create_variable`, `bp_set_variable_properties`, `bp_create_dispatcher`, the material graph mutators, `material_instance_set_parameter`, the `eqs_option_*` / `eqs_test_*` pairs, `statetree_state_add` / `_remove`, `statetree_transition_add` / `_remove`, `anim_notify_add` / `_remove`, `anim_blend_space_add_sample` / `_remove_sample`, `anim_skeleton_add_socket`, `anim_skeletal_mesh_set_skeleton`, `landscape_create_from_heightmap`, `landscape_delete`, the `mesh_*_socket` trio, `mesh_build_bend_chain`, `mesh_set_collision`, and `tag_add` / `_remove` / `_move`.
+Tools with a real preview today (~45): the `actor_*` mutators, `asset_delete` / `_rename` / `_move` / `_duplicate` / `_fixup_redirectors`, `bp_add_component`, `bp_remove_component`, `bp_set_component_transform`, `bp_set_component_property`, `bp_connect_pins`, `bp_disconnect_pin`, `bp_delete_node`, `bp_set_node_property`, `bp_create_variable`, `bp_set_variable_properties`, `bp_create_dispatcher`, the material graph mutators, `material_instance_set_parameter`, the `eqs_option_*` / `eqs_test_*` pairs, `statetree_state_add` / `_remove`, `statetree_transition_add` / `_remove`, `anim_notify_add` / `_remove`, `anim_blend_space_add_sample` / `_remove_sample`, `anim_skeleton_add_socket`, `anim_skeletal_mesh_set_skeleton`, `landscape_create_from_heightmap`, `landscape_delete`, `fab_add_to_project` (server-local; its `dry_run` **defaults to true**, §2.25), the `mesh_*_socket` trio, `mesh_build_bend_chain`, `mesh_set_collision`, and `tag_add` / `_remove` / `_move`.
 
 **Diff shapes per subsystem.**
 
@@ -1627,6 +1627,45 @@ Three read-only tools that ask a world's navigation system directly, from C++. T
 Agents: `agent` takes a supported-agent name from `navigation_inspect.supported_agents[]` and queries that agent's nav data; omitted, the navigation system's default nav data is used.
 
 Tests: `src/server/test/navigation.test.ts` (wire shape, protocol gate, source contract); live, `tests/integration/test_navigation.py`.
+
+### 2.25. Fab packs from the launcher's download cache (`fab_*`) — local only, no login
+
+Five server-local tools (no editor needed, no plugin change) over the Fab packs the **Epic Games Launcher has already downloaded**. They place a pack into a project the way the launcher's *Add to Project* does. They are **local only**: no network, no Epic/Fab login, no tokens. Buying, adding to the library and downloading stay launcher actions the owner takes. Source: `src/server/src/domains/fab.ts`, `src/server/src/fab/records.ts` (records + read policy), `src/server/src/fab/placement.ts` (copy + verify).
+
+**What they read, and nothing else.** The launcher data directory is `%LOCALAPPDATA%\com.epicgames.eglv2` on Windows (the "EGL v2" launcher layout). Set `UNREAL_MCP_FAB_LAUNCHER_DIR` to override it; there is no built-in default on other platforms. Inside it the tools read only these, an **allowlist checked before every open**:
+
+- `fab.jsonl`: the launcher's per-listing record (title, type, compatibility, downloads);
+- `fab/placements.jsonl`: one record per copy of a pack, into the library or into a project, with every file and its size;
+- `download/queue.json`;
+- the `FabLibrary/` download cache. A relocated library folder that a library placement names *outside* the launcher directory is also allowed.
+
+Everything else there holds the owner's sign-in and browser data, and is refused with `invalid_path` before anything is opened. That includes a path reached through a link out of `FabLibrary`. The records' account ids and raw store JSON are dropped and never returned. **The launcher's files are never written.**
+
+**Coverage.** `fab.jsonl` lists the listings the launcher has *handled* on this machine (downloaded or otherwise touched), not necessarily every listing the account owns. A listing the tools cannot see has to be downloaded in the launcher first.
+
+| Tool | Behavior |
+|---|---|
+| `fab_library_list(query?, compatible_with?)` | `fab.jsonl` reduced to the newest record per listing: `uid, title, listing_type, category, distribution_method` (`asset_pack` / `complete_project`), `compatibility` (`UE_5.x`), `download {format, complete, build_version, artifact_id, cache_size, cache_folder}`, `placements {library, project}` counts. `compatible_with: "5.7"` keeps listings whose record lists that engine. |
+| `fab_asset_detail(listing_uid)` | The summary, plus every recorded download (`build_compatibility`, path, …) and every placement record (target, root, files, bytes, build_version, installed_at). |
+| `fab_download_status(listing_uid)` | `record_complete` (the launcher's flag), `cached` (pack folder found), `cache {folder, files, bytes}` counted under `<pack>/Content`, `against_library_record {missing[], changed[]}` vs the newest library placement, `queued[]` (download-queue entries naming the listing), `ready`. |
+| `fab_add_to_project(listing_uid, project_root?, engine_version?, list_files?, dry_run=TRUE)` | Copies `<pack>/Content/**` into `<project>/Content/**`, relative paths kept. **`dry_run` defaults to true**: a plan with `would_copy`, `would_copy_bytes`, `top_folders`, `skipped_same_size[]`, `skipped_different_size[]`, `engine_check`, `would_refuse`. |
+| `fab_verify_install(listing_uid, project_root?)` | Compares the project with the newest placement record for it, from the launcher or from this harness: `present_unchanged`, `missing[]`, `changed[]` (byte size differs; the records hold sizes, not hashes), `extra[]`, `ok`. |
+
+`listing_uid` takes the full uid or a unique prefix of at least 8 characters (cache folders end in the first 8). A prefix that matches more than one listing returns `ambiguous_target`, and an unknown one returns `asset_not_found`. `project_root` defaults to `UNREAL_PROJECT_ROOT` and must contain exactly one `.uproject`.
+
+**`fab_add_to_project` is the launcher's copy, rule for rule.** Comparing the launcher's library and project placement records for the same packs shows what *Add to Project* does. It is a plain file copy into `Content/` root, with nothing renamed or moved, so the pack's `/Game/...` references stay valid. A file that **already exists is skipped, never overwritten**: packs that ship the same template-map files place only the first copy. The tool does the same, and adds:
+
+- **Every skip is reported**, split into same-size and different-size, so a collision with a changed project file is visible.
+- **Exclusive create**: the copy uses `COPYFILE_EXCL`, so a file that appears between plan and copy is also skipped (`skipped_appeared_during_copy[]`), never overwritten.
+- **Engine check**: the project engine comes from `engine_version`, else a version-number `EngineAssociation`, else `<UNREAL_ENGINE_ROOT>/Engine/Build/Build.version`. A source-built engine associates by GUID, so the last source applies there. When the record lists compatibility and the engine is not in it (or cannot be found), a real run is refused (`invalid_argument`) and a dry run reports `would_refuse`. A record with no compatibility list is reported as `not_recorded` and allowed.
+- **Refuses** a `complete_project` listing (`unsupported_class`; create a project from it in the launcher), a listing with no Unreal download, and a download that is incomplete or not in the cache (`asset_not_found`).
+- **Record**: a real run appends what it placed (files + sizes, and every skip) to `<project>/Saved/MCPFab/placements.jsonl`. `Saved/` is the engine's scratch folder and is not source-controlled. `fab_verify_install` reads this record alongside the launcher's.
+- **Rescan**: after a real copy, if a connected editor has the **same project** open (`project_context` name == the `.uproject` stem), the tool calls `editor_content_browser_refresh` on each new `/Game/<top folder>`. Otherwise `rescan.needed` is true with the paths to refresh. The tool never touches a different project's editor.
+- A large pack is thousands of files and gigabytes, so a real run can take minutes. The copy is asynchronous (8 at a time), so the server keeps answering other calls.
+
+**`extra[]` in `fab_verify_install`** lists files under the pack's own folders that no placement record for this project names. That covers this pack's records, other packs' records, and ours. Files our record lists as skipped count as known. For `__ExternalActors__` / `__ExternalObjects__` the folder checked is one level deeper (per map). The launcher records only the files it actually copied, so a file it skipped as already present is not `missing`.
+
+Tests: `src/server/test/fab.test.ts` covers all five tools. It uses a synthetic launcher directory and project in a temp folder and never touches real launcher data.
 
 ---
 

@@ -32,6 +32,7 @@ import { editorTools } from "./domains/editor.ts";
 import { editorGpuTools } from "./domains/editor_gpu.ts";
 import { enumTools } from "./domains/enum.ts";
 import { eqsTools } from "./domains/eqs.ts";
+import { fabTools } from "./domains/fab.ts";
 import { foliageTools } from "./domains/foliage.ts";
 import { gasTools } from "./domains/gas.ts";
 import { ik_retargetTools } from "./domains/ik_retarget.ts";
@@ -74,6 +75,7 @@ const ALL_DOMAINS = [
   editorGpuTools,
   enumTools,
   eqsTools,
+  fabTools,
   foliageTools,
   gasTools,
   ik_retargetTools,
