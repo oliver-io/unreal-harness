@@ -156,6 +156,12 @@ export const PLUGIN_PROTOCOL = {
    * "Unknown command".
    */
   runtimeVirtualTextures: 18,
+  /**
+   * fab_login_status / fab_remote_library_list / fab_remote_asset_detail / fab_remote_download
+   * (+ the fab_remote_job_status poll) — the owner's online Fab library through the engine's Fab
+   * plugin and the session the owner signed into. GATED: an older binary answers "Unknown command".
+   */
+  fabRemote: 19,
 } as const;
 
 /**

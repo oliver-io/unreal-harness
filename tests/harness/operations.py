@@ -146,6 +146,11 @@ ALL_OPERATIONS = frozenset({
     "eqs_set_property",
     "eqs_test_add",
     "eqs_test_remove",
+    "fab_login_status",
+    "fab_remote_asset_detail",
+    "fab_remote_download",
+    "fab_remote_job_status",
+    "fab_remote_library_list",
     "find_actors_by_name",
     "foliage_inspect",
     "gas_ability_create",
@@ -176,6 +181,7 @@ ALL_OPERATIONS = frozenset({
     "landscape_inspect",
     "landscape_list_layers",
     "landscape_read_heightmap",
+    "landscape_set_virtual_textures",
     "level_inspect",
     "level_load",
     "level_new",
@@ -271,6 +277,9 @@ ALL_OPERATIONS = frozenset({
     "ping",
     "project_context",
     "reflection_class_properties",
+    "rvt_create",
+    "rvt_inspect",
+    "rvt_volume_fit",
     "scene_brief",
     "spawn_blueprint_actor",
     "st_add_node",
@@ -314,4 +323,4 @@ ALL_OPERATIONS = frozenset({
     "widget_tree_read",
 })
 
-assert len(ALL_OPERATIONS) == 299
+assert len(ALL_OPERATIONS) == 308

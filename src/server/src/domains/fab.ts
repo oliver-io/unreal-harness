@@ -1,6 +1,9 @@
 /**
  * Domain: fab — the Fab packs the Epic Games Launcher has already downloaded, and
  * placing them into a project the way the launcher's "Add to Project" does.
+ * (The online half — the owner's Fab library and downloads through the editor's Fab
+ * plugin — is domains/fab_remote.ts; its downloads land in the harness cache,
+ * src/fab/cache.ts, which fab_add_to_project / fab_verify_install also read.)
  *
  * LOCAL ONLY. No network, no Epic/Fab login, no tokens: the tools read the launcher's own
  * records (fab.jsonl, fab/placements.jsonl, download/queue.json) and its FabLibrary download
@@ -44,6 +47,7 @@ import {
   scanPackContent,
   verifyPlacement,
 } from "../fab/placement.ts";
+import { cachePolicy, findCached, resolveCacheDir, scanCache } from "../fab/cache.ts";
 
 const COVERAGE_NOTE =
   "Lists the listings the launcher has recorded locally (downloaded or otherwise handled " +
@@ -134,6 +138,28 @@ const projectRoot = z
 
 // ── fab_library_list ───────────────────────────────────────────────────────────
 
+/** Packs fab_remote_download completed into the harness cache (and folders without a marker). */
+function harnessCacheSummary(q: string) {
+  const cache = resolveCacheDir();
+  if ("error" in cache) return { error: cache.error };
+  const { packs, partial } = scanCache(cache.dir);
+  return {
+    folder: cache.dir,
+    packs: packs
+      .filter((p) => !q || `${p.title} ${p.uid}`.toLowerCase().includes(q))
+      .map((p) => ({
+        uid: p.uid,
+        title: p.title,
+        folder: p.dir,
+        files: p.files,
+        build_version: p.buildVersion,
+        compatibility: p.engineVersions,
+        completed_at: p.completedAt,
+      })),
+    partial_folders: partial,
+  };
+}
+
 const fabLibraryList = defineTool({
   name: "fab_library_list",
   domain: "fab",
@@ -143,8 +169,10 @@ const fabLibraryList = defineTool({
     "(asset_pack | complete_project), compatibility (UE_5.x tokens), the Unreal-format download " +
     "{complete, build_version, cache_size, cache_folder} and how many library/project placements " +
     "the launcher recorded. Local only (no network, no login); covers what the launcher has " +
-    "handled, not necessarily the whole owned library. Filters: query (substring of title, uid " +
-    "or category), compatible_with ('5.7').",
+    "handled, not necessarily the whole owned library (fab_remote_library_list reads the whole " +
+    "library online). Also harness_cache: packs fab_remote_download completed into the harness " +
+    "download cache, and partial_folders (no completion marker). Filters: query (substring of " +
+    "title, uid or category), compatible_with ('5.7').",
   input: z.object({
     query: z.string().default("").describe("Case-insensitive substring of title, uid or category."),
     compatible_with: z.string().default("").describe("Engine version like '5.7': keep listings whose record lists it."),
@@ -168,6 +196,7 @@ const fabLibraryList = defineTool({
           coverage: COVERAGE_NOTE,
           records_present: state.recordsPresent,
           malformed_lines: state.malformedLines,
+          harness_cache: harnessCacheSummary(q),
         },
       };
     } catch (e) {
@@ -325,12 +354,112 @@ async function rescan(ctx: ToolContext, uproject: string, folders: string[]) {
   return { performed: true, needed: !allOk, paths, results };
 }
 
+/** A downloaded pack to place: from the launcher's FabLibrary, or from this harness's cache. */
+interface PackSource {
+  kind: "launcher" | "harness_cache";
+  uid: string;
+  title: string;
+  artifactId: string | null;
+  buildVersion: string | null;
+  compat: string[];
+  packDir: string;
+  scan: NonNullable<ReturnType<typeof scanPackContent>>;
+}
+
+/** The launcher's copy of a listing, or why it cannot be used. */
+function launcherSource(state: State, l: LibraryListing): PackSource | Envelope {
+  if (l.distributionMethod === "complete_project") {
+    return envelopeError(`'${l.title}' is a complete project, not a pack to add to a project`, {
+      code: ErrorCode.UNSUPPORTED_CLASS,
+      hint: "Create a project from it in the launcher.",
+    });
+  }
+  const dl = pickUnrealDownload(l);
+  if (!dl) {
+    return envelopeError(`'${l.title}' has no Unreal Engine download in the launcher record`, {
+      code: ErrorCode.UNSUPPORTED_CLASS,
+      hint: `Formats recorded: ${l.downloads.map((d) => d.format).join(", ") || "none"}.`,
+    });
+  }
+  const pack = findPackDir(state.policy, l, dl.path, state.placements);
+  const scan = pack ? scanPackContent(state.policy, pack.dir) : null;
+  if (!dl.complete || !pack || !scan) {
+    return envelopeError(`'${l.title}' is not fully downloaded in the launcher's FabLibrary cache`, {
+      code: ErrorCode.ASSET_NOT_FOUND,
+      hint: "Download it in the Epic Games Launcher (or with fab_remote_download), then check fab_download_status.",
+    });
+  }
+  return {
+    kind: "launcher",
+    uid: l.uid,
+    title: l.title,
+    artifactId: dl.artifactId,
+    buildVersion: dl.buildVersion,
+    compat: compatibilityOf(l, dl),
+    packDir: pack.dir,
+    scan,
+  };
+}
+
+/** This harness's cached copy (fab_remote_download), null when there is none. */
+function harnessSource(id: string): PackSource | Envelope | null {
+  const cache = resolveCacheDir();
+  if ("error" in cache) return null;
+  const hits = findCached(cache.dir, id);
+  if (hits.length > 1) {
+    return envelopeError(`'${id}' matches ${hits.length} packs in the harness download cache`, {
+      code: ErrorCode.AMBIGUOUS_TARGET,
+      hint: `Use a longer uid: ${hits.map((h) => `${h.uid} (${h.title})`).join("; ")}`,
+    });
+  }
+  const hit = hits[0];
+  if (!hit) return null;
+  const policy = cachePolicy(cache.dir);
+  const scan = scanPackContent(policy, hit.dir);
+  if (!scan) return null;
+  return {
+    kind: "harness_cache",
+    uid: hit.uid,
+    title: hit.title,
+    artifactId: hit.artifactId,
+    buildVersion: hit.buildVersion,
+    compat: hit.engineVersions,
+    packDir: hit.dir,
+    scan,
+  };
+}
+
+/**
+ * The launcher's copy first (its record is the authority for what it downloaded); the harness
+ * cache when the launcher has no such listing, no launcher directory, or no complete copy.
+ */
+function resolveSource(id: string): PackSource | Envelope {
+  const state = loadState();
+  let launcherErr: Envelope;
+  if (isEnvelope(state)) {
+    launcherErr = state;
+  } else {
+    const l = oneListing(state, id);
+    const s = isEnvelope(l) ? l : launcherSource(state, l);
+    if (!isEnvelope(s)) return s;
+    launcherErr = s;
+  }
+  const fallsBack = launcherErr.error_code === ErrorCode.ASSET_NOT_FOUND || launcherErr.error_code === ErrorCode.FEATURE_DISABLED;
+  if (!fallsBack) return launcherErr;
+  const h = harnessSource(id);
+  if (h) return h;
+  return {
+    ...launcherErr,
+    error_hint: `${launcherErr.error_hint ?? ""} The harness download cache (fab_remote_download) has no complete copy either.`.trim(),
+  };
+}
+
 const fabAddToProject = defineTool({
   name: "fab_add_to_project",
   domain: "fab",
   description:
     "Place a downloaded Fab Unreal pack into a project exactly as the launcher's Add to Project " +
-    "does: copy <FabLibrary pack>/Content/** into <project>/Content/** keeping relative paths (no " +
+    "does: copy <pack>/Content/** into <project>/Content/** keeping relative paths (no " +
     "renaming, so the pack's /Game/ references stay valid). A file that already exists in the " +
     "project is SKIPPED, never overwritten; every skip is reported (skipped_same_size[], " +
     "skipped_different_size[]); the copy uses an exclusive create, so a file appearing mid-copy is " +
@@ -340,7 +469,9 @@ const fabAddToProject = defineTool({
     "not include (engine from engine_version, else the .uproject, else UNREAL_ENGINE_ROOT). A real " +
     "run appends what it placed to <project>/Saved/MCPFab/placements.jsonl (the launcher's files are " +
     "never written), then asks a connected editor with the same project open to rescan the new " +
-    "/Game folders — otherwise rescan.needed is true. Large packs take minutes. Local only.",
+    "/Game folders — otherwise rescan.needed is true. Large packs take minutes. Local only. " +
+    "Source (result.source): the launcher's FabLibrary copy when its record has the listing " +
+    "complete, else a complete copy fab_remote_download put in the harness download cache.",
   input: z.object({
     listing_uid: listingUid,
     project_root: projectRoot,
@@ -350,35 +481,16 @@ const fabAddToProject = defineTool({
   }),
   annotations: { destructiveHint: false, idempotentHint: true },
   handler: async (args, ctx) => {
-    const state = loadState();
-    if (isEnvelope(state)) return state;
-    const l = oneListing(state, args.listing_uid);
-    if (isEnvelope(l)) return l;
     const proj = resolveProject(args.project_root);
     if ("error" in proj) return envelopeError(proj.error, { code: ErrorCode.INVALID_ARGUMENT, hint: proj.hint });
     try {
-      if (l.distributionMethod === "complete_project") {
-        return envelopeError(`'${l.title}' is a complete project, not a pack to add to a project`, {
-          code: ErrorCode.UNSUPPORTED_CLASS,
-          hint: "Create a project from it in the launcher.",
-        });
-      }
-      const dl = pickUnrealDownload(l);
-      if (!dl) {
-        return envelopeError(`'${l.title}' has no Unreal Engine download in the launcher record`, {
-          code: ErrorCode.UNSUPPORTED_CLASS,
-          hint: `Formats recorded: ${l.downloads.map((d) => d.format).join(", ") || "none"}.`,
-        });
-      }
-      const pack = findPackDir(state.policy, l, dl.path, state.placements);
-      const scan = pack ? scanPackContent(state.policy, pack.dir) : null;
-      if (!dl.complete || !pack || !scan) {
-        return envelopeError(`'${l.title}' is not fully downloaded in the launcher's FabLibrary cache`, {
-          code: ErrorCode.ASSET_NOT_FOUND,
-          hint: "Download it in the Epic Games Launcher, then check fab_download_status.",
-        });
-      }
-      const compat = compatibilityOf(l, dl);
+      const src = resolveSource(args.listing_uid);
+      if (isEnvelope(src)) return src;
+      const l = { uid: src.uid, title: src.title };
+      const dl = { buildVersion: src.buildVersion, artifactId: src.artifactId };
+      const pack = { dir: src.packDir };
+      const scan = src.scan;
+      const compat = src.compat;
       const engine = resolveEngineVersion(args.engine_version, proj.uproject);
       const engineCheck = !compat.length
         ? { status: "not_recorded", compatibility: compat, project_engine: engine }
@@ -391,6 +503,7 @@ const fabAddToProject = defineTool({
         uid: l.uid,
         title: l.title,
         build_version: dl.buildVersion,
+        source: src.kind,
         source_folder: pack.dir,
         project: proj.root,
         engine_check: engineCheck,
@@ -424,7 +537,7 @@ const fabAddToProject = defineTool({
           code: ErrorCode.INVALID_ARGUMENT,
           hint:
             engineCheck.status === "incompatible"
-              ? "The launcher record does not list this engine for the pack."
+              ? `The ${src.kind === "launcher" ? "launcher record" : "download marker"} does not list this engine for the pack.`
               : "Pass engine_version (e.g. '5.7') or set UNREAL_ENGINE_ROOT.",
         });
       }
@@ -484,14 +597,20 @@ const fabVerifyInstall = defineTool({
   input: z.object({ listing_uid: listingUid, project_root: projectRoot }),
   annotations: { readOnlyHint: true, idempotentHint: true },
   handler: (args) => {
-    const state = loadState();
-    if (isEnvelope(state)) return state;
-    const l = oneListing(state, args.listing_uid);
-    if (isEnvelope(l)) return l;
     const proj = resolveProject(args.project_root);
     if ("error" in proj) return envelopeError(proj.error, { code: ErrorCode.INVALID_ARGUMENT, hint: proj.hint });
+    const state = loadState();
+    let l: { uid: string; title: string } | Envelope = isEnvelope(state) ? state : oneListing(state, args.listing_uid);
+    if (isEnvelope(l)) {
+      // A pack fab_remote_download fetched may be unknown to the launcher.
+      const cache = resolveCacheDir();
+      const hits = "dir" in cache ? findCached(cache.dir, args.listing_uid) : [];
+      if (hits.length !== 1) return l;
+      l = { uid: hits[0]!.uid, title: hits[0]!.title };
+    }
     try {
-      const all = projectPlacements(proj.root, state.placements, readOwnRecords(proj.root));
+      const launcherPlacements = isEnvelope(state) ? [] : state.placements;
+      const all = projectPlacements(proj.root, launcherPlacements, readOwnRecords(proj.root));
       const v = verifyPlacement(proj.root, l.uid, all);
       if (!v) {
         return envelopeError(`No placement of '${l.title}' into '${proj.root}' is recorded`, {

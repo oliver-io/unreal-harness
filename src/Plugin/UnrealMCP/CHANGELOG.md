@@ -5,6 +5,18 @@ change that alters behavior.
 
 ## Unreleased
 
+- **Protocol 19 — `fab_login_status` / `fab_remote_library_list` / `fab_remote_asset_detail` / `fab_remote_download` /
+  `fab_remote_job_status` (2026-12-20).** New `Commands/MCPFabCommands.h`, `MCPFab_Internal.h`,
+  `MCPFabCommands.cpp` (handlers; game-thread job records polled by `fab_remote_job_status`), `MCPFabSession.cpp`
+  (Fab session: reflection on `/Script/Fab.FabSettings` — refuse a `CustomAuthToken` or a non-Prod environment —
+  and `/Script/Fab.FabBrowserApi::GetAuthToken`; the Epic account id is the EOS account whose token matches;
+  the token is scrubbed after use and never logged, returned or written), `MCPFabEndpoints.cpp` (the library GET
+  the engine's Fab plugin makes, the undocumented manifest POST, response parsing, redaction). Downloads use Fab's
+  exported `FFabDownloadRequest` (BuildPatchServices) into an empty folder, verify every manifest file, then write
+  `.mcpfab.json`. `UnrealMCP.Build.cs` private deps + `Fab`, `EOSShared`, `EOSSDK`; `UnrealMCP.uplugin` plugin deps
+  + `Fab`, `EOSShared`. `MCPEditorState::PluginProtocol` = 19. **New files, header + Build.cs + uplugin change →
+  full build, not Live Coding. Uncompiled as of this entry.**
+
 - **Protocol 17 — `pie_send_mouse` / `pie_send_keystrokes` `pie_instance` (GAP-140, 2026-12-15).**
   `MCPPieInput_Internal.h` `ResolveRequestedPieInstance` (by `FWorldContext::PIEInstance`; `not_in_pie` /
   `out_of_range` + `pie_instances` / `invalid_argument` for a viewport-less world) and `DescribeWindow`. Mouse

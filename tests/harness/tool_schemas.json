@@ -1762,6 +1762,52 @@
     ],
     "required": []
   },
+  "fab_login_status": {
+    "kwargs": [],
+    "required": []
+  },
+  "fab_remote_asset_detail": {
+    "kwargs": [
+      "listing_uid",
+      "max_pages",
+      "wait_seconds"
+    ],
+    "required": [
+      "listing_uid"
+    ]
+  },
+  "fab_remote_download": {
+    "kwargs": [
+      "listing_uid",
+      "engine_version",
+      "project_root",
+      "artifact_id",
+      "max_pages",
+      "wait_seconds",
+      "dry_run"
+    ],
+    "required": [
+      "listing_uid"
+    ]
+  },
+  "fab_remote_job_status": {
+    "kwargs": [
+      "job_id"
+    ],
+    "required": [
+      "job_id"
+    ]
+  },
+  "fab_remote_library_list": {
+    "kwargs": [
+      "count",
+      "cursor",
+      "query",
+      "raw",
+      "wait_seconds"
+    ],
+    "required": []
+  },
   "fab_verify_install": {
     "kwargs": [
       "listing_uid",

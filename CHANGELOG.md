@@ -5,6 +5,17 @@ same change that alters behavior.
 
 ## Unreleased
 
+- **`fab_*` online half (2026-12-20)** — five bridge tools over the owner's Fab library through the editor's Fab
+  session (plugin protocol 19, `PLUGIN_PROTOCOL.fabRemote`; refused below it with `feature_disabled`, nothing sent):
+  `fab_login_status`, `fab_remote_library_list` (paged), `fab_remote_asset_detail`, `fab_remote_download` (into the
+  harness download cache, `UNREAL_MCP_FAB_CACHE_DIR`; `dry_run` defaults to true; never into a non-empty folder) and
+  `fab_remote_job_status`. List / detail poll their editor job for up to `wait_seconds`. `fab_add_to_project` now also
+  places a complete harness-cached pack (`result.source`), `fab_library_list` reports `harness_cache`, and
+  `fab_verify_install` works for packs the launcher never saw. New `src/domains/fab_remote.ts`, `src/fab/cache.ts`.
+  Tests: `test/fab_remote.test.ts` (17), `test/fab.test.ts` (+6); `tests/integration/test_fab.py`;
+  `tests/harness/operations.py` regenerated (also picks up the protocol-18 `rvt_*` / `landscape_set_virtual_textures`
+  operations it had missed); `tool_schemas.json` regenerated. Docs: USAGE §2.25.1. Needs the plugin rebuild.
+
 - **`fab_*` domain (2026-12-20)** — five server-local tools over the Fab packs the Epic Games Launcher has already
   downloaded, local only (no network, no login, no tokens): `fab_library_list`, `fab_asset_detail`, `fab_download_status`,
   `fab_add_to_project` (the launcher's Add to Project copy — `<pack>/Content/**` into `<project>/Content/**`, existing

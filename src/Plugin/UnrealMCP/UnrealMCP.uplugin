@@ -66,6 +66,14 @@
 		{
 			"Name": "PixelStreaming2",
 			"Enabled": true
+		},
+		{
+			"Name": "Fab",
+			"Enabled": true
+		},
+		{
+			"Name": "EOSShared",
+			"Enabled": true
 		}
 	]
 }

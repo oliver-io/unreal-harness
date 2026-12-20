@@ -116,11 +116,13 @@ beforeEach(() => {
   write(join(launcher, "download", "queue.json"), JSON.stringify({ version: 1, operations: [{ listingUid: UID_B, state: "queued" }] }));
   process.env.UNREAL_MCP_FAB_LAUNCHER_DIR = launcher;
   process.env.UNREAL_PROJECT_ROOT = project;
+  process.env.UNREAL_MCP_FAB_CACHE_DIR = join(root, "harness-cache");
 });
 
 afterEach(() => {
   delete process.env.UNREAL_MCP_FAB_LAUNCHER_DIR;
   delete process.env.UNREAL_PROJECT_ROOT;
+  delete process.env.UNREAL_MCP_FAB_CACHE_DIR;
   rmSync(root, { recursive: true, force: true });
 });
 
@@ -305,5 +307,86 @@ describe("fab_verify_install", () => {
 
   test("no recorded placement is a typed error", async () => {
     expect((await call("fab_verify_install", { listing_uid: UID_B })).error_code).toBe("asset_not_found");
+  });
+});
+
+// ── The harness download cache (packs fab_remote_download completed) ───────────
+
+const UID_H = "hhhhhhhh-5555-4000-8000-000000000005"; // known only to the harness cache
+
+function harnessPack(uid: string, title: string, engines: string[], withMarker = true) {
+  const dir = join(root, "harness-cache", `${title.replace(/\W+/g, "_")}-${uid.slice(0, 8)}`);
+  write(join(dir, "Content", "PackH", "M_H.uasset"), "hhh");
+  write(join(dir, "Content", "PackH", "Sub", "T_H.uasset"), "hh");
+  if (withMarker) {
+    write(
+      join(dir, ".mcpfab.json"),
+      JSON.stringify({
+        schema: "mcp.fab.cache.v1", listing_uid: uid, title, asset_id: "asset-h", artifact_id: "ArtH",
+        build_version: "5.7.0", engine_versions: engines, files: ["Content/PackH/M_H.uasset", "Content/PackH/Sub/T_H.uasset"],
+        completed_at: "2026-12-20T00:00:00Z",
+      }),
+    );
+  }
+  return dir;
+}
+
+describe("fab harness download cache", () => {
+  test("fab_library_list reports complete cached packs and partial folders", async () => {
+    harnessPack(UID_H, "Pack H", ["UE_5.7"]);
+    const partial = harnessPack("pppppppp-0000", "Partial", ["UE_5.7"], false);
+    const env = await call("fab_library_list", {});
+    expect(env.status).toBe("success");
+    const hc = env.result.harness_cache;
+    expect(hc.packs.map((p: any) => p.uid)).toEqual([UID_H]);
+    expect(hc.packs[0].files).toBe(2);
+    expect(hc.partial_folders).toEqual([partial]);
+  });
+
+  test("fab_add_to_project places a harness-cached pack the launcher never saw (dry_run, then real)", async () => {
+    harnessPack(UID_H, "Pack H", ["UE_5.7"]);
+    const dry = await call("fab_add_to_project", { listing_uid: UID_H.slice(0, 8) });
+    expect(dry.status).toBe("success");
+    expect(dry.result.source).toBe("harness_cache");
+    expect(dry.result.would_copy).toBe(2);
+    expect(existsSync(join(project, "Content", "PackH"))).toBe(false);
+
+    const { ctx, sent } = editorCtx("Proj");
+    const real = await call("fab_add_to_project", { listing_uid: UID_H, dry_run: false }, ctx);
+    expect(real.status).toBe("success");
+    expect(real.result.copied).toBe(2);
+    expect(readFileSync(join(project, "Content", "PackH", "Sub", "T_H.uasset"), "utf8")).toBe("hh");
+    expect(sent.filter((c) => c.cmd === "editor_content_browser_refresh").map((c) => (c.params as any).path)).toEqual(["/Game/PackH"]);
+    const verify = await call("fab_verify_install", { listing_uid: UID_H });
+    expect(verify.status).toBe("success");
+    expect(verify.result.ok).toBe(true);
+  });
+
+  test("a harness-cached pack is refused for an engine its marker does not list", async () => {
+    harnessPack(UID_H, "Pack H", ["UE_5.9"]);
+    const env = await call("fab_add_to_project", { listing_uid: UID_H, dry_run: false });
+    expect(env.status).toBe("error");
+    expect(env.error_code).toBe("invalid_argument");
+    expect(existsSync(join(project, "Content", "PackH"))).toBe(false);
+  });
+
+  test("a folder without the completion marker is never a source", async () => {
+    harnessPack(UID_H, "Pack H", ["UE_5.7"], false);
+    const env = await call("fab_add_to_project", { listing_uid: UID_H });
+    expect(env.status).toBe("error");
+    expect(env.error_code).toBe("asset_not_found");
+    expect(env.error_hint).toContain("harness download cache");
+  });
+
+  test("the launcher's own copy still wins when it is complete", async () => {
+    const env = await call("fab_add_to_project", { listing_uid: UID_A });
+    expect(env.status).toBe("success");
+    expect(env.result.source).toBe("launcher");
+  });
+
+  test("a cache directory inside the launcher's data directory is refused", async () => {
+    process.env.UNREAL_MCP_FAB_CACHE_DIR = join(launcher, "auth");
+    const env = await call("fab_library_list", {});
+    expect(env.result.harness_cache.error).toContain("overlaps the launcher");
   });
 });

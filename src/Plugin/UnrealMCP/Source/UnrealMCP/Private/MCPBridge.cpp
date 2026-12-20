@@ -3,6 +3,7 @@
 #include "MCPEditorState.h" // modal-dialog visibility/dismissal, editor-map cache, plugin protocol level
 #include "MCPUnattended.h" // unattended mode: editor_set_unattended, the CPU-throttle opt-out
 #include "Commands/MCPPieTooltip.h" // pie_tooltip_read / _show / _capture / _hide
+#include "Commands/MCPFabCommands.h" // fab_login_status / fab_remote_*
 #include "HAL/PlatformTime.h"
 #include <atomic> // CommandState — withdraw a queued command the game thread never started
 #include "Sockets.h"
@@ -1372,6 +1373,27 @@ FString UMCPBridge::ExecuteCommand(const FString& InCommandType, const TSharedPt
             else if (CommandType == TEXT("pie_tooltip_hide"))
             {
                 ResultJson = MCPPieTooltip::HandleHide(Params);
+            }
+            // Fab online library + downloads through the engine's Fab plugin (protocol 19).
+            else if (CommandType == TEXT("fab_login_status"))
+            {
+                ResultJson = MCPFabCommands::HandleLoginStatus(Params);
+            }
+            else if (CommandType == TEXT("fab_remote_library_list"))
+            {
+                ResultJson = MCPFabCommands::HandleRemoteLibraryList(Params);
+            }
+            else if (CommandType == TEXT("fab_remote_asset_detail"))
+            {
+                ResultJson = MCPFabCommands::HandleRemoteAssetDetail(Params);
+            }
+            else if (CommandType == TEXT("fab_remote_download"))
+            {
+                ResultJson = MCPFabCommands::HandleRemoteDownload(Params);
+            }
+            else if (CommandType == TEXT("fab_remote_job_status"))
+            {
+                ResultJson = MCPFabCommands::HandleRemoteJobStatus(Params);
             }
             // Pixel Streaming 2 control (portable.dev#19 M2). Deliberately NOT in
             // the PIE blocklist — streaming keeps running during PIE (AutoStreamPIE).

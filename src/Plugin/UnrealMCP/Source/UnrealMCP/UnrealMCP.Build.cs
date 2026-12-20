@@ -125,7 +125,15 @@ public class UnrealMCP : ModuleRules
 				"PixelStreaming2Core",     // IPixelStreaming2Streamer (IsStreaming, start/stop events, GetInputHandler)
 				"PixelStreaming2Input",    // IPixelStreaming2InputHandler (RegisterMessageHandler "UIInteraction" — touch camera control)
 				"PixelStreaming2Settings", // EPixelStreaming2EditorStreamTypes (PixelStreaming2SettingsEnums.h)
-				"PixelStreaming2Servers"   // PixelStreaming2Servers.h (transitively included by the editor-module interface)
+				"PixelStreaming2Servers",  // PixelStreaming2Servers.h (transitively included by the editor-module interface)
+
+				// Fab online library + downloads (fab_login_status / fab_remote_*, MCPFabCommands.cpp).
+				// The engine's own Fab editor plugin (uplugin ref) holds the owner's login; its
+				// FFabDownloadRequest (FAB_API, Public/FabDownloader.h) installs packs. EOSShared +
+				// EOSSDK resolve the signed-in Epic account id (IEOSSDKManager, eos_auth.h).
+				"Fab",
+				"EOSShared",
+				"EOSSDK"
 			}
 		);
 

@@ -127,8 +127,14 @@ namespace MCPEditorState
 	 *       expression_type RuntimeVirtualTextureOutput / PixelNormalWS. An older binary answers
 	 *       "Unknown command" / "Unknown expression type", so the server refuses the four tools
 	 *       below this level with feature_disabled.
+	 *  19 — fab_login_status / fab_remote_library_list / fab_remote_asset_detail /
+	 *       fab_remote_download / fab_remote_job_status: the owner's online Fab library and pack
+	 *       downloads through the engine's Fab plugin and the session the owner signed into
+	 *       (Private/Commands/MCPFabCommands.cpp). An older binary answers "Unknown command", so
+	 *       the server refuses the fab_remote_* tools and fab_login_status below this level with
+	 *       feature_disabled.
 	 */
-	constexpr int32 PluginProtocol = 18;
+	constexpr int32 PluginProtocol = 19;
 
 	/**
 	 * Bind whatever can be bound right now. Idempotent — call it at subsystem
