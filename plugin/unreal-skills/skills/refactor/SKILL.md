@@ -124,7 +124,7 @@ Hunt: assets referenced from a **vendor path** instead of a project copy; **type
 
 ## Boundaries (what this skill is NOT)
 
-- **Not a feature loop.** It changes *form*, never *behavior*. A behavior improvement you spot goes to `## TODO` as an "observation for the architect" — flagged, not fixed.
+- **Not a feature loop.** It changes *form*, never *behavior*. A behavior improvement you spot goes to `## TODO` as an "observation for the architect" — flagged, not fixed. Say in the report which observations are plain bugs with an obvious fix: those are the next task, not questions.
 - **Not an architecture writer.** It does not design systems — that's `/architect`. It does not invent new layers; it consolidates within the existing one (granular typed primitives stay primitive; composites stay in the server layer — see `docs/ARCHITECTURE.md`).
 - **Not a doc indexer.** It *triggers* a doc sync after a file move, but `/docs` owns the taxonomy.
 - **Not a build-stomper.** It obeys the multi-agent build-coordination rules in the root `CLAUDE.md` — shared editors and the build lock are not yours to seize.

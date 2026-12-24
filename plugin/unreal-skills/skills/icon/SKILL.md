@@ -75,7 +75,9 @@ Pick a canonical lower-or-Pascal name your project already uses (e.g. `Icon_<Thi
 `T_Icon_<Thing>`) and a content folder (a `/Game/.../UI/Icons/` tree is the convention;
 sort families into subfolders, keep string-referenced icons at a stable path — see the
 redirector gotcha). Whether glyphs should be `glyph-mono` + runtime-tinted vs full-color
-is a design choice — **ask the user** if unclear; don't assume.
+follows what the project already does. With no precedent, pick one, say so in the report, and go on;
+ask only when the user is settling the look itself (`../../ASK_OR_CONTINUE.md`, beside this plugin's
+README).
 
 ## Step 2 — Investigate (find the consumer; check for dups)
 

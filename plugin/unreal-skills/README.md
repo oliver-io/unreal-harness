@@ -30,6 +30,9 @@ full Unreal tool surface, **provided the harness server is running on this machi
 | Analysis | `neo4j` — includes the full Bun/TS Unreal→Neo4j ingester at `skills/neo4j/tool/` |
 | Build | `build` |
 
+[`ASK_OR_CONTINUE.md`](ASK_OR_CONTINUE.md) is the shared rule for when a skill stops to ask the user
+about game design and when it goes on with stand-in data.
+
 ## Prerequisite: the UnrealMCP tool surface
 
 The advisor skills (`ue-expert`, `position`, `npc_logic`, `networking`, `gamelift`) are

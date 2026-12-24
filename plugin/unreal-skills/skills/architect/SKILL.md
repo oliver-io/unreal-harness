@@ -142,7 +142,7 @@ When code changes, the document changes. When the design *evolves*, record the e
 
 ## The procedure (when invoked)
 
-1. **Scope it.** What system/feature, and is this a *new* design-only spec or an *update* to an existing doc? Find the target file (or where it should live). Use `AskUserQuestion` only when scope genuinely forks and you can't infer it (which system, where the doc lives, what UE version).
+1. **Scope it.** What system/feature, and is this a *new* design-only spec or an *update* to an existing doc? Find the target file (or where it should live). Use `AskUserQuestion` only when scope genuinely forks and you can't infer it (which system, where the doc lives, what UE version). Undecided counts, values, rosters and looks: `../../ASK_OR_CONTINUE.md` (beside this plugin's README) says whether to ask or to spec the data with a marked stand-in.
 2. **Research the live truth** (above) — read the source, inspect Blueprints and assets via MCP, walk the integration boundaries. Verify every claim you intend to make. For an *update*, diff the doc's claims against current reality and note what's now false.
 3. **Write the document** at design level — the structure above, the contracts shown, the invariants bolded, status honest. Concepts, not code.
 4. **Mark status precisely** and, for an update, record design evolution inline rather than deleting the history.

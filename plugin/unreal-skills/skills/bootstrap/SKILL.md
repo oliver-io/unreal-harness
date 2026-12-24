@@ -104,7 +104,8 @@ for hosting, and flags that single-process PIE is not a multiplayer test. If
 **single-player**, omit the networking section entirely.
 
 Only ask what you can't infer; if the user already stated the stance, skip the
-question and proceed. These two map directly onto template variants in the Appendix.
+question and proceed. Don't ask for game content here (rosters, numbers, looks);
+scaffolding doesn't need it. These two map directly onto template variants in the Appendix.
 
 ### 2. Generate the project files
 
@@ -314,8 +315,8 @@ from the Step 1.5 answers:
 - Drop in the **language-policy** block for the chosen stance (C++-first *or*
   Blueprint-first) — pick one, delete the other.
 - Include the **networking** block only if the game is multiplayer; otherwise omit it.
-- Keep the **harness relationship**, **authoring workflow**, **build/run**, and
-  **doc convention** sections verbatim (they're true for every game here).
+- Keep the **harness relationship**, **authoring workflow**, **ask or continue**,
+  **build/run**, and **doc convention** sections verbatim (they're true for every game here).
 
 The C++-first variant should read like an experienced UE C++ engineer's philosophy,
 not absolutist dogma: *C++ wherever it's correct — business logic, systems, and data
@@ -370,6 +371,8 @@ to the project *as it actually is*. Steps 1–6 don't apply; this replaces them.
   project should follow going forward** before writing that section — adoption is also
   a chance to set direction, but don't silently pick one.
 - Include the networking block only if the project is actually multiplayer.
+- Keep the **ask or continue** section, unless the project already has its own rule for
+  when to ask; then keep the project's.
 
 Report what you found (stance, MCP wiring status, doc links) and where the CLAUDE.md
 was written.
@@ -665,6 +668,25 @@ of state) use the **`/networking`** skill; for dedicated-server hosting and matc
 use **`/gamelift`**. **Single-process PIE is not a multiplayer test** — verify with a
 real dedicated server + at least two clients.
 <!-- ============ END NETWORKING ============ -->
+
+## Ask or continue
+
+Judge what a request is after: that the game *can* do something (infrastructure, the
+default), or *what* it should do (content).
+
+- **Infrastructure** ("make it work", "support X", "a system for", "for now"): use
+  stand-in data for counts, prices, rosters, names and looks. Don't ask. Mark it as a
+  stand-in, keep it in one place that is easy to change, and add the question to "Open
+  content questions" in `GDD.md`. The code behind it is complete, never a stub.
+- **Content** (the user calls it a content or balance pass, gives or asks for a roster or
+  values, or wants looks or feel judged): ask what outcome is wanted, all questions
+  together. Invent nothing.
+- **Unclear:** cheap to change later, continue with a stand-in and say so. Expensive to
+  undo (saved player data, public ids, work over many files), ask one neutral question.
+- **Obvious fixes** inside the task: make them and report them.
+- **Always ask** about a real fork in how a mechanic works, a change to behaviour that
+  already works, and anything destructive or outside the project.
+- What the user said, or what `GDD.md` and the game's data already hold, is the design.
 
 ## Conventions
 

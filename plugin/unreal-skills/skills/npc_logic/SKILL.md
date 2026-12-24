@@ -153,7 +153,7 @@ These are consequences of the architecture, not extra work:
 5. **Leave the intelligence in C++.** If a piece of judgment crept into the graph, pull it back behind a single condition/task. Re-check against the bolded thesis.
 6. **Verify behavior, not just structure.** Drive it in PIE and observe via a *different* read path than the one that controls it (`ai_get_*`, screenshots) — the `automated-tester` skill formalizes this if a standing test is wanted.
 
-Use `AskUserQuestion` only when the spec genuinely forks (e.g. single-target vs multi-threat, fixed vs utility selection, solo vs group) and you can't infer the intent.
+Use `AskUserQuestion` only when the spec genuinely forks (e.g. single-target vs multi-threat, fixed vs utility selection, solo vs group) and you can't infer the intent. Archetype numbers (ranges, timings, health) are data: whether to use marked stand-ins or ask is in `../../ASK_OR_CONTINUE.md` (beside this plugin's README).
 
 ---
 
