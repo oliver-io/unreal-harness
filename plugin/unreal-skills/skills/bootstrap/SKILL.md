@@ -681,11 +681,15 @@ default), or *what* it should do (content).
 - **Content** (the user calls it a content or balance pass, gives or asks for a roster or
   values, or wants looks or feel judged): ask what outcome is wanted, all questions
   together. Invent nothing.
-- **Unclear:** cheap to change later, continue with a stand-in and say so. Expensive to
-  undo (saved player data, public ids, work over many files), ask one neutral question.
+- **Unclear:** continue with a stand-in and say so. If much work would have to be redone,
+  ask one neutral question first.
+- **Every stand-in stays replaceable.** Before one goes into saved player data or public
+  ids, make sure it can be swapped later; if not, ask one question first.
 - **Obvious fixes** inside the task: make them and report them.
 - **Always ask** about a real fork in how a mechanic works, a change to behaviour that
-  already works, and anything destructive or outside the project.
+  already works, and anything destructive or outside the project. If you cannot ask, build
+  a new mechanic completely with the outcome that fits `GDD.md` best, marked as a stand-in,
+  and put the fork first in the report; leave existing behaviour as it is.
 - What the user said, or what `GDD.md` and the game's data already hold, is the design.
 
 ## Conventions

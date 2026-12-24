@@ -153,6 +153,8 @@ These are consequences of the architecture, not extra work:
 5. **Leave the intelligence in C++.** If a piece of judgment crept into the graph, pull it back behind a single condition/task. Re-check against the bolded thesis.
 6. **Verify behavior, not just structure.** Drive it in PIE and observe via a *different* read path than the one that controls it (`ai_get_*`, screenshots) — the `automated-tester` skill formalizes this if a standing test is wanted.
 
+If the user asked for the AI to be built, design it with this skill and then build it: write the C++ and assets as ordinary work outside the skill. Don't wait to be told.
+
 Use `AskUserQuestion` only when the spec genuinely forks (e.g. single-target vs multi-threat, fixed vs utility selection, solo vs group) and you can't infer the intent. Archetype numbers (ranges, timings, health) are data: whether to use marked stand-ins or ask is in `../../ASK_OR_CONTINUE.md` (beside this plugin's README).
 
 ---
@@ -176,6 +178,6 @@ Use `AskUserQuestion` only when the spec genuinely forks (e.g. single-target vs 
 ## Boundaries — what this skill does NOT do
 
 - **Not a creature/behavior library.** It teaches the *architecture* and helps shape it to a spec; it does not ship pre-built deer/zombie/guard behaviors. Compose the behavior from the layers.
-- **Not a code generator.** It reasons at design level and can author/inspect StateTree *assets* via the MCP when asked, but it does not write your C++ tasks, components, or senses for you — those are implementation. If you want implementation, switch out of this skill explicitly.
+- **Not a code generator.** It reasons at design level and can author/inspect StateTree *assets* via the MCP when asked, but it does not write your C++ tasks, components, or senses for you — those are implementation. When the user asked for a build, that work follows the design, outside this skill.
 - **Not a deep-domain replacement.** For replication depth use `networking`; for standing tests use `automated-tester`; for a written architecture document use `architect`; for EQS/StateTree tool mechanics see the harness tool contracts (`docs/USAGE.md` in the harness repo). Cross-reference, don't re-derive.
 - **Not a substitute for the engine docs.** When a claim turns on a specific UE version's StateTree/Perception behavior, verify against current Epic docs for that version rather than asserting from memory.
