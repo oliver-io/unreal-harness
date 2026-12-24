@@ -684,13 +684,14 @@ default), or *what* it should do (content).
 - **Unclear:** continue with a stand-in and say so. If much work would have to be redone,
   ask one neutral question first.
 - **Every stand-in stays replaceable.** Before one goes into saved player data or public
-  ids, make sure it can be swapped later; if not, ask one question first.
+  ids, make sure it can be swapped later (a neutral id in the save, names and values in a
+  table that may change without breaking saves); if not, ask one question first.
 - **Obvious fixes** inside the task: make them and report them.
 - **Always ask** about a real fork in how a mechanic works, a change to behaviour that
   already works, and anything destructive or outside the project. If you cannot ask, build
   a new mechanic completely with the outcome that fits `GDD.md` best, marked as a stand-in,
   and put the fork first in the report; leave existing behaviour as it is.
-- What the user said, or what `GDD.md` and the game's data already hold, is the design.
+- What the user said, or what `GDD.md`, the game's data and its code already hold, is the design.
 
 ## Conventions
 

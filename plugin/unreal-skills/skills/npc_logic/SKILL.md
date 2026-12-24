@@ -151,7 +151,7 @@ These are consequences of the architecture, not extra work:
    - **Data:** archetype knobs vs per-task instance data.
 4. **Shape the StateTree** — shallow, parallel-tasks-per-mode, conditions on edges. When authoring through the harness, the `statetree_*` MCP family creates the asset, adds states/nodes/transitions, binds properties, and **compiles** it; re-save/recompile after any backing C++ struct change (the coupling gotcha above).
 5. **Leave the intelligence in C++.** If a piece of judgment crept into the graph, pull it back behind a single condition/task. Re-check against the bolded thesis.
-6. **Verify behavior, not just structure.** Drive it in PIE and observe via a *different* read path than the one that controls it (`ai_get_*`, screenshots) — the `automated-tester` skill formalizes this if a standing test is wanted.
+6. **Verify behavior, not just structure.** Verify the way the harness allows (harness `CLAUDE.md`, the VERBOTEN section, and `docs/TESTING.md`), observing via a *different* read path than the one that controls it — the `automated-tester` skill formalizes this.
 
 If the user asked for the AI to be built, design it with this skill and then build it: write the C++ and assets as ordinary work outside the skill. Don't wait to be told.
 

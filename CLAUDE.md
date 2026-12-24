@@ -272,7 +272,7 @@ I also do X?" is to *ask*, not to do.
   the mechanism you were asked for is your job; deciding the design is the human's. Values,
   names and looks that something *new* and requested needs, with no precedent in the project, are the
   exception: use marked stand-ins and report them, don't ask (`plugin/unreal-skills/ASK_OR_CONTINUE.md`).
-  Changing an existing look is still proposed first.
+  A precedent in the project is followed without asking. Changing an existing look is still proposed first.
 - **Scope is a fence, not a suggestion.** If the request names a subject (e.g. "examine the X"), confine
   every change to that subject. Do not modify a *different* system because it would amplify, support, or
   showcase the change — propose that separately and wait.
