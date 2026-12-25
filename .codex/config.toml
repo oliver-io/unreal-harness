@@ -1,0 +1,7 @@
+project_doc_max_bytes = 65536
+project_doc_fallback_filenames = ["CLAUDE.md"]
+
+# Allow editor readiness and ten-minute operations to return their own result.
+[mcp_servers.unrealMCP]
+url = "http://127.0.0.1:8765/mcp"
+tool_timeout_sec = 900

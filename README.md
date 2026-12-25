@@ -2,6 +2,26 @@
 
 A multitool harness for Unreal Engine and Claude Code.  Not Another MCP.
 
+## Codex
+
+In a trusted harness checkout, Codex reads CLAUDE.md via the project fallback
+and connects to the same local HTTP server as Claude Code. From the harness
+root in PowerShell, install the shared skills once per Codex profile (skip if
+already installed by the game project).
+
+```powershell
+codex plugin marketplace add (Resolve-Path .).Path
+codex plugin add unreal-skills@unreal-harness
+```
+
+The plugin also advertises unrealMCP across projects. The project config sets
+the same server name and URL with a longer timeout for editor operations.
+Start the server from the intended game project before opening a new session.
+Check `/mcp` and verify the project at `http://127.0.0.1:8765/status`.
+Review the two optional credential checks in `/hooks` before using the art
+or visual critique skills. Codex skips untrusted hooks. They run the same
+Python scripts as Claude Code from this checkout.
+
 # Not Another MCP
 
 This project lets Claude Code use:

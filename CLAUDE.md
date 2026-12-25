@@ -1,5 +1,11 @@
 # CLAUDE.md
 
+**Codex** — see README.md for setup. Read `$unreal-skills:<name>` for a
+Claude skill reference like `/automated-tester`. If absent or stale, read
+`plugin/unreal-skills/skills/<name>/SKILL.md` directly. Resolve `${CLAUDE_SKILL_DIR}`
+to the folder containing the selected SKILL.md. Use Codex's question tool for
+AskUserQuestion. Verify the project served by GET /status before editor work.
+
 Working rules for this repo. Terse by design — contracts and depth live in `docs/`:
 
 | Doc | Holds |
