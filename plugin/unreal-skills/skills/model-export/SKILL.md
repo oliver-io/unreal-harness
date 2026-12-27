@@ -28,7 +28,7 @@ material slots, UV sets, triangle budget and any required skeleton or clip names
 
 ```sh
 bun "${CLAUDE_SKILL_DIR}/../blender/scripts/run.ts" export asset.blend --collection Delivery --out tmp/export-01 --frames 1,13,25
-bun "${CLAUDE_SKILL_DIR}/../blender/scripts/run.ts" --input tmp/export-01/asset.fbx --out tmp/check-01 --frames 1,13,25 --review
+bun "${CLAUDE_SKILL_DIR}/../blender/scripts/run.ts" inspect tmp/export-01/asset.fbx --out tmp/check-01 --frames 1,13,25 --review
 ```
 
 The exporter requests unit conversion, -Y forward, Z up, modifiers and no added

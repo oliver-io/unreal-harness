@@ -3,6 +3,17 @@
 Notable changes to the Bun/TypeScript MCP server. Newest first; add an entry in the
 same change that alters behavior.
 
+## Blender round trips and import safety
+
+- Added `bun blender:roundtrip` to check out an Unreal mesh and optional take,
+  edit in Blender, preview, then duplicate or update with backup and fresh reload.
+  Blender shows native socket guides. Unreal retains mesh and skeleton ownership.
+- Reject Nanite, stale deliveries, concurrent project editors and active builds on
+  the applicable paths. Bound commandlet and Blender waits. Verify rest bounds,
+  authored corner normals, vertex colours and material channel routing.
+- Regenerate old Blender deliveries to include FBX hashes and surface references.
+  Use `blender inspect FILE` and `blender open [FILE]` for the standalone CLI.
+
 ## Unreleased
 
 - Added [Blender delivery into Unreal](scripts/blender-ue/README.md) at the

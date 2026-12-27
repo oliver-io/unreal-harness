@@ -1,11 +1,14 @@
 """Run once on startup of a dedicated GUI. Never change normal startup preferences."""
 
+import os
 import socket
 import sys
+from pathlib import Path
 
 import addon_utils
 import bpy
 
+Path(sys.argv[sys.argv.index("--") + 2]).write_text(str(os.getpid()))
 bpy.context.window_manager["harness_session"] = sys.argv[sys.argv.index("--") + 1]
 
 with socket.socket() as probe:

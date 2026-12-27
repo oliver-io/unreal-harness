@@ -22,7 +22,7 @@ function run(name:string, args:string[], expectFailure = false) {
 const source = join(root, "build", "source.blend");
 const fbx = join(root, "build", "asset.fbx");
 const frames = ["--frames", "1,13,25"];
-const build = run("build", ["--recipe",join(dir,"coffer.py"),"--review","--size","640","--export",...frames]);
+const build = run("build", ["build","--recipe",join(dir,"coffer.py"),"--review","--size","640","--export",...frames]);
 assert.equal(build.images.length,12);
 for (const file of build.images) {
   const png = readFileSync(join(root,"build",file));
@@ -33,8 +33,8 @@ for (const file of build.images) {
 assert.ok(!readFileSync(join(root,"build",build.images[3])).equals(readFileSync(join(root,"build",build.images[11]))));
 assert.ok(build.fbx.animation && statSync(fbx).size>0);
 const inputStamp = statSync(source).mtimeMs;
-const original = run("reload", ["--input",source,...frames]);
-const imported = run("roundtrip", ["--input",fbx,...frames]);
+const original = run("reload", ["inspect",source,...frames]);
+const imported = run("roundtrip", ["inspect",fbx,...frames]);
 let worst = 0;
 for (const scene of [build, original, imported]) {
   assert.equal(scene.meshes.length,39);
@@ -57,7 +57,7 @@ for (const scene of [build, original, imported]) {
   }
 }
 assert.ok(worst < .0001, "Round trip displaced a part by " + worst + " m");
-assert.match(run("reload",["--input",source],true),/EEXIST|already exists/i);
-assert.match(run("missing",["--input",source,"--collection","NotPresent"],true),/NotPresent/);
+assert.match(run("reload",["inspect",source],true),/EEXIST|already exists/i);
+assert.match(run("missing",["inspect",source,"--collection","NotPresent"],true),/NotPresent/);
 assert.equal(statSync(source).mtimeMs,inputStamp);
 console.log(JSON.stringify({root, maximumCentreErrorMetres:worst, result:"passed"}));

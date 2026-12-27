@@ -14,7 +14,7 @@ Select frames covering rest, contacts, extremes and transitions. Omit `--frames`
 to sample the saved frame. Use a new output folder per revision.
 
 ```sh
-bun "${CLAUDE_SKILL_DIR}/../blender/scripts/run.ts" --input asset.blend --out tmp/review-01 --review --frames 1,13,25 --size 1024
+bun "${CLAUDE_SKILL_DIR}/../blender/scripts/run.ts" inspect asset.blend --out tmp/review-01 --review --frames 1,13,25 --size 1024
 ```
 
 - Open the front, side, top and three-quarter PNGs from `result.json`. The studio

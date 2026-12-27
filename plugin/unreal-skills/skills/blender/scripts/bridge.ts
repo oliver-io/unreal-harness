@@ -1,3 +1,4 @@
+import { waitBlender } from "./process";
 /** Standalone MCP stdio client so the cached skill also works outside the harness repo. */
 import { readdirSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, dirname, basename } from "node:path";
@@ -161,6 +162,7 @@ export async function openLive(
   if (!uvx) throw Error("Install uvx to verify the live connection");
   if (await listening()) throw Error("Port 9876 is busy. Run status and identify the existing session.");
   const session = crypto.randomUUID();
+  const pid = join(tmpdir(), "blender-" + session + ".pid");
   const gui = Bun.spawn(
     [
       exe,
@@ -170,16 +172,12 @@ export async function openLive(
       join(import.meta.dir, "live.py"),
       "--",
       session,
+      pid,
     ],
-    { env, stdio: ["ignore", "ignore", "ignore"] },
+    { detached: true, env, stdio: ["ignore", "ignore", "ignore"] },
   );
   gui.unref();
-  const until = Date.now() + 45000;
-  while (!(await listening())) {
-    if (gui.exitCode || Date.now() > until)
-      throw Error("No Blender listener. Check the add-on and console.");
-    await Bun.sleep(350);
-  }
+  await waitBlender(gui, exe, pid, listening, true);
   const info: any = await inspect(session);
   if (!info.owned) throw Error("Unexpected Blender listener. No edits sent.");
   writeFileSync(state, JSON.stringify({ session }));

@@ -4,15 +4,31 @@ import json
 import math
 import os
 import re
+import sys
 import traceback
 from pathlib import Path
 
 import unreal as ue
 
+sys.path.insert(0, str(Path(__file__).parent))
+from surface import check_surface
+
 library = ue.EditorAssetLibrary
 materials = ue.MaterialEditingLibrary
 registry = ue.AssetRegistryHelpers.get_asset_registry()
 tag = "BlenderHarnessSource"
+
+
+def guard_save(project):
+    # Imports can take minutes. Recheck ownership immediately before the save.
+    import subprocess
+
+    subprocess.run(
+        [os.environ["HARNESS_BLENDER_BUN"], str(Path(__file__).with_name("guard.ts")), str(project)],
+        check=True,
+        timeout=25,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
 
 
 def require(ok, message):
@@ -36,6 +52,28 @@ def match(objects, name):
     return options[0]
 
 
+def configure_import(data):
+    data.set_editor_properties(
+        {
+            "import_rotation": ue.Rotator(),
+            "import_translation": ue.Vector(),
+            "import_uniform_scale": 1.0,
+            "convert_scene": True,
+            "convert_scene_unit": False,
+            "force_front_x_axis": False,
+        }
+    )
+    if isinstance(data, (ue.FbxStaticMeshImportData, ue.FbxSkeletalMeshImportData)):
+        data.set_editor_properties(
+            {
+                "vertex_color_import_option": ue.VertexColorImportOption.REPLACE,
+                "normal_import_method": ue.FBXNormalImportMethod.FBXNIM_IMPORT_NORMALS,
+                "transform_vertex_to_absolute": True,
+                "bake_pivot_in_vertex": False,
+            }
+        )
+
+
 def import_fbx(item, manifest, folder, update, target=None, animation=None):
     sk = item["skeletal"]
     ui = ue.FbxImportUI()
@@ -53,6 +91,17 @@ def import_fbx(item, manifest, folder, update, target=None, animation=None):
     ui.skeletal_mesh_import_data.set_editor_property("import_morph_targets", True)
     ui.static_mesh_import_data.combine_meshes = False
     ui.static_mesh_import_data.auto_generate_collision = False
+    configure_import(ui.skeletal_mesh_import_data if sk else ui.static_mesh_import_data)
+    if update:
+        # Unattended reimport uses the asset's saved settings (EditorFactories.cpp).
+        for existing in [target] if target else assets(folder):
+            if isinstance(existing, (ue.StaticMesh, ue.SkeletalMesh)):
+                data = existing.get_editor_property("asset_import_data")
+                require(
+                    isinstance(data, (ue.FbxStaticMeshImportData, ue.FbxSkeletalMeshImportData)),
+                    f"Unsupported import settings for {existing.get_path_name()}",
+                )
+                configure_import(data)
     ui.import_materials = False
     ui.import_textures = False
     task = ue.AssetImportTask()
@@ -86,6 +135,9 @@ def import_fbx(item, manifest, folder, update, target=None, animation=None):
         ui.import_mesh = False
         ui.skeleton = meshes[0].skeleton
         ui.import_animations = True
+        anim_data = clip.get_editor_property("asset_import_data")
+        if isinstance(anim_data, ue.FbxAnimSequenceImportData):
+            configure_import(anim_data)
         anim = ue.AssetImportTask()
         settings.update(
             destination_name=clip.get_name(),
@@ -126,14 +178,13 @@ def assign_materials(item, manifest, meshes, folder, update):
             mat = tools.create_asset(name, folder, ue.Material, ue.MaterialFactoryNew())
         require(mat, f"Failed to create {name}")
         built[name.casefold()] = mat
-        channels = {
-            target.rsplit(".", 1)[-1]: maps[b["image"]] for b in spec["images"] for target in b["targets"]
-        }
         for i, (channel, prop) in enumerate(props.items()):
             port = spec["inputs"].get(channel)
             if not port:
                 continue
-            tex = channels.get(channel)
+            route = port.get("texture")
+            tex = maps[route["image"]] if route else None
+            output = "A" if route and route["output"] == "Alpha" else ""
             require(not port["links"] or tex, f"{key}: bake unsupported node chain feeding {channel}")
             if channel == "Alpha" and not tex and port["value"] >= 1:
                 continue
@@ -184,7 +235,9 @@ def assign_materials(item, manifest, meshes, folder, update):
                 node.set_editor_property("r", port["value"])
             else:
                 continue
-            require(materials.connect_material_property(node, "", prop), f"Cannot connect {key}/{channel}")
+            require(
+                materials.connect_material_property(node, output, prop), f"Cannot connect {key}/{channel}"
+            )
         if item["skeletal"]:
             mat.set_editor_property("used_with_skeletal_mesh", True)
             if manifest["morphs"]:
@@ -288,10 +341,14 @@ def observe(objects, manifest):
                 ("Metallic", ue.MaterialProperty.MP_METALLIC),
                 ("Roughness", ue.MaterialProperty.MP_ROUGHNESS),
                 ("Normal", ue.MaterialProperty.MP_NORMAL),
+                ("Alpha", ue.MaterialProperty.MP_OPACITY_MASK),
             ]:
                 node = materials.get_material_property_input_node(obj, prop)
                 if isinstance(node, ue.MaterialExpressionTextureSample):
                     channels[key] = node.get_editor_property("texture").get_name()
+                    channels[key + "Output"] = str(
+                        materials.get_material_property_input_node_output_name(obj, prop)
+                    )
                 elif isinstance(node, ue.MaterialExpressionConstant):
                     channels[key] = node.get_editor_property("r")
                 elif isinstance(node, ue.MaterialExpressionConstant3Vector):
@@ -346,13 +403,20 @@ def check(manifest, report):
         name = "M_" + clean(key)
         require(any(name in m["materials"] for m in meshes.values()), f"Missing material binding {name}")
         actual = report["materials"][name]
-        for channel in ("Base Color", "Metallic", "Roughness", "Normal"):
+        for channel in ("Base Color", "Metallic", "Roughness", "Normal", "Alpha"):
             port = spec["inputs"].get(channel)
             if not port:
                 continue
             value = actual.get(channel)
             if port["links"]:
                 require(isinstance(value, str), f"{key}: missing texture {channel}")
+                expected_output = "A" if port["texture"]["output"] == "Alpha" else "RGB"
+                require(
+                    actual[channel + "Output"] == expected_output,
+                    f"{key}: wrong texture channel for {channel}",
+                )
+            elif channel == "Alpha" and port["value"] >= 1:
+                continue
             elif channel != "Normal":
                 target = port["value"]
                 if isinstance(target, list):
@@ -450,12 +514,16 @@ def run(job, out):
         report[name] = result
         (out / "assets.json").write_text(json.dumps(report, indent=2), encoding="utf8")
         check(manifest, result)
+        meshes = [m for m in objects if isinstance(m, (ue.StaticMesh, ue.SkeletalMesh))]
+        for key, expected in manifest["surfaces"].items():
+            check_surface(meshes[0] if len(meshes) == 1 else match(meshes, key), expected, item["source"])
         if job.get("render"):
             import runpy
 
             renderer = runpy.run_path(str(Path(__file__).with_name("render.py")))
             renderer["render"](objects, out, name)
     if job["mode"] in ("apply", "update"):
+        guard_save(project)
         require(
             library.save_loaded_assets(pending, False),
             "Failed saving assets. Inspect output folder for partial saves.",

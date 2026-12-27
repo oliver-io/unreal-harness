@@ -1,3 +1,9 @@
+import {
+  blenderExecutable,
+  waitBlender,
+  bounded,
+} from "../../plugin/unreal-skills/skills/blender/scripts/process";
+import { guardWrite } from "./guard";
 /** Native Unreal mesh checkout and guarded return. */
 import { parseArgs } from "node:util";
 import {
@@ -74,6 +80,7 @@ if (
 if (o["new-rig"] && o.to!.split("/").length < 4)
   throw Error("New rigs require a dedicated folder");
 const project = realpathSync(checkout ? o.project! : former.project);
+if (o.write) await guardWrite(project);
 const asset = checkout ? source : former.asset;
 const clip = checkout ? o.clip : former.clip;
 const target = o.to || asset;
@@ -87,12 +94,32 @@ const blender = join(
 );
 async function run(args: string[], job: string, log: string) {
   const proc = Bun.spawn(args, {
-    env: { ...process.env, HARNESS_BLENDER_JOB: job },
+    env: {
+      ...process.env,
+      HARNESS_BLENDER_BUN: process.execPath,
+      HARNESS_BLENDER_JOB: job,
+    },
     stdout: Bun.file(join(dirname(job), log + ".txt")),
     stderr: "inherit",
     stdin: "ignore",
   });
-  if (await proc.exited) {
+  if (log === "stage")
+    await waitBlender(
+      proc,
+      args[0],
+      join(out, "blender.pid"),
+      () =>
+        existsSync(join(out, "stage.json")) ||
+        existsSync(join(out, "problem.txt")),
+    );
+  if (
+    await bounded(
+      proc,
+      () => proc.exited,
+      log === "unreal" ? 1800000 : 7200000,
+      log + " " + dirname(job),
+    )
+  ) {
     const dir = dirname(job);
     for (const name of [
       "failure.txt",
@@ -133,7 +160,7 @@ async function unreal(file: string, render: boolean) {
       "-run=pythonscript",
       "-script=" + join(import.meta.dir, "roundtrip.py"),
       "-abslog=" + join(dir, "engine.log"),
-      "-EnablePlugins=PythonScriptPlugin,EditorScriptingUtilities,MeshModelingToolset",
+      "-EnablePlugins=PythonScriptPlugin,EditorScriptingUtilities,GeometryScripting,MeshModelingToolset",
       "-DisablePlugins=UnrealMCP",
       "-unattended",
       "-nop4",
@@ -152,6 +179,7 @@ async function unreal(file: string, render: boolean) {
     throw Error("Unreal did not complete: " + dir);
 }
 if (checkout) {
+  // Skeletal FBX export needs MeshObject (SkinnedMeshComponent.cpp). Never use -nullrhi here.
   await unreal(job, true);
   await run(
     [
@@ -190,6 +218,12 @@ if (checkout) {
   );
   if (!manifest.verification?.passed || manifest.errors.length)
     throw Error(JSON.stringify(manifest.errors));
+  const file = join(delivery, "asset.fbx");
+  if (
+    manifest.fbx.sha256 !==
+    new Bun.CryptoHasher("sha256").update(readFileSync(file)).digest("hex")
+  )
+    throw Error("FBX changed since verification: " + file);
   const item = {
     name: target.split("/").at(-1),
     source: delivery,
@@ -203,15 +237,7 @@ if (checkout) {
   if (item.skeletal) item.file = join(out, "stage", item.name!, "asset.fbx");
   writeFileSync(job, JSON.stringify({ ...settings, items: [item] }, null, 2));
   if (item.skeletal) {
-    const exe =
-      process.env.BLENDER_BIN ||
-      Bun.which("blender") ||
-      Bun.which("blender-launcher.exe") ||
-      join(
-        process.env.LOCALAPPDATA!,
-        "Microsoft/WindowsApps/blender-launcher.exe",
-      );
-    if (!exe) throw Error("Set BLENDER_BIN");
+    const exe = blenderExecutable();
     await run(
       [
         exe,
@@ -228,17 +254,10 @@ if (checkout) {
       job,
       "stage",
     );
-    for (
-      let i = 0;
-      i < 1000 &&
-      !existsSync(join(out, "stage.json")) &&
-      !existsSync(join(out, "problem.txt"));
-      i++
-    )
-      await Bun.sleep(300);
     if (!existsSync(join(out, "stage.json")))
       throw Error("Stage failed: " + out);
   }
+  if (o.write) await guardWrite(project);
   await unreal(job, !!o.render);
   if (o.write) {
     const check = join(out, "reload", "job.json");

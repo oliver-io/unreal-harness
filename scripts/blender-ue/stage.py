@@ -1,6 +1,7 @@
 """Run under Blender. Normalize skeletal FBX units in disposable scenes, then verify motion."""
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -83,13 +84,16 @@ def stage(item):
 
 
 job = Path(sys.argv[sys.argv.index("--") + 1])
+job.with_name("blender.pid").write_text(str(os.getpid()))
 try:
     results = {
         item["name"]: stage(item)
         for item in json.loads(job.read_text(encoding="utf8"))["items"]
         if item["skeletal"]
     }
-    job.with_name("stage.json").write_text(json.dumps(results, indent=2), encoding="utf8")
+    pending = job.with_name("stage.partial")
+    pending.write_text(json.dumps(results, indent=2), encoding="utf8")
+    pending.replace(job.with_name("stage.json"))
 except Exception:
     import traceback
 

@@ -22,7 +22,7 @@ and may import sibling modules. Leave the built scene active. The runner saves
 `source.blend`. Keep references portable when moving the result.
 
 ```sh
-bun "${CLAUDE_SKILL_DIR}/../blender/scripts/run.ts" --recipe build.py --out tmp/model-01 --review
+bun "${CLAUDE_SKILL_DIR}/../blender/scripts/run.ts" build --recipe build.py --out tmp/model-01 --review
 ```
 
 1. Set units explicitly. For a new metric prop use metres, Z up and document the front.

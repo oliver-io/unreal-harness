@@ -14,6 +14,32 @@ def animated(block):
     return bool(data and (data.action or data.nla_tracks or data.drivers))
 
 
+def texture_input(port):
+    if len(port.links) != 1:
+        return None
+    link = port.links[0]
+    node = link.from_node
+    if node.type == "NORMAL_MAP":
+        if (
+            port.name != "Normal"
+            or node.space != "TANGENT"
+            or node.uv_map
+            or node.inputs["Strength"].is_linked
+            or node.inputs["Strength"].default_value != 1
+            or len(node.inputs["Color"].links) != 1
+        ):
+            return None
+        link = node.inputs["Color"].links[0]
+        node = link.from_node
+    if (
+        node.type != "TEX_IMAGE"
+        or not node.image
+        or (port.name == "Normal" and link.from_socket.name != "Color")
+    ):
+        return None
+    return {"image": node.image.name, "output": link.from_socket.name}
+
+
 def channels(tree, seen=None):
     if not tree:
         return []
@@ -63,6 +89,7 @@ def material_info(objects, out, package, errors, warnings):
                     inputs[key] = {
                         "value": list(val) if hasattr(val, "__len__") else val,
                         "links": [link.from_node.name for link in port.links],
+                        "texture": texture_input(port),
                     }
         bindings = []
         for img, targets in channels(mat.node_tree):

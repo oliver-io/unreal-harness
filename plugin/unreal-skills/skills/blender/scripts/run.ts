@@ -1,3 +1,4 @@
+import { blenderExecutable, waitBlender } from "./process";
 /** Standalone Blender CLI. Each build and its verification run in fresh processes. */
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { resolve, join, extname } from "node:path";
@@ -12,7 +13,6 @@ const {
   allowPositionals: true,
   strict: true,
   options: {
-    input: { type: "string" },
     recipe: { type: "string" },
     out: { type: "string" },
     collection: { type: "string" },
@@ -20,7 +20,6 @@ const {
     size: { type: "string", default: "1024" },
     review: { type: "boolean" },
     export: { type: "boolean" },
-    live: { type: "boolean" },
     help: { type: "boolean" },
     verify: { type: "boolean" },
     "all-frames": { type: "boolean" },
@@ -47,37 +46,28 @@ bun blender build --recipe build.py | edit asset.blend --recipe modify.py
   [--review] [--size 1024] [--views front,right,top,three_quarter,back,left,bottom]
   [--camera x,y,z] [--zoom 1] [--focus OBJECT] [--wire] [--overlays bones,normals,collision]
   [--video --speed 1 | --turntable 36] [--compare original.blend]
-Legacy --input FILE and --live are supported. Recipes must be trusted.`);
+Recipes must be trusted.`);
   process.exit(0);
 }
-if (extra.length || (command && !commands.includes(command)) || (input && opt.input))
-  throw Error("Invalid command or duplicate inputs. See --help.");
-opt.input ||= input;
-const exe =
-  process.env.BLENDER_BIN ||
-  Bun.which("blender") ||
-  Bun.which("blender-launcher.exe") ||
-  (process.platform === "win32" && process.env.LOCALAPPDATA
-    ? join(process.env.LOCALAPPDATA, "Microsoft/WindowsApps/blender-launcher.exe")
-    : null) ||
-  (process.platform === "darwin" ? "/Applications/Blender.app/Contents/MacOS/Blender" : null);
+if (extra.length || !commands.includes(command)) throw Error("Invalid command. See --help.");
+const exe = blenderExecutable();
 if (command === "status" || command === "live") {
   const { bridge } = await import("./bridge");
   await bridge(command, exe, opt);
   process.exit(0);
 }
-if (!exe) throw Error("Set BLENDER_BIN to Blender's executable or Store launcher.");
-opt.live ||= command === "open";
+
+const live = command === "open";
 opt.verify ||= command === "export" || opt["all-frames"];
 opt.export ||= opt.verify;
 opt.review ||=
   command === "review" || opt.video || !!opt.turntable || !!opt.compare || opt.wire || !!opt.overlays;
 if (command === "validate" && opt.recipe) throw Error("Validate a saved asset without a recipe");
 if (
-  opt.live
+  live
     ? opt.recipe || opt.out || opt.export || opt.review || opt.frames || opt.collection
-    : (!opt.recipe && !opt.input) ||
-      (command === "edit" && !(opt.input && opt.recipe)) ||
+    : (!opt.recipe && !input) ||
+      (command === "edit" && !(input && opt.recipe)) ||
       (command === "build" && !opt.recipe)
 )
   throw Error("Invalid combination. See --help.");
@@ -87,7 +77,7 @@ function file(path: string, extensions: string[]) {
     throw Error("Expected an existing " + extensions.join(" or ") + " file: " + path);
   return resolve(path);
 }
-const source = opt.input && file(opt.input, opt.live ? [".blend"] : [".blend", ".fbx"]);
+const source = input && file(input, live ? [".blend"] : [".blend", ".fbx"]);
 const recipe = opt.recipe && file(opt.recipe, [".py"]);
 const baseline = opt.compare && file(opt.compare, [".blend", ".fbx"]);
 const frames = opt.frames?.split(",").map(Number);
@@ -114,7 +104,7 @@ if ((opt.video || turntable || baseline) && !ffmpeg)
   throw Error("Install ffmpeg for comparisons or video.");
 const env = { ...process.env, BLENDERMCP_NO_UPDATE_CHECK: "1", DISABLE_TELEMETRY: "true" };
 const startup = ["--factory-startup", "--disable-autoexec"];
-if (opt.live) {
+if (live) {
   const { openLive } = await import("./bridge");
   await openLive(exe, startup, source, env);
   process.exit(0);
@@ -146,17 +136,7 @@ async function job(dir: string, request: any) {
     ],
     { env, cwd: tmpdir(), stdin: "ignore", stdout: log, stderr: "inherit" },
   );
-  const deadline = Date.now() + 1800000;
-  while (!existsSync(result)) {
-    if (
-      proc.exitCode ||
-      proc.signalCode ||
-      (proc.exitCode === 0 && !exe!.toLowerCase().endsWith("blender-launcher.exe"))
-    )
-      throw Error("Blender exited without a result. Check " + dir);
-    if (Date.now() > deadline) throw Error("Timed out. Check Blender before retrying. " + dir);
-    await Bun.sleep(250);
-  }
+  await waitBlender(proc, exe, join(dir, "blender.pid"), () => existsSync(result));
   const report = JSON.parse(readFileSync(result, "utf8"));
   if (report.manifest) write(join(dir, "manifest.json"), report.manifest);
   if (report.error) throw Error(result + "\n" + report.error);

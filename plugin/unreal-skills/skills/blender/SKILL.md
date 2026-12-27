@@ -19,7 +19,7 @@ Use a project scratch directory outside content and plugin caches for outputs.
 ## Reproducible jobs
 
 ```sh
-bun "${CLAUDE_SKILL_DIR}/scripts/run.ts" --input asset.blend --out tmp/inspect-01
+bun "${CLAUDE_SKILL_DIR}/scripts/run.ts" inspect asset.blend --out tmp/inspect-01
 bun "${CLAUDE_SKILL_DIR}/scripts/verify.ts" tmp/coffer-check-01
 ```
 
@@ -35,8 +35,8 @@ Use trusted files only. This is not a sandbox.
 1. Check client tools or use the CLI's bundled MCP client. Identify any existing listener on
    loopback port 9876. Never take it over or assume it belongs to this task.
 2. If free, request a dedicated GUI with
-   `bun "${CLAUDE_SKILL_DIR}/scripts/run.ts" --live --input /absolute/path/to/work-copy.blend`.
-   Omit `--input` for a fresh scene. This enables the add-on only in that process.
+   `bun "${CLAUDE_SKILL_DIR}/scripts/run.ts" open /absolute/path/to/work-copy.blend`.
+   Omit the file path for a fresh scene. This enables the add-on only in that process.
    The CLI waits for a matching window marker. Confirm the reported file and scene.
 3. Query `get_addon_status` and `get_scene_info`. Check the expected scene and objects.
    If ambiguous, read `bpy.data.filepath` via `execute_blender_code` and verify the

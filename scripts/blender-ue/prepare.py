@@ -4,7 +4,6 @@ import json
 from pathlib import Path
 
 import bpy
-from mathutils import Vector
 
 OUTPUT_DIR: Path = globals()["OUTPUT_DIR"]  # Injected by the Blender recipe runner
 
@@ -35,23 +34,3 @@ if len(meshes) != 1 or meshes[0].get("ue_source") != state["asset"]:
 mesh = meshes[0]
 if [s.name for s in mesh.material_slots] != json.loads(mesh["ue_slots"]):
     raise ValueError("Preserve the original material slots and order")
-rig = mesh.find_armature()
-if rig:
-    rig.data.pose_position = "REST"
-bpy.context.view_layer.update()
-obj = mesh.evaluated_get(bpy.context.evaluated_depsgraph_get())
-
-
-points = [
-    obj.matrix_world @ Vector(p) * (100 * bpy.context.scene.unit_settings.scale_length) for p in obj.bound_box
-]
-low = Vector([min(p[i] for p in points) for i in range(3)])
-high = Vector([max(p[i] for p in points) for i in range(3)])
-centre = (low + high) * 0.5
-centre.y *= -1
-(OUTPUT_DIR / "expected.json").write_text(
-    json.dumps({"centre": list(centre), "extent": list((high - low) * 0.5)})
-)
-if rig:
-    rig.data.pose_position = "POSE"
-bpy.context.view_layer.update()

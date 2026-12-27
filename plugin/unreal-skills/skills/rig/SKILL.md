@@ -33,5 +33,5 @@ For an executable rigid two-bone example see [coffer.py](../blender/scripts/coff
    reopened bake with the source at identical times per [model-export](../model-export/SKILL.md).
 
 ```sh
-bun "${CLAUDE_SKILL_DIR}/../blender/scripts/run.ts" --input rig.blend --out tmp/poses-01 --frames 1,7,13,19,25 --review
+bun "${CLAUDE_SKILL_DIR}/../blender/scripts/run.ts" inspect rig.blend --out tmp/poses-01 --frames 1,7,13,19,25 --review
 ```

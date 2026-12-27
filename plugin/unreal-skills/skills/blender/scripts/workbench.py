@@ -1,7 +1,9 @@
 """Embedded Blender job. All mutations are confined to a disposable process."""
 
+import hashlib
 import json
 import math
+import os
 import runpy
 import sys
 import traceback
@@ -13,10 +15,12 @@ from mathutils import Vector
 
 JOB = Path(sys.argv[sys.argv.index("--") + 1])
 OUT = JOB.parent
+(OUT / "blender.pid").write_text(str(os.getpid()))
 sys.path.insert(0, str(Path(__file__).parent))
 import delivery
 import geometry
 import review as studio
+import surface
 
 
 def uv_area(face, layer):
@@ -216,8 +220,11 @@ def export_fbx(scene, objects, rigs, manifest):
     )
     if "FINISHED" not in result or not path.stat().st_size:
         raise RuntimeError("FBX export failed")
+    with path.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
     return {
         "file": path.name,
+        "sha256": digest,
         "animation": animated,
         "frames": [scene.frame_start, scene.frame_end],
         "objects": [o.name for o in objects],
@@ -319,6 +326,7 @@ def run(job):
         delivery.compare(json.loads((ref / "result.json").read_text(encoding="utf8")), result, check)
         result["verification"] = check
     if job.get("export"):
+        manifest["surfaces"] = surface.record(scene, objects, manifest, OUT)
         result["fbx"] = export_fbx(scene, objects, rigs, manifest)
         manifest["fbx"] = result["fbx"]
     if job.get("review"):

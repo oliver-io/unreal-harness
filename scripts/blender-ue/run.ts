@@ -1,3 +1,9 @@
+import {
+  blenderExecutable,
+  waitBlender,
+  bounded,
+} from "../../plugin/unreal-skills/skills/blender/scripts/process";
+import { guardWrite } from "./guard";
 /** Blender manifests -> isolated Unreal Python commandlet. Never attaches to a live editor. */
 import { parseArgs } from "node:util";
 import { existsSync, mkdirSync, readFileSync, realpathSync, readdirSync, writeFileSync } from "node:fs";
@@ -32,6 +38,7 @@ if (
 )
   throw Error("Specify UNREAL_ENGINE_ROOT, --project, --destination and a valid mode. See --help");
 const project = realpathSync(o.project);
+if (["apply", "update"].includes(o.mode)) await guardWrite(project);
 const engine = join(root, "Engine/Binaries/Win64/UnrealEditor-Cmd.exe");
 if (!existsSync(engine)) throw Error("Missing " + engine);
 const out = resolve(o.out ?? join("tmp", "blender-ue", crypto.randomUUID()));
@@ -50,6 +57,7 @@ const items = dirs.map((dir) => {
   if (
     m.schema !== 1 ||
     !m.verification?.passed ||
+    !Object.keys(m.surfaces ?? {}).length ||
     m.errors.length ||
     m.fbx.file !== "asset.fbx" ||
     !existsSync(fbx) ||
@@ -58,7 +66,7 @@ const items = dirs.map((dir) => {
   )
     throw Error("Expected a Blender-verified delivery with -Y forward and Z up: " + source);
   const digest = hash(fbx);
-  if (m.fbx.sha256 && m.fbx.sha256 !== digest) throw Error("FBX changed since verification: " + fbx);
+  if (m.fbx.sha256 !== digest) throw Error("FBX changed since verification: " + fbx);
   for (const tex of m.textures) {
     if (
       !/^textures\/[a-f0-9]{64}\.(png|bmp|jpg|jpeg|tga|exr|tiff|hdr)$/i.test(tex.file) ||
@@ -93,33 +101,28 @@ writeFileSync(
 console.log("Job: " + job);
 async function run(args: string[], label: string, expected: string, failure: string) {
   const proc = Bun.spawn(args, {
-    env: { ...process.env, HARNESS_BLENDER_JOB: job },
+    env: { ...process.env, HARNESS_BLENDER_BUN: process.execPath, HARNESS_BLENDER_JOB: job },
     stdin: "ignore",
     stdout: Bun.file(join(out, label + ".txt")),
     stderr: "inherit",
   });
-  const status = await proc.exited;
   const done = join(out, expected),
     err = join(out, failure);
-  const limit = Date.now() + 300000;
-  while (
-    !status &&
-    !existsSync(done) &&
-    !existsSync(err) &&
-    args[0].endsWith("blender-launcher.exe") &&
-    Date.now() < limit
-  )
-    await Bun.sleep(300);
+  if (label === "stage")
+    await waitBlender(
+      proc,
+      args[0],
+      join(out, "blender.pid"),
+      () => existsSync(done) || existsSync(err),
+    );
+  const status = await bounded(proc, () => proc.exited, 1800000, label + " " + out);
   if (status || !existsSync(done) || existsSync(err))
     throw Error(
       existsSync(err) ? readFileSync(err, "utf8") : label + " exited " + status + "; inspect " + out,
     );
 }
 if (o.mode !== "read" && items.some((i) => i.skeletal)) {
-  const blender =
-    process.env.BLENDER_BIN ||
-    Bun.which("blender") ||
-    join(process.env.LOCALAPPDATA!, "Microsoft/WindowsApps/blender-launcher.exe");
+  const blender = blenderExecutable();
   await run(
     [
       blender,
@@ -138,6 +141,7 @@ if (o.mode !== "read" && items.some((i) => i.skeletal)) {
     "problem.txt",
   );
 }
+if (["apply", "update"].includes(o.mode)) await guardWrite(project);
 await run(
   [
     engine,
@@ -145,7 +149,7 @@ await run(
     "-run=pythonscript",
     "-script=" + join(import.meta.dir, "engine.py"),
     "-abslog=" + join(out, "engine.log"),
-    "-EnablePlugins=PythonScriptPlugin,EditorScriptingUtilities",
+    "-EnablePlugins=PythonScriptPlugin,EditorScriptingUtilities,GeometryScripting",
     // No editor bridge in commandlets. Avoid claiming another session's MCP_Unified.log.
     "-DisablePlugins=UnrealMCP",
     "-unattended",

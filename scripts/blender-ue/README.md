@@ -2,7 +2,7 @@
 
 Run from the **unreal-harness** checkout. This Windows workflow launches an
 isolated UnrealEditor-Cmd process for a specific project. It works with the
-editor closed. PythonScriptPlugin and EditorScriptingUtilities are enabled
+editor closed. PythonScriptPlugin, GeometryScripting and EditorScriptingUtilities are enabled
 only on that process. UnrealMCP is disabled for this process to leave the
 editor's log handle alone. It does not need an MCP server or a running editor.
 Use a built editor target and set UNREAL_ENGINE_ROOT. The [Blender CLI](../../plugin/unreal-skills/skills/blender/WORKFLOW.md)
@@ -13,11 +13,17 @@ handles authoring and independent FBX verification. Use trusted local inputs.
 Run these from the harness with the same project and engine environment as above.
 The commandlet reads saved packages on disk. Save local edits before checkout.
 Use unique job directories outside Content. Keep the checkout and returned FBX
-files with your working files. A running editor can retain a stale copy in memory.
-Avoid concurrent editing and reload the saved packages before using them.
+files with your working files. Close the target editor before writing. Both CLIs check running Windows editor
+processes and the local harness build endpoint (when reachable) before launching
+a write and immediately before saving. These checks are snapshots, so keep the
+editor closed and avoid starting builds until the fresh reload finishes.
+Preview and read remain available. Unreal commandlets time out after 30 minutes.
+Nanite checkout and return are refused because FBX may contain only the fallback
+and a separate high-resolution source could stay stale. Checkout uses offscreen
+rendering because skeletal export requires a render object.
 
 ```powershell
-$project = (Resolve-Path ../MedievalCS/MedievalCS.uproject).Path
+$project = (Resolve-Path ../MyGame/MyGame.uproject).Path
 bun blender:roundtrip checkout /Game/Art/Chest --clip /Game/Art/Open --project $project --out tmp/chest
 bun blender edit tmp/chest/work/source.blend --recipe edit.py --out tmp/edited
 bun blender:roundtrip return tmp/chest --blend tmp/edited/source.blend --to /Game/Review/ChestCopy --render --out tmp/check
@@ -81,7 +87,7 @@ rig and edits a keyframe on a second checkout of the mesh-owned socket.
 ## One asset
 
 ```powershell
-$project = (Resolve-Path ../MedievalCS/MedievalCS.uproject).Path
+$project = (Resolve-Path ../MyGame/MyGame.uproject).Path
 bun blender export C:/Art/Coffer.blend --all-frames --out tmp/delivery/Coffer
 bun blender:ue tmp/delivery/Coffer --project $project --destination /Game/Developers/BlenderQA/Example
 bun blender:ue tmp/delivery/Coffer --project $project --destination /Game/Developers/BlenderQA/Example --mode apply
@@ -134,7 +140,9 @@ point the Content Browser reimport command at the original metre-scale rig.
   the beginning, midpoint and end in an isolated world. Meshes without authored
   materials display Unreal's grid. No level is edited or saved.
 - Material reconstruction covers direct Principled base color, metallic and
-  roughness, and direct texture inputs including normals. It is not a shader
+  roughness, direct image outputs and Image Color → tangent Normal Map → Normal
+  with default strength and UVs. Image Alpha → Alpha selects the texture's A
+  output for the mask. It is not a shader
   graph translator. Bake indirect inputs first. Texture maps are imported
   separately from meshes. A mask uses the default Unreal cutout behavior.
 - One active timeline per package. Rigged geometry uses a new skeleton.
@@ -143,6 +151,25 @@ point the Content Browser reimport command at the original metre-scale rig.
   retargeting, gameplay registration or physics asset generation. Use separate
   deliveries for independent rigs. Collision and LOD preparation applies to
   static geometry. Name the base mesh without a suffix and use _LOD1 and up.
+
+## Surface verification
+
+Keep the verified manifest, hashed FBX and any `surface_*.bin` files together.
+Regenerate pre-digest packages. All returns and new deliveries compare reference
+centre and extent in centimetres, plus authored split normals and vertex colours
+at matching source corners. Reimport uses identity import transforms, replaces
+vertex colours and imports normals. These settings persist on written packages.
+Use the base mesh for edits. Keep the existing static secondary LOD checks and
+review their appearance separately.
+
+```powershell
+bun test scripts/blender-ue/safety.test.ts
+bun scripts/blender-ue/test-surfaces.ts $project tmp/qa/SurfaceCheck
+```
+
+The second command runs real Blender and Unreal preview jobs on asymmetric
+static and skinned fixtures. It exercises cutouts, tangent normals, stale import
+settings, Nanite refusal and rejection of a modified FBX without saving assets.
 
 ## Regression suite
 

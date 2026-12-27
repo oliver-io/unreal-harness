@@ -10,7 +10,8 @@ from pathlib import Path
 import unreal as u
 
 sys.path.insert(0, str(Path(__file__).parent))
-from engine import import_fbx, library, require, vec, verify_motion
+from engine import guard_save, import_fbx, library, require, vec, verify_motion
+from surface import check_surface
 
 
 def path(obj):
@@ -135,6 +136,11 @@ def main(j, out):
             and clip.get_editor_property("skeleton") == src.skeleton,
             "Clip requires matching skeleton",
         )
+    if isinstance(src, u.StaticMesh):
+        require(
+            not src.get_editor_property("nanite_settings").enabled,
+            "Nanite mesh refused: FBX can export a reduced fallback or leave high-resolution geometry stale",
+        )
     if j["mode"] == "checkout":
         if j.get("render"):
             from render import render
@@ -241,7 +247,10 @@ def restore(j, out, src, clip):
     animpath = (path(clip) if inplace else target + "_Anim") if clip else None
     require(state["asset"] == path(src) and state.get("clip") == path(clip), "Origin mismatch")
     if j["mode"] == "reload":
-        after = snapshot(u.load_asset(target))
+        saved = u.load_asset(target)
+        after = snapshot(saved)
+        delivery = json.loads((Path(item["source"]) / "manifest.json").read_text(encoding="utf8"))
+        check_surface(saved, next(iter(delivery["surfaces"].values())), item["source"])
         report = json.loads((out.parent / "comparison.json").read_text(encoding="utf8"))
         compare(report["after"], after)
         require(report["after"] == after, "Saved mesh differs from preview")
@@ -307,12 +316,7 @@ def restore(j, out, src, clip):
                 mesh.add_socket(socket)
     report = {"before": state, "after": snapshot(mesh), "target": target, "animation": animpath}
     (out / "comparison.json").write_text(json.dumps(report, indent=2), encoding="utf8")
-    expected = json.loads((Path(item["source"]) / "expected.json").read_text())
-    for key in ("centre", "extent"):
-        require(
-            max(abs(a - b) for a, b in zip(expected[key], report["after"][key])) < 0.05,
-            "Unreal bounds differ from Blender: " + key,
-        )
+    check_surface(mesh, next(iter(manifest["surfaces"].values())), item["source"])
     if state["static"] and not convert:
         require(
             report["after"]["lods"][0] == manifest["meshes"][0]["triangles"],
@@ -342,6 +346,7 @@ def restore(j, out, src, clip):
                 backup.parent.mkdir(parents=True, exist_ok=True)
                 for part in original.parent.glob(original.stem + ".*"):
                     shutil.copy2(part, backup.with_name(part.name))
+        guard_save(j["project"])
         require(library.save_loaded_assets(objects, False), "Save failed. Check for partial writes.")
 
 
