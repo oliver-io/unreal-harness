@@ -1,7 +1,12 @@
 """Run once on startup of a dedicated GUI. Never change normal startup preferences."""
+
+import socket
+import sys
+
 import addon_utils
 import bpy
-import socket
+
+bpy.context.window_manager["harness_session"] = sys.argv[sys.argv.index("--") + 1]
 
 with socket.socket() as probe:
     try:

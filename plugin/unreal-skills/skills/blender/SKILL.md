@@ -6,6 +6,11 @@ description: >-
 
 # Blender sessions
 
+Start with the [production workflow](WORKFLOW.md) for commands, live access,
+editing, visual diagnostics, verified delivery and regression checks.
+Run `bun blender status` from the harness or
+`bun "${CLAUDE_SKILL_DIR}/scripts/run.ts" status` from any workspace.
+
 Use Bun and Blender for local jobs. The optional live bridge adds interactive edits.
 See [setup](../onboard/DEPENDENCIES.md) for detection and pinned installation.
 Resolve `${CLAUDE_SKILL_DIR}` to this skill's absolute directory in clients that do not substitute it.
@@ -27,12 +32,12 @@ Use trusted files only. This is not a sandbox.
 
 ## Interactive loop
 
-1. Check the client exposes the `blender` server. Identify any existing listener on
+1. Check client tools or use the CLI's bundled MCP client. Identify any existing listener on
    loopback port 9876. Never take it over or assume it belongs to this task.
 2. If free, request a dedicated GUI with
    `bun "${CLAUDE_SKILL_DIR}/scripts/run.ts" --live --input /absolute/path/to/work-copy.blend`.
    Omit `--input` for a fresh scene. This enables the add-on only in that process.
-   Launch confirmation does not prove readiness.
+   The CLI waits for a matching window marker. Confirm the reported file and scene.
 3. Query `get_addon_status` and `get_scene_info`. Check the expected scene and objects.
    If ambiguous, read `bpy.data.filepath` via `execute_blender_code` and verify the
    absolute path before mutating. Stop on mismatch. Inspect the Blender console on failure.

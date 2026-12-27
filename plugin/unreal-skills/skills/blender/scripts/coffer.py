@@ -1,5 +1,6 @@
 """Small rigged prop for the Blender workflow's round-trip test. Metres, front -Y."""
 import math
+
 import bpy
 
 scene = bpy.context.scene

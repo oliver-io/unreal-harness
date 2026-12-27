@@ -6,6 +6,10 @@ description: >-
 
 # Rig and animate
 
+Use [the production workflow](../blender/WORKFLOW.md) for `--overlays bones`,
+slow motion and `export --all-frames`. Inspect the manifest rest matrices and
+compare source and imported motion before accepting a take.
+
 Use [blender](../blender/SKILL.md) on a working copy. Record source and target
 unit scales, root motion policy, rest transforms, parent chains, frame rate and range.
 For an executable rigid two-bone example see [coffer.py](../blender/scripts/coffer.py).

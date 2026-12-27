@@ -47,7 +47,7 @@ This project lets Claude Code use:
  - `/build` - Create builds and distributions 
  -  ... **& more**, and constantly growing.  In my actual game project that I use to inform MCP development, I have some 40 skills that I regularly use.
  9) **Screenshot and video capture**
- 10) **[Blender authoring](plugin/unreal-skills/skills/blender/SKILL.md)** with optional live MCP, scripted modeling, rigging, multi-angle review and FBX round trips
+ 10) **[Blender authoring](plugin/unreal-skills/skills/blender/WORKFLOW.md)** via `bun blender` with optional live MCP, scripted modeling, rigging, multi-angle video and verified FBX packages
 
  And ***Coming Soon***, from my other project:
 

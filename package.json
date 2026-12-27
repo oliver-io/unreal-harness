@@ -10,6 +10,7 @@
     "bun": ">=1.3.0"
   },
   "scripts": {
+    "blender": "bun plugin/unreal-skills/skills/blender/scripts/run.ts",
     "mcp": "bun run src/server/src/main.ts",
     "mcp:stop": "bun run src/server/scripts/stop.ts",
     "build": "bun build --compile --minify --outfile dist/unreal-harness src/server/src/main.ts",

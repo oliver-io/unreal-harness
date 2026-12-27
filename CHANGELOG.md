@@ -5,6 +5,10 @@ same change that alters behavior.
 
 ## Unreleased
 
+- Added `bun blender` with live session identity checks, copy-on-write edits,
+  studio diagnostics and videos, mesh and material manifests, texture packaging
+  and verified FBX delivery. See the [Blender workflow](plugin/unreal-skills/skills/blender/WORKFLOW.md).
+
 - Added five Blender skills with an optional live MCP bridge, isolated recipe builds,
   multi-view review, mesh and skinning reports, and a Blender FBX round-trip check.
 

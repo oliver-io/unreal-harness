@@ -6,6 +6,9 @@ description: >-
 
 # Review the saved result
 
+Follow [studio diagnostics](../blender/WORKFLOW.md) for custom cameras, object
+framing, overlays, baseline comparisons, turntables and animation video.
+
 Follow [blender](../blender/SKILL.md) for setup and safe paths.
 Select frames covering rest, contacts, extremes and transitions. Omit `--frames`
 to sample the saved frame. Use a new output folder per revision.
@@ -21,7 +24,8 @@ bun "${CLAUDE_SKILL_DIR}/../blender/scripts/run.ts" --input asset.blend --out tm
   These views do not reproduce the source camera, world or lighting.
 - For topology, use the live `look` tool with `mode="angles"`,
   `shading="wireframe"` and a named target, then compare solid shading.
-  Inspect suspect areas close up. Check UV overlap and texel density in the UV editor.
+  For batch jobs use `--wire`. Inspect suspect areas close up. Read per-layer UV
+  overlap examples and density metrics and confirm them in the UV editor.
   UV presence and zero-area counts alone cannot establish unwrap quality.
 - Read scene units and scale, per-mesh origins, dimensions, mirrored transforms,
   triangle totals, boundary/non-manifold edges, inconsistent winding and degeneracy.

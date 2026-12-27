@@ -6,6 +6,10 @@ description: >-
 
 # Author geometry
 
+Use [the CLI](../blender/WORKFLOW.md) to revise existing scenes with
+`edit source.blend --recipe revise.py --compare source.blend`.
+For static LODs and a convex hull see the `static_variants` recipe helper there.
+
 Read [blender](../blender/SKILL.md) for paths and session rules.
 Establish the silhouette, real dimensions, facing, pivot, moving parts and material
 breaks from the brief. Separate inferred dimensions from measured ones.
