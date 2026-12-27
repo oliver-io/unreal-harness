@@ -11,6 +11,7 @@
   },
   "scripts": {
     "blender": "bun plugin/unreal-skills/skills/blender/scripts/run.ts",
+    "blender:roundtrip": "bun scripts/blender-ue/roundtrip.ts",
     "blender:ue": "bun scripts/blender-ue/run.ts",
     "mcp": "bun run src/server/src/main.ts",
     "mcp:stop": "bun run src/server/scripts/stop.ts",

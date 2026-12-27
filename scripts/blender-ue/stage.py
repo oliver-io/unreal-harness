@@ -5,7 +5,9 @@ import sys
 from pathlib import Path
 
 import bpy
-from mathutils import Matrix
+
+sys.path.insert(0, str(Path(__file__).parent))
+from blender_units import convert_units
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugin/unreal-skills/skills/blender/scripts"))
 import delivery
@@ -16,54 +18,6 @@ def load(file):
     if "FINISHED" not in bpy.ops.import_scene.fbx(filepath=str(file), anim_offset=0, use_image_search=False):
         raise ValueError(f"Cannot open {file}")
     return bpy.context.scene
-
-
-def centimetres(scene, factor):
-    # FBX import puts the file's unit conversion on root objects. Move that
-    # conversion into mesh, rest bone and translation data, keeping rotations.
-    transform = Matrix.Scale(factor, 4)
-    root_actions = {
-        obj.animation_data.action
-        for obj in scene.objects
-        if not obj.parent and obj.animation_data and obj.animation_data.action
-    }
-    for obj in scene.objects:
-        obj.location *= factor if obj.parent else 100
-        if not obj.parent:
-            obj.scale *= 100 / factor
-        inv = obj.matrix_parent_inverse.copy()
-        inv.translation *= factor
-        obj.matrix_parent_inverse = inv
-    for mesh in bpy.data.meshes:
-        mesh.transform(transform, shape_keys=True)
-    for rig in bpy.data.armatures:
-        rig.transform(transform)
-    for obj in scene.objects:
-        if obj.type == "ARMATURE":
-            bpy.context.view_layer.objects.active = obj
-            bpy.ops.object.mode_set(mode="EDIT")
-            bpy.ops.object.mode_set(mode="OBJECT")
-    for action in bpy.data.actions:
-        for layer in action.layers:
-            for strip in layer.strips:
-                for bag in strip.channelbags:
-                    for curve in bag.fcurves:
-                        if curve.data_path == "location" and action in root_actions:
-                            multiplier = 100
-                        elif curve.data_path == "scale" and action in root_actions:
-                            multiplier = 100 / factor
-                        elif curve.data_path == "location" or curve.data_path.endswith(".location"):
-                            multiplier = factor
-                        else:
-                            continue
-                        for key in curve.keyframe_points:
-                            key.co.y *= multiplier
-                            key.handle_left.y *= multiplier
-                            key.handle_right.y *= multiplier
-                        curve.update()
-    scene.unit_settings.system = "METRIC"
-    scene.unit_settings.scale_length = 0.01
-    scene.frame_set(scene.frame_start)
 
 
 def motion(scene, manifest):
@@ -105,7 +59,7 @@ def stage(item):
     frames = manifest["samples"]
     samples = motion(scene, manifest) if manifest["animation"] else []
     delivery.measure(scene, scene.objects, frames, target.parent)
-    centimetres(scene, manifest["metresPerUnit"] * 100)
+    convert_units(scene, manifest["metresPerUnit"] * 100, 100)
     if "FINISHED" not in bpy.ops.export_scene.fbx(
         filepath=str(target),
         axis_forward="-Y",

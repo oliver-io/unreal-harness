@@ -8,6 +8,76 @@ editor's log handle alone. It does not need an MCP server or a running editor.
 Use a built editor target and set UNREAL_ENGINE_ROOT. The [Blender CLI](../../plugin/unreal-skills/skills/blender/WORKFLOW.md)
 handles authoring and independent FBX verification. Use trusted local inputs.
 
+## Unreal → Blender → Unreal
+
+Run these from the harness with the same project and engine environment as above.
+The commandlet reads saved packages on disk. Save local edits before checkout.
+Use unique job directories outside Content. Keep the checkout and returned FBX
+files with your working files. A running editor can retain a stale copy in memory.
+Avoid concurrent editing and reload the saved packages before using them.
+
+```powershell
+$project = (Resolve-Path ../MedievalCS/MedievalCS.uproject).Path
+bun blender:roundtrip checkout /Game/Art/Chest --clip /Game/Art/Open --project $project --out tmp/chest
+bun blender edit tmp/chest/work/source.blend --recipe edit.py --out tmp/edited
+bun blender:roundtrip return tmp/chest --blend tmp/edited/source.blend --to /Game/Review/ChestCopy --render --out tmp/check
+bun blender:roundtrip return tmp/chest --blend tmp/edited/source.blend --to /Game/Review/ChestCopy --write --out tmp/save
+```
+
+- Omit `--clip` for geometry and skinning alone. Use the mesh path and optionally
+  one animation on its skeleton. Use package paths without an object suffix.
+  Checkout exports FBX offscreen and records the source state in `source.json`.
+  Open `work/source.blend` directly or use the normal Blender recipe tools.
+  Omit `--blend` to return that file. Work on the original mesh object in the
+  scene. Preserve slot order and names. Unreal's native materials remain authoritative.
+- `--to` names a fresh package, including the desired mesh name. A copied take
+  uses the same path with `_Anim` appended. Same-type skeletal copies share the
+  existing skeleton and physics asset. Keep bone names, hierarchy and bind pose.
+  For a static mesh converted to a rig, pass `--new-rig --to /Game/Review/New/Prop`
+  with an empty dedicated folder. Supply an armature and skin weights. The new
+  skeletal asset has its own skeleton and optional take. Static collision, static
+  LODs and socket tags remain on the original static mesh. Author skeletal physics
+  separately for the new rig. The conversion places mesh sockets on the new root
+  at their original rest-space transforms.
+- Use `--in-place` instead of `--to` for an intentional same-type replacement.
+  This includes the checked-out clip if specified. A write backs up the affected
+  source packages in the job's `backup` folder. Changes to the source mesh, clip
+  or skeleton on disk invalidate checkout. Start a new checkout after writing.
+  Source digests cannot detect another editor's unsaved changes.
+- Without `--write`, the return runs in memory. Inspect `comparison.json` and
+  optional `--render` images before writing. The command checks the returned
+  bounds against Blender, native socket records, slot bindings, static collision
+  shapes and secondary LOD triangle counts, skeletal hierarchy and bind transforms,
+  morph names, physics references and sampled clip motion. A write checks again
+  in a fresh process. Require exit code zero and `reload/complete.json`. Saves
+  across packages are non-atomic. A failure during saving or reload requires
+  checking the files and restoring from backup or version control as appropriate.
+- Socket guides are locked Blender arrow empties named `SOCKET_<name>` with
+  the Unreal record in custom properties. They use centimetres converted to metres
+  and a reflected Y axis, with attachment to the corresponding mesh or bone.
+  Guide deletion, duplication and local changes fail validation. They are removed
+  from the delivery copy before export. Native Unreal socket objects stay on their
+  mesh or shared skeleton, avoiding FBX socket scale conversions and duplicates.
+  To deliberately change a socket, edit it in Unreal and check out again.
+- FBX has limits. This is one base mesh and one optional baked take per job.
+  Review cloth, custom curves, notifies, virtual bones, per-section settings,
+  authored LOD appearance and other project-specific data before replacing
+  production assets. Neither FBX nor these checks prove all editor metadata
+  survived. Use the separate delivery workflow for new material graphs.
+
+For regression testing, use the fixture folder printed by `test.ts` below.
+
+```powershell
+bun scripts/blender-ue/test-roundtrip.ts --project $project --fixtures /Game/Developers/BlenderQA/Test_ID --out tmp/qa/RoundTrip
+```
+
+The suite creates disposable QA copies. It moves a face 25 cm, verifies the
+stationary socket after replacement, rejects stale checkout, compares collision
+and three static LODs, and tests an animated return on the existing skeleton.
+It also rejects a deleted socket guide, converts the static box into a skinned
+rig and edits a keyframe on a second checkout of the mesh-owned socket.
+
+
 ## One asset
 
 ```powershell

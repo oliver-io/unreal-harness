@@ -105,10 +105,14 @@ PNG frames and verification point clouds remain in the job folder.
   Constraints and drivers may require baking. Missing parents and referenced
   external targets must be included or baked. Apply non-skin modifiers before
   exporting shape keys. Realize procedural geometry and bake simulations first.
-- Integration remains a separate test. Check actual engine dimensions, handedness,
-  pivot, sockets, materials and collision ownership, LOD selection, skeleton binding,
-  root travel, shape curves and clip timing against this record. The harness's
-  existing mesh importer disables animation import. Plan a separate clip test.
+- Check the integrated asset in the destination engine. From the harness use
+  `bun blender:ue` for a new verified delivery. For an existing Unreal mesh use
+  `bun blender:roundtrip checkout` and `return`. The latter keeps native sockets
+  and the existing skeleton on same-type edits. Keep the locked socket empties,
+  original mesh and material slots. Preview a copy with `--to` and `--render`,
+  inspect the comparison before writing, then verify reload. See the
+  [Unreal workflow](../../../../scripts/blender-ue/README.md) for the exact
+  commands, conversion to a new rig and limits of the metadata checks.
 
 ## Regression checks
 

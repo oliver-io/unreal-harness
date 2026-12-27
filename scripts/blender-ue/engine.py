@@ -36,7 +36,7 @@ def match(objects, name):
     return options[0]
 
 
-def import_fbx(item, manifest, folder, update):
+def import_fbx(item, manifest, folder, update, target=None, animation=None):
     sk = item["skeletal"]
     ui = ue.FbxImportUI()
     ui.automated_import_should_detect_type = False
@@ -46,7 +46,9 @@ def import_fbx(item, manifest, folder, update):
         ue.FBXImportType.FBXIT_SKELETAL_MESH if sk else ue.FBXImportType.FBXIT_STATIC_MESH
     )
     ui.original_import_type = ui.mesh_type_to_import
-    ui.import_animations = manifest["animation"]
+    ui.import_animations = manifest["animation"] and target is None
+    if target is not None and sk:
+        ui.skeleton = target.skeleton
     ui.set_editor_property("create_physics_asset", False)
     ui.skeletal_mesh_import_data.set_editor_property("import_morph_targets", True)
     ui.static_mesh_import_data.combine_meshes = False
@@ -68,11 +70,15 @@ def import_fbx(item, manifest, folder, update):
     for key, value in settings.items():
         task.set_editor_property(key, value)
     ue.AssetToolsHelpers.get_asset_tools().import_asset_tasks([task])
-    meshes = [o for o in assets(folder) if isinstance(o, (ue.StaticMesh, ue.SkeletalMesh))]
+    if target is not None:
+        require(target in task.get_objects(), f"Reimport failed for {target.get_path_name()}")
+        meshes = [target]
+    else:
+        meshes = [o for o in assets(folder) if isinstance(o, (ue.StaticMesh, ue.SkeletalMesh))]
     require(meshes, f"FBX produced no mesh in {folder}")
     if update and manifest["animation"]:
         # UE's atomic skeletal mesh reimport leaves the sibling AnimSequence unchanged.
-        clips = [o for o in assets(folder) if isinstance(o, ue.AnimSequence)]
+        clips = [animation] if animation else [o for o in assets(folder) if isinstance(o, ue.AnimSequence)]
         require(len(clips) == 1 and len(meshes) == 1, "Expected one existing animation and skeletal mesh")
         clip = clips[0]
         ui.mesh_type_to_import = ue.FBXImportType.FBXIT_ANIMATION
@@ -81,7 +87,11 @@ def import_fbx(item, manifest, folder, update):
         ui.skeleton = meshes[0].skeleton
         ui.import_animations = True
         anim = ue.AssetImportTask()
-        settings.update(destination_name=clip.get_name(), factory=ue.FbxFactory())
+        settings.update(
+            destination_name=clip.get_name(),
+            destination_path=clip.get_path_name().rsplit("/", 1)[0],
+            factory=ue.FbxFactory(),
+        )
         for key, value in settings.items():
             anim.set_editor_property(key, value)
         ue.AssetToolsHelpers.get_asset_tools().import_asset_tasks([anim])
