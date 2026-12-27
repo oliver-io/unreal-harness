@@ -64,7 +64,8 @@ The tiers, in one line each:
 - **Tier 2 — test suite:** `uv` (provides Python/pytest ephemerally for `tests/run.*`).
 - **Tier 3 — per-feature:** Gemini key (video analysis + `/visual-critique`) · OpenAI
   key + Python art packages (`/icon`) · Python + Pillow/numpy (`/see`, `/texture`) ·
-  GIMP 3 + a client-configured GIMP MCP server (`/gimp-import`) · Docker + Neo4j 5
+  GIMP 3 + a client-configured GIMP MCP server (`/gimp-import`) · Blender (optional live MCP, `/blender`)
+  · Docker + Neo4j 5
   (`/neo4j`) · Pulumi + AWS CLI (deploy/hosting).
 
 ### 0.1 Survey (read-only, no installs)

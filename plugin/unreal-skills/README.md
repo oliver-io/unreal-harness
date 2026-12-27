@@ -18,12 +18,13 @@ manifest declares `unrealMCP` at `http://127.0.0.1:8765/mcp`) — so any repo ge
 full Unreal tool surface, **provided the harness server is running on this machine**
 (`scripts/run-server` in the harness clone).
 
-## What's inside (22 skills)
+## What's inside (27 skills)
 
 | Category | Skills |
 |---|---|
 | Harness-operating | `onboard`, `bootstrap`, `automated-tester`, `refactor` |
 | Verification | `capture-pose`, `visual-critique`, `video-critique`, `see` |
+| [Blender](skills/blender/SKILL.md) | `blender`, `model`, `model-review`, `model-export`, `rig` |
 | Authoring | `icon`, `texture`, `gimp-import`, `key-indicator-helper`, `progress-video` |
 | Design & docs | `architect`, `docs` |
 | Advisors | `ue-expert`, `position`, `npc_logic`, `networking`, `gamelift` |

@@ -5,6 +5,9 @@ same change that alters behavior.
 
 ## Unreleased
 
+- Added five Blender skills with an optional live MCP bridge, isolated recipe builds,
+  multi-view review, mesh and skinning reports, and a Blender FBX round-trip check.
+
 - **`fab_*` online half (2026-12-20)** — five bridge tools over the owner's Fab library through the editor's Fab
   session (plugin protocol 19, `PLUGIN_PROTOCOL.fabRemote`; refused below it with `feature_disabled`, nothing sent):
   `fab_login_status`, `fab_remote_library_list` (paged), `fab_remote_asset_detail`, `fab_remote_download` (into the

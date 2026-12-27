@@ -171,6 +171,32 @@ in the harness works until this builds.
 - **Detect:** GIMP on PATH (`gimp --version`) or standard install locations; a
   `gimp-mcp` entry in the user's MCP client config (`claude mcp list`).
 
+### Blender — local 3D authoring and optional live MCP
+
+- Detect [Blender](https://www.blender.org/download/) on PATH or set `BLENDER_BIN`
+  to its executable. The Windows Store alias `blender-launcher.exe` also works.
+  Tested with Blender 5.3.1. The [batch workflow](../blender/SKILL.md) uses Bun
+  and Blender's embedded Python. It requires no server.
+- For interactive work, check `uvx --version`, `codex mcp get blender` and the
+  version-specific user add-ons directory first. Preserve any existing configuration
+  or add-on. Install matching halves of the community
+  [mcp-for-blender](https://github.com/ahujasid/mcp-for-blender) bridge.
+  Example for a fresh Codex setup with Blender 5.3 on Windows (PowerShell)
+
+```powershell
+$env:PYTHONUTF8 = "1"
+uvx mcp-for-blender@2.7.0 install-addon --addons-dir "$env:APPDATA/Blender Foundation/Blender/5.3/scripts/addons"
+codex mcp add blender --env PYTHONUTF8=1 --env BLENDER_MCP_SAFE_MODE=1 --env DISABLE_TELEMETRY=true --env BLENDER_HOST=127.0.0.1 --env BLENDER_PORT=9876 -- uvx mcp-for-blender@2.7.0
+codex mcp get blender
+```
+
+On other platforms use Blender's user scripts/addons directory and the same stdio
+command and environment in your client. Start a new client session, then follow
+[the live checklist](../blender/SKILL.md). The skills do not register a server
+automatically. Keep the listener local and short-lived. Other local processes can
+send commands without authentication. Client safe mode cannot protect that socket.
+Avoid persistent add-on enablement on ordinary Blender launches.
+
 ### Docker + Neo4j 5 — Blueprint/graph projection (`/neo4j`, bundled `tool/`)
 - **Enables:** projecting Blueprints/StateTrees/materials into a queryable Neo4j graph.
 - **Needs:** any reachable **Neo4j 5** (Bolt). Docker is the documented default:

@@ -123,6 +123,7 @@ run first on a fresh clone) · **`/bootstrap`** (scaffold/adopt a game, writes i
 **`/automated-tester`** · **`/capture-pose`** · **`/visual-critique`** · **`/video-critique`** · **`/see`**.
 Authoring: **`/icon`** · **`/texture`** · **`/gimp-import`** · **`/key-indicator-helper`** ·
 **`/progress-video`** (QA screenshots → dev-story montage video).
+Blender: **`/blender`** · **`/model`** · **`/model-review`** · **`/model-export`** · **`/rig`**.
 Design & docs: **`/architect`** (design specs) · **`/docs`** (taxonomy/reverse/audit doc
 system) · **`/refactor`** (behavior-preserving loops: functional/ts/ui/structure).
 Advisors: **`/ue-expert`** · **`/position`** · **`/npc_logic`** · **`/networking`** ·
