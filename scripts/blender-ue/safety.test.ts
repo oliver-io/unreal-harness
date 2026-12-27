@@ -16,6 +16,8 @@ test("editor guard handles quoted paths, project names and other projects", () =
     expect(() => check('"C:/My Engine/UnrealEditor.exe" ' + arg)).toThrow("PID 42");
   }
   check("UnrealEditor.exe Other.uproject");
+  expect(() => check("")).toThrow("PID 42");
+  checkEditors(project, [{ CommandLine: "", ProcessId: 42, HasExited: true }]);
 });
 test("active builds and unknown server responses block saving", async () => {
   let result: unknown = { in_progress: true };

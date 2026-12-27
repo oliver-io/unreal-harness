@@ -106,7 +106,11 @@ PNG frames and verification point clouds remain in the job folder.
   external targets must be included or baked. Apply non-skin modifiers before
   exporting shape keys. Realize procedural geometry and bake simulations first.
 - Check the integrated asset in the destination engine. From the harness use
-  `bun blender:ue` for a new verified delivery. For an existing Unreal mesh use
+  `bun blender:ue` for a new verified delivery. For Nanite static meshes add
+  `--nanite` and optionally `--high-res VERIFIED_DETAIL_FOLDER`. Checkout defaults
+  to the most detailed authoring source. Use `--layer base` for the base mesh,
+  preserve the Blender layer tag and treat fallback.fbx as reference only.
+  For an existing Unreal mesh use
   `bun blender:roundtrip checkout` and `return`. The latter keeps native sockets
   and the existing skeleton on same-type edits. Keep the locked socket empties,
   original mesh and material slots. Preview a copy with `--to` and `--render`,

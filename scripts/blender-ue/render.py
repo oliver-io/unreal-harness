@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+import nanite
 import unreal as u
 
 
@@ -64,17 +65,9 @@ def render(objects, out, name):
             u.SystemLibrary.execute_console_command(world, "Editor.AsyncAssetCompilationFinishAll")
             if clip:
                 component.play_animation(clip, False)
-            for i in range(3 if clip else 1):
-                if clip:
-                    component.set_position(clip.get_play_length() * i / 2, False)
-                    component.override_animation_data(clip, False, False, clip.get_play_length() * i / 2, 1.0)
-                    # Captures share an engine frame. Invalidate the mesh scene proxy
-                    # for each sample so skinning cannot reuse the previous pose.
-                    # The final-color pass doesn't display custom depth.
-                    component.set_render_custom_depth(i % 2 == 0)
-                    component.set_bounds_scale(max(1.0, distance / bounds.sphere_radius))
+
+            def save_capture(filename):
                 comp.capture_scene()
-                filename = f"{name}_{mesh.get_name()}_{i}.png"
                 u.RenderingLibrary.export_render_target(world, rt, str(out), filename)
                 if not (Path(out) / filename).exists():
                     raise RuntimeError("Missing " + filename)
@@ -86,8 +79,34 @@ def render(objects, out, name):
                     raise ValueError("Incomplete capture " + filename)
                 if len(raw) > end + 12:
                     png.write_bytes(raw[: end + 12])
+
+            for i in range(3 if clip else 1):
+                if clip:
+                    component.set_position(clip.get_play_length() * i / 2, False)
+                    component.override_animation_data(clip, False, False, clip.get_play_length() * i / 2, 1.0)
+                    # Captures share an engine frame. Invalidate the mesh scene proxy
+                    # for each sample so skinning cannot reuse the previous pose.
+                    # The final-color pass doesn't display custom depth.
+                    component.set_render_custom_depth(i % 2 == 0)
+                    component.set_bounds_scale(max(1.0, distance / bounds.sphere_radius))
+                save_capture(f"{name}_{mesh.get_name()}_{i}.png")
             actors.destroy_actor(actor)
             spawned.remove(actor)
+            if nanite.enabled(mesh):
+                # A single scene capture may only have root clusters resident. Also draw
+                # each authoring source directly, without Nanite streaming or reduction.
+                layers = ["base", "high"] if nanite.available(mesh, "high") else ["base"]
+                for layer in layers:
+                    actor = spawn(u.DynamicMeshActor)
+                    proxy = actor.get_component_by_class(u.DynamicMeshComponent)
+                    proxy.configure_material_set(
+                        [mesh.get_material(i) for i in range(len(mesh.static_materials))]
+                    )
+                    proxy.set_dynamic_mesh(nanite.geometry(mesh, layer))
+                    u.SystemLibrary.execute_console_command(world, "Editor.AsyncAssetCompilationFinishAll")
+                    save_capture(f"{name}_{mesh.get_name()}_source_{layer}.png")
+                    actors.destroy_actor(actor)
+                    spawned.remove(actor)
     finally:
         for actor in reversed(spawned):
             actors.destroy_actor(actor)

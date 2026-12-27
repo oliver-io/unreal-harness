@@ -32,5 +32,7 @@ meshes = [o for o in bpy.context.scene.objects if o.type == "MESH"]
 if len(meshes) != 1 or meshes[0].get("ue_source") != state["asset"]:
     raise ValueError("Expected the checked out mesh")
 mesh = meshes[0]
+if state.get("nanite") and mesh.get("ue_layer") != state["layer"]:
+    raise ValueError("Blend file is from a different Nanite layer")
 if [s.name for s in mesh.material_slots] != json.loads(mesh["ue_slots"]):
     raise ValueError("Preserve the original material slots and order")

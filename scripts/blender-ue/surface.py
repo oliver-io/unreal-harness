@@ -9,23 +9,31 @@ from pathlib import Path
 import unreal as u
 
 
-def check_surface(mesh, expected, folder):
+def check_surface(mesh, expected, folder, source=None):
     static = isinstance(mesh, u.StaticMesh)
-    bounds = mesh.get_bounds() if static else mesh.get_imported_bounds()
-    for key, v in [("centre", bounds.origin), ("extent", bounds.box_extent)]:
+    if source is not None:
+        box = source.get_mesh_bounding_box()
+        centre = (box.min + box.max) * 0.5
+        extent = (box.max - box.min) * 0.5
+    else:
+        bounds = mesh.get_bounds() if static else mesh.get_imported_bounds()
+        centre, extent = bounds.origin, bounds.box_extent
+    for key, v in [("centre", centre), ("extent", extent)]:
         if math.dist(expected[key], (v.x, v.y, v.z)) > 0.05:
             raise ValueError(f"{mesh.get_name()}: {key} differs from Blender: {v} vs {expected[key]}")
     if not expected["blocks"]:
         return
-    lod = u.GeometryScriptMeshReadLOD()
-    lod.lod_type = u.GeometryScriptLODType.SOURCE_MODEL
-    opt = u.GeometryScriptCopyMeshFromAssetOptions()
-    opt.apply_build_settings = False
-    api = u.GeometryScript_AssetUtils
-    read = api.copy_mesh_from_static_mesh if static else api.copy_mesh_from_skeletal_mesh
-    dm, outcome = read(mesh, u.DynamicMesh(), opt, lod)
-    if outcome != u.GeometryScriptOutcomePins.SUCCESS:
-        raise ValueError("Could not read UE mesh surface")
+    dm = source
+    if dm is None:
+        lod = u.GeometryScriptMeshReadLOD()
+        lod.lod_type = u.GeometryScriptLODType.SOURCE_MODEL
+        opt = u.GeometryScriptCopyMeshFromAssetOptions()
+        opt.apply_build_settings = False
+        api = u.GeometryScript_AssetUtils
+        read = api.copy_mesh_from_static_mesh if static else api.copy_mesh_from_skeletal_mesh
+        dm, outcome = read(mesh, u.DynamicMesh(), opt, lod)
+        if outcome != u.GeometryScriptOutcomePins.SUCCESS:
+            raise ValueError("Could not read UE mesh surface")
 
     def cell(p):
         return tuple(round(c * 100) for c in p)

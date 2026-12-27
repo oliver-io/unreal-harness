@@ -24,6 +24,7 @@ const {
   options: {
     project: { type: "string" },
     out: { type: "string" },
+    layer: { type: "string" },
     clip: { type: "string" },
     blend: { type: "string" },
     "new-rig": { type: "boolean" },
@@ -40,7 +41,7 @@ if (
   extra.length ||
   !["checkout", "return"].includes(mode)
 ) {
-  console.log(`bun blender:roundtrip checkout /Game/Path/Mesh [--clip /Game/Path/Anim] --project FILE --out NEW
+  console.log(`bun blender:roundtrip checkout /Game/Path/Mesh [--clip /Game/Path/Anim | --layer base|high] --project FILE --out NEW
 bun blender:roundtrip return CHECKOUT [--blend EDIT.blend] (--to /Game/Path/Copy [--new-rig] | --in-place) [--write] [--render] --out NEW`);
   process.exit(o.help ? 0 : 1);
 }
@@ -49,6 +50,8 @@ if (!root || !o.out) throw Error("Set UNREAL_ENGINE_ROOT and --out");
 const out = resolve(o.out);
 const valid = (s: string) => /^\/Game(?:\/[A-Za-z0-9_]+)+$/.test(s);
 const checkout = mode === "checkout";
+if (o.layer && (!checkout || o.clip || !["base", "high"].includes(o.layer)))
+  throw Error("--layer base|high is for static checkout");
 if (o["new-rig"] && !o.to) throw Error("--new-rig needs --to");
 if (
   checkout
@@ -140,6 +143,7 @@ async function run(args: string[], job: string, log: string) {
 }
 const job = join(out, "job.json");
 const settings = {
+  layer: o.layer,
   newRig: o["new-rig"],
   origin,
   project,
@@ -179,8 +183,8 @@ async function unreal(file: string, render: boolean) {
     throw Error("Unreal did not complete: " + dir);
 }
 if (checkout) {
-  // Skeletal FBX export needs MeshObject (SkinnedMeshComponent.cpp). Never use -nullrhi here.
-  await unreal(job, true);
+  // Skeletal FBX export needs MeshObject (SkinnedMeshComponent.cpp). Explicit layers enforce static-only export.
+  await unreal(job, !o.layer || !!o.render);
   await run(
     [
       process.execPath,

@@ -29,6 +29,16 @@ if not rig:
     mesh.select_set(True)
     bpy.context.view_layer.objects.active = mesh
     bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+if data.get("nanite"):
+    expected = data["nanite"][data["layer"]]
+    actual = sum(len(face.vertices) - 2 for face in mesh.data.polygons)
+    if expected["triangles"] != actual:
+        raise ValueError(f"Wrong FBX source: expected {expected['triangles']} triangles, got {actual}")
+    for i, sign in enumerate((1, -1, 1)):
+        values = [v.co[i] * sign * 100 for v in mesh.data.vertices]
+        if abs(min(values) - expected["min"][i]) > 0.05 or abs(max(values) - expected["max"][i]) > 0.05:
+            raise ValueError("Nanite checkout bounds differ from source")
+    mesh["ue_layer"] = data["layer"]
 if data.get("clip"):
     scene.frame_start = 0
     scene.frame_end = data["frames"]

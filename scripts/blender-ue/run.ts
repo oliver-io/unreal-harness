@@ -19,12 +19,15 @@ const { values: o, positionals: dirs } = parseArgs({
     mode: { type: "string", default: "preview" },
     name: { type: "string" },
     render: { type: "boolean" },
+    nanite: { type: "boolean" },
+    "high-res": { type: "string" },
+    "fallback-percent": { type: "string" },
     help: { type: "boolean" },
   },
 });
 if (o.help || !dirs.length) {
   console.log(
-    "bun blender:ue <package-folder> [...] --project file.uproject --destination /Game/Folder [--name SingleAssetName] [--mode preview|apply|read|update] [--render] [--out NEW_FOLDER]",
+    "bun blender:ue <package-folder> [...] --project file.uproject --destination /Game/Folder [--name SingleAssetName] [--mode preview|apply|read|update] [--nanite [--high-res VERIFIED_PACKAGE] [--fallback-percent 1..100]] [--render] [--out NEW_FOLDER]",
   );
   process.exit(o.help ? 0 : 1);
 }
@@ -45,12 +48,13 @@ const out = resolve(o.out ?? join("tmp", "blender-ue", crypto.randomUUID()));
 const names = new Set<string>();
 if (o.name && dirs.length !== 1) throw Error("--name requires exactly one package");
 const hash = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
-const items = dirs.map((dir) => {
-  const source = realpathSync(dir);
-  const name = o.name || basename(source);
-  if (!/^[a-zA-Z][a-zA-Z0-9_]*$/.test(name) || names.has(name.toLowerCase()))
-    throw Error("Unique alphanumeric package folder names required: " + name);
-  names.add(name.toLowerCase());
+const fallback = o["fallback-percent"] === undefined ? undefined : Number(o["fallback-percent"]);
+if ((o["high-res"] || fallback !== undefined) && !o.nanite)
+  throw Error("Use --nanite with high resolution or fallback options");
+if (fallback !== undefined && !(fallback >= 1 && fallback <= 100))
+  throw Error("Expected fallback percentage 1..100");
+if (o["high-res"] && dirs.length !== 1) throw Error("Specify a single base package with --high-res");
+function verified(source: string) {
   const manifest = join(source, "manifest.json");
   const m = JSON.parse(readFileSync(manifest, "utf8"));
   const fbx = join(source, "asset.fbx");
@@ -75,6 +79,27 @@ const items = dirs.map((dir) => {
       throw Error("Missing, modified or unsupported texture: " + tex.file);
   }
   const skeletal = !!(m.animation || m.morphs || Object.keys(m.rigs).length);
+  return { manifest, m, fbx, digest, skeletal };
+}
+const high = o["high-res"] ? realpathSync(o["high-res"]) : undefined;
+const detail = high ? verified(high) : undefined;
+const items = dirs.map((dir) => {
+  const source = realpathSync(dir);
+  const name = o.name || basename(source);
+  if (!/^[a-zA-Z][a-zA-Z0-9_]*$/.test(name) || names.has(name.toLowerCase()))
+    throw Error("Unique alphanumeric package folder names required: " + name);
+  names.add(name.toLowerCase());
+  const { manifest, m, fbx, digest, skeletal } = verified(source);
+  const bases = m.meshes.filter((mesh: any) => m.objects[mesh.name].role === "mesh");
+  if (o.nanite && (skeletal || bases.length !== 1)) throw Error("Nanite requires one static base mesh");
+  if (
+    detail &&
+    (detail.skeletal ||
+      detail.m.meshes.length !== 1 ||
+      Object.values(detail.m.objects).some((v: any) => v.role !== "mesh") ||
+      JSON.stringify(detail.m.meshes[0].materials) !== JSON.stringify(bases[0].materials))
+  )
+    throw Error("High source must be one static mesh with matching material slots and no helpers");
   const target = resolve(dirname(project), "Content", o.destination!.slice(6), name);
   if (["preview", "apply"].includes(o.mode) && existsSync(target) && readdirSync(target).length)
     throw Error("Destination in use: " + target);
@@ -83,6 +108,10 @@ const items = dirs.map((dir) => {
     source,
     skeletal,
     file: skeletal ? join(out, "stage", name, "asset.fbx") : fbx,
+    nanite: o.nanite,
+    high,
+    highHash: detail?.digest,
+    fallback,
     fbxHash: digest,
     manifestHash: hash(manifest),
   };

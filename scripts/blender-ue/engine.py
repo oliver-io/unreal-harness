@@ -11,6 +11,7 @@ from pathlib import Path
 import unreal as ue
 
 sys.path.insert(0, str(Path(__file__).parent))
+import nanite
 from surface import check_surface
 
 library = ue.EditorAssetLibrary
@@ -26,7 +27,7 @@ def guard_save(project):
     subprocess.run(
         [os.environ["HARNESS_BLENDER_BUN"], str(Path(__file__).with_name("guard.ts")), str(project)],
         check=True,
-        timeout=25,
+        timeout=55,
         creationflags=subprocess.CREATE_NO_WINDOW,
     )
 
@@ -242,6 +243,8 @@ def assign_materials(item, manifest, meshes, folder, update):
             mat.set_editor_property("used_with_skeletal_mesh", True)
             if manifest["morphs"]:
                 mat.set_editor_property("used_with_morph_targets", True)
+        if item.get("nanite"):
+            mat.set_editor_property("used_with_nanite", True)
         materials.recompile_material(mat)
     for mesh in meshes:
         static = isinstance(mesh, ue.StaticMesh)
@@ -386,7 +389,12 @@ def check(manifest, report):
         )
         triangles = [expected[k]["triangles"] for k in [key] + [v[1] for v in variants]]
         require(
-            base["triangles"] == triangles,
+            (
+                [base["nanite"]["base"]["triangles"]] + base["triangles"][1:]
+                if base.get("nanite")
+                else base["triangles"]
+            )
+            == triangles,
             f"{key}: triangle counts differ {base['triangles']} vs {triangles}",
         )
         hulls = sum(n.get("target") == key and k.startswith("UCX_") for k, n in manifest["objects"].items())
@@ -493,11 +501,32 @@ def run(job, out):
             for obj in objects:
                 digest = library.get_metadata_tag(obj, "BlenderSourceDigest")
                 require(not digest or digest == item["fbxHash"], f"Source has changed for {folder}")
+                if isinstance(obj, ue.StaticMesh) and nanite.enabled(obj):
+                    require(item.get("nanite"), "Read Nanite assets with --nanite")
+                    require(
+                        library.get_metadata_tag(obj, "BlenderHighDigest") == (item.get("highHash") or ""),
+                        "High-resolution package changed",
+                    )
         else:
             require(not previous or mode == "update", f"Destination exists: {folder}")
+            old = next((m for m in previous if nanite.enabled(m)), None)
+            settings = nanite.editor().get_nanite_settings(old) if old else None
+            if old and not item.get("nanite"):
+                raise ValueError("Managed Nanite updates require --nanite")
+            if old and nanite.available(old, "high") and not item.get("high"):
+                raise ValueError("Supply --high-res for a managed dual-source update")
             meshes = import_fbx(item, manifest, folder, bool(previous))
             assign_materials(item, manifest, meshes, folder, bool(previous))
             helpers = lods(manifest, meshes)
+            if item.get("nanite"):
+                meshes = [m for m in meshes if m not in helpers]
+                if len(meshes) != 1 or not isinstance(meshes[0], ue.StaticMesh):
+                    raise ValueError("Expected one static mesh for Nanite")
+                m = meshes[0]
+                if item.get("high"):
+                    _, hi = nanite.high_delivery(item)
+                    nanite.set_high(m, hi / "asset.fbx")
+                nanite.build(m, settings or nanite.editor().get_nanite_settings(m), item.get("fallback"))
             objects = [obj for obj in assets(folder) if obj not in helpers]
             if previous:
                 require(
@@ -507,16 +536,36 @@ def run(job, out):
             for obj in objects:
                 library.set_metadata_tag(obj, tag, folder)
                 library.set_metadata_tag(obj, "BlenderSourceDigest", item["fbxHash"])
+                if item.get("highHash"):
+                    library.set_metadata_tag(obj, "BlenderHighDigest", item["highHash"])
             pending.extend(objects)
         result = observe(objects, manifest)
+        if item.get("nanite"):
+            m = next(o for o in objects if isinstance(o, ue.StaticMesh))
+            info = nanite.inspect(m)
+            if not info or bool(info["high"]) != bool(item.get("high")):
+                raise ValueError("Unexpected Nanite source layout")
+            if item.get("fallback") is not None:
+                actual = nanite.editor().get_nanite_settings(m)
+                require(
+                    actual.fallback_target == ue.NaniteFallbackTarget.PERCENT_TRIANGLES
+                    and abs(actual.fallback_percent_triangles * 100 - item["fallback"]) < 0.0001,
+                    "Nanite fallback percentage differs from request",
+                )
+            result["meshes"][m.get_name()]["nanite"] = info
+            nanite.check_layer(m, "base", manifest, item["source"])
+            if item.get("high"):
+                hi, folder_hi = nanite.high_delivery(item)
+                nanite.check_layer(m, "high", hi, folder_hi)
         if manifest["animation"] and name in staged:
             result["motionErrors"] = verify_motion(objects, staged[name]["motion"])
         report[name] = result
         (out / "assets.json").write_text(json.dumps(report, indent=2), encoding="utf8")
         check(manifest, result)
         meshes = [m for m in objects if isinstance(m, (ue.StaticMesh, ue.SkeletalMesh))]
-        for key, expected in manifest["surfaces"].items():
-            check_surface(meshes[0] if len(meshes) == 1 else match(meshes, key), expected, item["source"])
+        if not item.get("nanite"):
+            for key, expected in manifest["surfaces"].items():
+                check_surface(meshes[0] if len(meshes) == 1 else match(meshes, key), expected, item["source"])
         if job.get("render"):
             import runpy
 

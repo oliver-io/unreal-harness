@@ -8,7 +8,10 @@ same change that alters behavior.
 - Added `bun blender:roundtrip` to check out an Unreal mesh and optional take,
   edit in Blender, preview, then duplicate or update with backup and fresh reload.
   Blender shows native socket guides. Unreal retains mesh and skeleton ownership.
-- Reject Nanite, stale deliveries, concurrent project editors and active builds on
+- Support Nanite static mesh delivery and source-aware checkout and return,
+  including separate high-resolution sources, source previews and fallback checks.
+- Skip confirmed exited Windows editor processes during write checks.
+- Reject stale deliveries, concurrent project editors and active builds on
   the applicable paths. Bound commandlet and Blender waits. Verify rest bounds,
   authored corner normals, vertex colours and material channel routing.
 - Regenerate old Blender deliveries to include FBX hashes and surface references.

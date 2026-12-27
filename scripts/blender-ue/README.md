@@ -18,9 +18,8 @@ processes and the local harness build endpoint (when reachable) before launching
 a write and immediately before saving. These checks are snapshots, so keep the
 editor closed and avoid starting builds until the fresh reload finishes.
 Preview and read remain available. Unreal commandlets time out after 30 minutes.
-Nanite checkout and return are refused because FBX may contain only the fallback
-and a separate high-resolution source could stay stale. Checkout uses offscreen
-rendering because skeletal export requires a render object.
+Checkout uses offscreen rendering because skeletal export requires a render
+object. Explicit Nanite layer selection skips rendering unless requested.
 
 ```powershell
 $project = (Resolve-Path ../MyGame/MyGame.uproject).Path
@@ -32,7 +31,7 @@ bun blender:roundtrip return tmp/chest --blend tmp/edited/source.blend --to /Gam
 
 - Omit `--clip` for geometry and skinning alone. Use the mesh path and optionally
   one animation on its skeleton. Use package paths without an object suffix.
-  Checkout exports FBX offscreen and records the source state in `source.json`.
+  Checkout exports FBX and records the source state in `source.json`.
   Open `work/source.blend` directly or use the normal Blender recipe tools.
   Omit `--blend` to return that file. Work on the original mesh object in the
   scene. Preserve slot order and names. Unreal's native materials remain authoritative.
@@ -83,6 +82,42 @@ and three static LODs, and tests an animated return on the existing skeleton.
 It also rejects a deleted socket guide, converts the static box into a skinned
 rig and edits a keyframe on a second checkout of the mesh-owned socket.
 
+
+## Nanite static meshes
+
+Use the same checkout and return commands above. Checkout selects the separate
+high-resolution source when present, otherwise the original base LOD0. Specify
+`--layer base` to edit the authored base of a dual-source mesh or `--layer high`
+to require a distinct high source. Keep the Blender object's `ue_layer` tag.
+`source.fbx` contains the selected source. `fallback.fbx` is a viewing reference.
+Unreal rebuilds the render data. For two edits, save one and check out again.
+
+For new assets supply verified Blender delivery directories. Preview first,
+then repeat with a new output directory and `--mode apply` to save.
+
+```powershell
+bun blender:ue tmp/Statue --nanite --fallback-percent 12 --project $project --destination /Game/Art --out tmp/preview
+bun blender:ue tmp/Base --nanite --high-res tmp/Sculpt --project $project --destination /Game/Art --out tmp/dual
+```
+
+- With `--render`, inspect both the ordinary Unreal capture and the direct
+  `*_source_base.png` and optional `*_source_high.png` views. A single engine
+  frame can show coarse geometry during streaming. The source images draw
+  unreduced mesh data through transient dynamic mesh components. They show
+  authoring geometry and do not measure runtime Nanite quality or performance.
+- Use one static mesh per package. Put sockets, collision and LOD helpers on
+  the base. The optional high package contains one mesh with the same material
+  slots in order and no helpers. Keep both deliveries for managed reads and updates.
+- `--fallback-percent` sets Unreal's simplification target (1 through 100).
+  The actual triangle count depends on Unreal's build. Omit it to retain settings.
+- `source.json`, `comparison.json` and delivery reports record settings, triangle
+  counts, bounds and hashes of triangle positions for each available layer.
+  Return checks the untouched source and, on a high edit, the authored fallback.
+  Missing required source or fallback data and Nanite assemblies are unsupported.
+  Dense sources cost more time and memory to export and verify.
+- Run `bun scripts/blender-ue/test-nanite.ts PROJECT.uproject NEW_DIRECTORY`
+  against a disposable project. This creates persistent test packages under
+  a fresh GUID in /Game/Developers/BlenderQA and edits copies of both source types.
 
 ## One asset
 
@@ -169,7 +204,7 @@ bun scripts/blender-ue/test-surfaces.ts $project tmp/qa/SurfaceCheck
 
 The second command runs real Blender and Unreal preview jobs on asymmetric
 static and skinned fixtures. It exercises cutouts, tangent normals, stale import
-settings, Nanite refusal and rejection of a modified FBX without saving assets.
+settings, missing Nanite layer rejection and rejection of a modified FBX without saving assets.
 
 ## Regression suite
 

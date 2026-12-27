@@ -44,17 +44,22 @@ def run(file):
             test = case / "job.json"
             test.write_text(
                 json.dumps(
-                    {"project": job["project"], "mode": "checkout", "asset": folder + "/" + mesh.get_name()}
+                    {
+                        "project": job["project"],
+                        "mode": "checkout",
+                        "asset": folder + "/" + mesh.get_name(),
+                        "layer": "high",
+                    }
                 )
             )
             os.environ["HARNESS_BLENDER_JOB"] = str(test)
             try:
                 runpy.run_path(str(Path(__file__).with_name("roundtrip.py")))
             except ValueError as error:
-                assert "Nanite mesh refused" in str(error), str(error)
+                assert "No separate high-resolution source" in str(error), str(error)
             else:
-                raise AssertionError("Nanite checkout was accepted")
-    file.with_name("passed.txt").write_text("Surface reimports and Nanite rejection passed")
+                raise AssertionError("Missing high-resolution source was accepted")
+    file.with_name("passed.txt").write_text("Surface reimports and missing-layer rejection passed")
 
 
 job_file = Path(os.environ["HARNESS_BLENDER_JOB"])

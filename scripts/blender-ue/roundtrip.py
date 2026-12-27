@@ -10,6 +10,7 @@ from pathlib import Path
 import unreal as u
 
 sys.path.insert(0, str(Path(__file__).parent))
+import nanite
 from engine import guard_save, import_fbx, library, require, vec, verify_motion
 from surface import check_surface
 
@@ -60,6 +61,7 @@ def snapshot(mesh):
         sockets = [mesh.find_socket(n) for n in comp.get_all_socket_names()]
         body = mesh.get_editor_property("body_setup")
         info.update(
+            nanite=nanite.inspect(mesh),
             lods=[mesh.get_num_triangles(i) for i in range(mesh.get_num_lods())],
             collision=body.get_editor_property("agg_geom").export_text() if body else None,
             trace=str(body.get_editor_property("collision_trace_flag")) if body else None,
@@ -82,10 +84,11 @@ def snapshot(mesh):
     return info
 
 
-def export(obj, file):
+def export(obj, file, source=False):
     opt = u.FbxExportOption()
     opt.set_editor_properties(
         {
+            "export_source_mesh": source,
             "level_of_detail": False,
             "collision": False,
             "export_preview_mesh": True,
@@ -136,17 +139,17 @@ def main(j, out):
             and clip.get_editor_property("skeleton") == src.skeleton,
             "Clip requires matching skeleton",
         )
-    if isinstance(src, u.StaticMesh):
-        require(
-            not src.get_editor_property("nanite_settings").enabled,
-            "Nanite mesh refused: FBX can export a reduced fallback or leave high-resolution geometry stale",
-        )
     if j["mode"] == "checkout":
         if j.get("render"):
             from render import render
 
             render([src] + ([clip] if clip else []), out, "original")
+        if j.get("layer") and not nanite.enabled(src):
+            raise ValueError("--layer requires a Nanite static mesh")
         state = snapshot(src)
+        info = state.get("nanite")
+        if info:
+            state["layer"] = nanite.choose(info, j.get("layer"))
         state.update(
             asset=path(src),
             digests={p: digest(p) for p in (path(src), path(clip), state.get("skeleton")) if p},
@@ -158,7 +161,14 @@ def main(j, out):
                 frames=u.AnimationLibrary.get_num_frames(clip),
             )
             clip.set_preview_skeletal_mesh(src)
-        export(clip or src, out / "source.fbx")
+        if info:
+            export(src, out / "fallback.fbx")
+            if state["layer"] == "base" and info["high"]:
+                # Exporter prefers HiRes when enabled. Switch off only in this disposable process.
+                flags = nanite.editor().get_nanite_settings(src)
+                flags.enabled = False
+                nanite.editor().set_nanite_settings(src, flags, False)
+        export(clip or src, out / "source.fbx", bool(info))
         (out / "source.json").write_text(json.dumps(state, indent=2), encoding="utf8")
     else:
         restore(j, out, src, clip)
@@ -250,7 +260,10 @@ def restore(j, out, src, clip):
         saved = u.load_asset(target)
         after = snapshot(saved)
         delivery = json.loads((Path(item["source"]) / "manifest.json").read_text(encoding="utf8"))
-        check_surface(saved, next(iter(delivery["surfaces"].values())), item["source"])
+        if state.get("nanite"):
+            nanite.check_layer(saved, state["layer"], delivery, item["source"])
+        else:
+            check_surface(saved, next(iter(delivery["surfaces"].values())), item["source"])
         report = json.loads((out.parent / "comparison.json").read_text(encoding="utf8"))
         compare(report["after"], after)
         require(report["after"] == after, "Saved mesh differs from preview")
@@ -260,7 +273,12 @@ def restore(j, out, src, clip):
     for pkg, sha in state["digests"].items():
         require(digest(pkg) == sha, "Source changed since checkout: " + pkg)
     manifest = json.loads((Path(item["source"]) / "manifest.json").read_text(encoding="utf8"))
+    info = state.get("nanite")
+    if bool(info) != nanite.enabled(src):
+        raise ValueError("Nanite source layout changed. Check out again")
     convert = j.get("newRig")
+    if info and convert:
+        raise ValueError("Nanite static sources cannot be converted to skeletal meshes in place")
     if convert:
         require(
             state["static"] and item["skeletal"] and not inplace and manifest["rigs"],
@@ -308,7 +326,13 @@ def restore(j, out, src, clip):
             count = mesh.num_sockets()
             u.SystemLibrary.execute_console_command(None, "SETNOPEC " + name + " Sockets ()")
             require(mesh.num_sockets() == count - len(native), "Could not isolate mesh sockets")
-        import_fbx(item, manifest, folder, True, mesh, anim)
+        settings = nanite.editor().get_nanite_settings(mesh) if info else None
+        if info and state["layer"] == "high":
+            nanite.set_high(mesh, item["file"])
+        else:
+            import_fbx(item, manifest, folder, True, mesh, anim)
+        if info:
+            nanite.build(mesh, settings)
         for socket in native:
             mesh.add_socket(socket, False)
         for socket in kept:
@@ -316,8 +340,12 @@ def restore(j, out, src, clip):
                 mesh.add_socket(socket)
     report = {"before": state, "after": snapshot(mesh), "target": target, "animation": animpath}
     (out / "comparison.json").write_text(json.dumps(report, indent=2), encoding="utf8")
-    check_surface(mesh, next(iter(manifest["surfaces"].values())), item["source"])
-    if state["static"] and not convert:
+    if info:
+        nanite.compare(info, report["after"]["nanite"], state["layer"])
+        nanite.check_layer(mesh, state["layer"], manifest, item["source"])
+    else:
+        check_surface(mesh, next(iter(manifest["surfaces"].values())), item["source"])
+    if state["static"] and not convert and not info:
         require(
             report["after"]["lods"][0] == manifest["meshes"][0]["triangles"],
             "Triangle count changed on import",

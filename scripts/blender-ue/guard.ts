@@ -18,8 +18,13 @@ export function targetsProject(command: string, project: string) {
     );
   });
 }
-export function checkEditors(project: string, editors: { CommandLine: string; ProcessId: number }[]) {
+export function checkEditors(
+  project: string,
+  editors: { CommandLine: string; ProcessId: number; HasExited?: boolean }[],
+) {
   for (const editor of editors) {
+    // Windows can retain a terminated process with no command line while handles remain open.
+    if (editor.HasExited === true) continue;
     if (!editor.CommandLine || targetsProject(editor.CommandLine, project))
       throw Error(
         "Close the project editor before writing (PID " +
@@ -38,12 +43,17 @@ export async function guardWrite(project: string) {
       `
  $ErrorActionPreference='Stop'
  [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
- $editors=@(Get-CimInstance Win32_Process -Filter "Name LIKE 'UnrealEditor%.exe'" | Where-Object { $_.Name -notmatch '-Cmd' } | Select-Object ProcessId,CommandLine)
+ $editors=@(Get-CimInstance Win32_Process -Filter "Name LIKE 'UnrealEditor%.exe'" | Where-Object { $_.Name -notmatch '-Cmd' } | Select-Object ProcessId,CommandLine,@{Name='HasExited';Expression={
+   (Get-Process -Name UnrealEditor* | Where-Object Id -eq $_.ProcessId).HasExited
+ }})
  ConvertTo-Json -InputObject $editors -Compress`,
     ],
-    { timeout: 15000 },
+    { timeout: 45000 },
   );
-  if (proc.exitCode !== 0) throw Error("Cannot check running editors: " + proc.stderr.toString());
+  if (proc.exitCode !== 0)
+    throw Error(
+      "Cannot check running editors: " + (proc.stderr.toString() || proc.signalCode || proc.exitCode),
+    );
   checkEditors(project, JSON.parse(proc.stdout.toString()));
   await checkBuild();
 }
