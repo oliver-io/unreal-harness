@@ -48,6 +48,7 @@ This project lets Claude Code use:
  -  ... **& more**, and constantly growing.  In my actual game project that I use to inform MCP development, I have some 40 skills that I regularly use.
  9) **Screenshot and video capture**
  10) **[Blender authoring](plugin/unreal-skills/skills/blender/WORKFLOW.md)** via `bun blender` with optional live MCP, scripted modeling, rigging, multi-angle video and verified FBX packages
+ 11) **[Blender to Unreal](scripts/blender-ue/README.md)** via `bun blender:ue` for commandlet import, saved asset checks, managed updates and offscreen review
 
  And ***Coming Soon***, from my other project:
 

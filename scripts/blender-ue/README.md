@@ -1,0 +1,94 @@
+# Blender deliveries into Unreal
+
+Run from the **unreal-harness** checkout. This Windows workflow launches an
+isolated UnrealEditor-Cmd process for a specific project. It works with the
+editor closed. PythonScriptPlugin and EditorScriptingUtilities are enabled
+only on that process. UnrealMCP is disabled for this process to leave the
+editor's log handle alone. It does not need an MCP server or a running editor.
+Use a built editor target and set UNREAL_ENGINE_ROOT. The [Blender CLI](../../plugin/unreal-skills/skills/blender/WORKFLOW.md)
+handles authoring and independent FBX verification. Use trusted local inputs.
+
+## One asset
+
+```powershell
+$project = (Resolve-Path ../MedievalCS/MedievalCS.uproject).Path
+bun blender export C:/Art/Coffer.blend --all-frames --out tmp/delivery/Coffer
+bun blender:ue tmp/delivery/Coffer --project $project --destination /Game/Developers/BlenderQA/Example
+bun blender:ue tmp/delivery/Coffer --project $project --destination /Game/Developers/BlenderQA/Example --mode apply
+bun blender:ue tmp/delivery/Coffer --project $project --destination /Game/Developers/BlenderQA/Example --mode read --render
+```
+
+Pass multiple package directories in the same invocation. Directory names become
+the package names. Use unique letters, digits and underscores starting with a
+letter. For a single generated job folder use `--name AssetName` to set a stable
+name. Use a dedicated destination without hand-authored assets. The CLI appends
+one subfolder per input. Avoid concurrent edits to the same destination.
+
+- **preview** imports into memory, measures the results and exits without saving.
+  Use a fresh destination.
+- **apply** creates packages in a fresh destination after checks pass.
+- **read** reopens existing packages without importing. Use it after writing.
+- **update** replaces managed assets in place. It requires matching ownership tags
+  for existing objects, regenerates material graphs and checks the set of paths.
+  Use a fresh destination for a change in asset names or count. Back up hand edits
+  before updating. This workflow never deletes assets. Saving a set of packages
+  is not transactional. Check the log for partial writes if a save fails.
+
+The default job folder is under tmp/blender-ue. Use `--out NEW_DIRECTORY` to
+choose a durable job directory. Keep the verified inputs and staging files for
+future reimports. Re-run the CLI with update when replacing source data. Do not
+point the Content Browser reimport command at the original metre-scale rig.
+
+## What to inspect
+
+- job.json identifies the project, destination, source paths and input hashes.
+  stage.json records the maximum world-space displacement from converting
+  skeletal and animated assets to centimetres before UE import. The same
+  0.1 mm point-set tolerance and frame list as the Blender workflow apply.
+  For animation, preview/apply/update also compare Unreal pose samples with
+  Blender at verified frames inside the take. The guards are 1 mm for joint
+  positions, 0.2 degrees for angular excursion from the first pose, and
+  0.002 for morph weights. Angular excursion is a magnitude check. Inspect
+  the renders to catch opposite directions or a twist around the wrong axis.
+- assets.json records the asset paths, mesh bounds in centimetres, materials,
+  topology counts for static LODs, convex hulls, socket locations, rig and morph
+  names, clip durations and poses at the start, midpoint and end. Unreal FName
+  comparisons are case-insensitive. The Blender to Unreal direction conversion
+  used here keeps X and Z and flips Y. Test the facing against the project mount
+  separately. Use the clip checks to detect unit-scale and timing regressions.
+- Require a successful process exit and complete.json. Inspect failure.txt,
+  problem.txt and engine.log for diagnostics. A partial assets.json can exist
+  on failure. Use --render with read for offscreen inspection of saved assets.
+  This uses the project's graphics API and waits for shader compilation.
+  Cold caches can take several minutes. The three images for a clip sample
+  the beginning, midpoint and end in an isolated world. Meshes without authored
+  materials display Unreal's grid. No level is edited or saved.
+- Material reconstruction covers direct Principled base color, metallic and
+  roughness, and direct texture inputs including normals. It is not a shader
+  graph translator. Bake indirect inputs first. Texture maps are imported
+  separately from meshes. A mask uses the default Unreal cutout behavior.
+- One active timeline per package. Rigged geometry uses a new skeleton.
+  Animated rigid objects and unrigged morph meshes use Unreal's skeletal FBX
+  import path. There is no automatic attachment to a project character,
+  retargeting, gameplay registration or physics asset generation. Use separate
+  deliveries for independent rigs. Collision and LOD preparation applies to
+  static geometry. Name the base mesh without a suffix and use _LOD1 and up.
+
+## Regression suite
+
+```powershell
+bun scripts/blender-ue/test.ts --project $project --out tmp/qa/BlenderCheck
+```
+
+This generates the six fixtures from recipes, including a deforming rig and
+an articulated chest, then tests initial import, fresh read, update and another
+fresh read. It requires Blender, FFmpeg and FFprobe. It writes test assets under
+a new /Game/Developers/BlenderQA/Test_* folder and prints the folder path.
+The test shortens the object track from 300 to 225 cm before the update.
+UE's mesh reimport alone leaves its animation unchanged. The harness
+explicitly reimports the companion sequence against the existing skeleton.
+The optional --render switch captures the final read. Use
+`bun scripts/blender-ue/check.ts --changed-after-two job0 job1 job2 job3`
+for this sequence or
+`bun scripts/blender-ue/check.ts path/to/job1 path/to/job2` to compare the
+same six fixtures across existing jobs.

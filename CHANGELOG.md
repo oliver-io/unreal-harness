@@ -5,6 +5,10 @@ same change that alters behavior.
 
 ## Unreleased
 
+- Added [Blender delivery into Unreal](scripts/blender-ue/README.md) at the
+  harness root. Preview, apply, inspect and update Blender packages through
+  Unreal commandlets with independent asset readback and optional rendering.
+
 - Added `bun blender` with live session identity checks, copy-on-write edits,
   studio diagnostics and videos, mesh and material manifests, texture packaging
   and verified FBX delivery. See the [Blender workflow](plugin/unreal-skills/skills/blender/WORKFLOW.md).
